@@ -16,9 +16,34 @@ import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 
+// Hold the splash screen until both fonts AND the auth session check are done.
 SplashScreen.preventAutoHideAsync();
 
 const queryClient = new QueryClient();
+
+/**
+ * SplashGate — lives inside the AuthProvider so it can read auth state.
+ * Hides the splash screen only when BOTH conditions are met:
+ *   1. Fonts have loaded (or errored)
+ *   2. The SecureStore session check has completed (isLoading === false)
+ */
+function SplashGate({
+  fontsReady,
+  children,
+}: {
+  fontsReady: boolean;
+  children: React.ReactNode;
+}) {
+  const { isLoading: authLoading } = useAuth();
+
+  useEffect(() => {
+    if (fontsReady && !authLoading) {
+      SplashScreen.hideAsync();
+    }
+  }, [fontsReady, authLoading]);
+
+  return <>{children}</>;
+}
 
 /**
  * AuthGate — watches session state and redirects to the correct route.
@@ -110,13 +135,12 @@ export default function RootLayout() {
     Inter_700Bold,
   });
 
-  useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync();
-    }
-  }, [fontsLoaded, fontError]);
+  const fontsReady = fontsLoaded || !!fontError;
 
-  if (!fontsLoaded && !fontError) return null;
+  // Render nothing until fonts resolve — keeps the splash visible.
+  // SplashGate (inside AuthProvider) will call hideAsync() once auth
+  // session check also completes, preventing any flash of un-styled UI.
+  if (!fontsReady) return null;
 
   return (
     <SafeAreaProvider>
@@ -124,11 +148,13 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
             <AuthProvider>
-              <GestureHandlerRootView>
-                <KeyboardProvider>
-                  <RootLayoutNav />
-                </KeyboardProvider>
-              </GestureHandlerRootView>
+              <SplashGate fontsReady={fontsReady}>
+                <GestureHandlerRootView>
+                  <KeyboardProvider>
+                    <RootLayoutNav />
+                  </KeyboardProvider>
+                </GestureHandlerRootView>
+              </SplashGate>
             </AuthProvider>
           </ThemeProvider>
         </QueryClientProvider>

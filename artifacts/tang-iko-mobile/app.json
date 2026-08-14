@@ -1,27 +1,31 @@
 {
   "expo": {
-    "name": "TangIKO Mobile",
+    "name": "Tang Ikô",
     "slug": "tang-iko-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/icon.png",
     "scheme": "tang-iko-mobile",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
+    "owner": "tangiko007",
     "splash": {
-      "image": "./assets/images/icon.png",
+      "image": "./assets/splash.png",
       "resizeMode": "contain",
       "backgroundColor": "#0F172A"
     },
     "ios": {
       "supportsTablet": false
     },
-    "owner": "tangiko007",
     "android": {
-      "package": "com.tangiko007.tangiko"
+      "package": "com.tangiko007.tangiko",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0F172A"
+      }
     },
     "web": {
-      "favicon": "./assets/images/icon.png"
+      "favicon": "./assets/icon.png"
     },
     "plugins": [
       [
@@ -31,7 +35,8 @@
         }
       ],
       "expo-font",
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-splash-screen"
     ],
     "experiments": {
       "typedRoutes": true,
