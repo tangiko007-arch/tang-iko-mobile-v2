@@ -37,7 +37,7 @@ router.post('/token', async (req, res) => {
       // Return a clearly-marked stub token in non-production envs.
       res.json({
         token:  'dev_stub_token_no_livekit_credentials',
-        wsUrl:  process.env.LIVEKIT_WS_URL ?? 'wss://dev.livekit.example',
+        wsUrl:  process.env.LIVEKIT_URL ?? 'wss://dev.livekit.example',
         _stub:  true,
       });
       return;
@@ -68,7 +68,7 @@ router.post('/token', async (req, res) => {
 
   res.json({
     token:  await token.toJwt(),
-    wsUrl:  process.env.LIVEKIT_WS_URL ?? 'wss://your-livekit-server.example',
+    wsUrl:  process.env.LIVEKIT_URL ?? 'wss://your-livekit-server.example',
   });
 });
 
