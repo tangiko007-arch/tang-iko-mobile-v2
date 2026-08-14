@@ -114,6 +114,15 @@ export function PreCallModal({ visible, onClose, onFindInterpreter }: PreCallMod
                       <Pressable
                         key={cat.id}
                         onPress={() => handleSelectCategory(cat.id)}
+                        accessible
+                        accessibilityRole="button"
+                        accessibilityLabel={`${cat.label} category`}
+                        accessibilityHint={
+                          selected
+                            ? 'Currently selected. Tap to deselect.'
+                            : 'Tap to select this category for your call.'
+                        }
+                        accessibilityState={{ selected }}
                         style={({ pressed }) => [
                           styles.catChip,
                           {
@@ -123,6 +132,7 @@ export function PreCallModal({ visible, onClose, onFindInterpreter }: PreCallMod
                             borderColor: selected ? cat.color : colors.border,
                             opacity: pressed ? 0.8 : 1,
                             transform: [{ scale: pressed ? 0.96 : 1 }],
+                            minHeight: 44,
                           },
                         ]}
                       >

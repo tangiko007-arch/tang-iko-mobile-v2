@@ -15,8 +15,10 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { DisplayTheme } from '@/constants/colors';
 
-const SESSION_KEY = 'tangiko_auth_session_v1';
+const SESSION_KEY      = 'tangiko_auth_session_v1';
+const DISPLAY_THEME_KEY = 'tangiko_display_theme_v1';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -115,4 +117,34 @@ export async function clearAuthSession(): Promise<void> {
   } catch {
     // Already cleared or never set — safe to ignore
   }
+}
+
+// ─── Display theme preference ─────────────────────────────────────────────────
+
+/**
+ * Persist the user's chosen display theme (dark / light / system / deafblind).
+ * Theme preference is not sensitive data; the SecureStore → AsyncStorage adapter
+ * is used for consistency with the session storage pattern.
+ */
+export async function saveDisplayTheme(theme: DisplayTheme): Promise<void> {
+  try {
+    await adapterSet(DISPLAY_THEME_KEY, theme);
+  } catch {
+    // Non-critical — silently ignore write failures
+  }
+}
+
+/**
+ * Load the persisted display theme. Returns 'dark' if nothing is stored.
+ */
+export async function getDisplayTheme(): Promise<DisplayTheme> {
+  try {
+    const raw = await adapterGet(DISPLAY_THEME_KEY);
+    if (raw === 'dark' || raw === 'light' || raw === 'system' || raw === 'deafblind') {
+      return raw;
+    }
+  } catch {
+    // Fall through to default
+  }
+  return 'dark';
 }

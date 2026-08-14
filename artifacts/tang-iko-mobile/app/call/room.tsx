@@ -182,13 +182,16 @@ function ParticipantGrid({ participants }: { participants: Participant[] }) {
 
 function CallBarBtn({
   icon, label, onPress, active = false, danger = false, accent,
+  accessibilityLabel, accessibilityHint,
 }: {
-  icon:    React.ComponentProps<typeof Feather>['name'];
-  label:   string;
-  onPress: () => void;
-  active?: boolean;
-  danger?: boolean;
-  accent?: string;
+  icon:                React.ComponentProps<typeof Feather>['name'];
+  label:               string;
+  onPress:             () => void;
+  active?:             boolean;
+  danger?:             boolean;
+  accent?:             string;
+  accessibilityLabel?: string;
+  accessibilityHint?:  string;
 }) {
   const bg        = danger ? '#E63946' : active ? (accent ?? '#334155') : '#1E293B';
   const iconColor = danger || active ? '#FFFFFF' : '#94A3B8';
@@ -196,6 +199,11 @@ function CallBarBtn({
   return (
     <Pressable
       onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); onPress(); }}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityHint={accessibilityHint}
+      accessibilityState={{ selected: active }}
       style={({ pressed }) => [styles.callBarBtn, { backgroundColor: bg, opacity: pressed ? 0.8 : 1 }]}
     >
       <Feather name={icon} size={20} color={iconColor} />
@@ -370,11 +378,48 @@ export default function CallRoomScreen() {
 
       {/* Call bar */}
       <View style={[styles.callBar, { paddingBottom: bottomPad + 8 }]}>
-        <CallBarBtn icon={muted    ? 'mic-off'   : 'mic'}   label={muted    ? 'Unmute' : 'Mute'}  active={muted}    accent="#E63946" onPress={toggleMute} />
-        <CallBarBtn icon={videoOff ? 'video-off' : 'video'} label={videoOff ? 'Start'  : 'Stop'}  active={videoOff} accent="#E63946" onPress={toggleVideo} />
-        <CallBarBtn icon="refresh-cw" label="Flip"   onPress={switchCamera} />
-        <CallBarBtn icon="edit-3"     label="Pad"    active={notepadOpen} accent="#008A44" onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setNotepadOpen(true); }} />
-        <CallBarBtn icon="phone-off"  label="End"    danger onPress={endCall} />
+        <CallBarBtn
+          icon={muted ? 'mic-off' : 'mic'}
+          label={muted ? 'Unmute' : 'Mute'}
+          active={muted}
+          accent="#E63946"
+          onPress={toggleMute}
+          accessibilityLabel={muted ? 'Unmute microphone' : 'Mute microphone'}
+          accessibilityHint={muted ? 'Tap to unmute your microphone' : 'Tap to mute your microphone'}
+        />
+        <CallBarBtn
+          icon={videoOff ? 'video-off' : 'video'}
+          label={videoOff ? 'Start' : 'Stop'}
+          active={videoOff}
+          accent="#E63946"
+          onPress={toggleVideo}
+          accessibilityLabel={videoOff ? 'Start camera' : 'Stop camera'}
+          accessibilityHint={videoOff ? 'Tap to turn on your camera' : 'Tap to turn off your camera'}
+        />
+        <CallBarBtn
+          icon="refresh-cw"
+          label="Flip"
+          onPress={switchCamera}
+          accessibilityLabel="Flip camera"
+          accessibilityHint="Switch between front and rear camera"
+        />
+        <CallBarBtn
+          icon="edit-3"
+          label="Pad"
+          active={notepadOpen}
+          accent="#008A44"
+          onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setNotepadOpen(true); }}
+          accessibilityLabel="Open notepad"
+          accessibilityHint="Open the shared notepad to type key information"
+        />
+        <CallBarBtn
+          icon="phone-off"
+          label="End"
+          danger
+          onPress={endCall}
+          accessibilityLabel="End call"
+          accessibilityHint="Leave this video call"
+        />
       </View>
 
       {/* Collaborative notepad */}

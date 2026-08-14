@@ -1,0 +1,42 @@
+Act as a Principal Mobile Engineer implementing Phase 5 (Accessibility Baseline, Theme Toggles & EAS APK Build Configuration) in `artifacts/tang-iko-mobile`.
+
+Execute the following implementation steps:
+
+----------------------------------------------------------------------
+STEP 1: THEME & ACCESSIBILITY CONTROLS (app/(tabs)/settings.tsx)
+----------------------------------------------------------------------
+1. Create a clean Settings screen featuring a "Display & Accessibility" section:
+   - Theme Selector Options:
+     * Dark Mode (Default: #0F172A backdrop, #FFFFFF text)
+     * Light Mode (#F8FAFC backdrop, #0F172A text)
+     * Follow System Setting
+     * DeafBlind High-Contrast Mode (#000000 pitch black backdrop, #FFFF00 high-visibility yellow text, large touch targets >=44x44pt)
+2. Persist the chosen display theme using `services/authStorage.ts`.
+
+----------------------------------------------------------------------
+STEP 2: ACCESSIBILITY LABELS & TOUCH TARGET AUDIT
+----------------------------------------------------------------------
+1. Ensure all interactive buttons (Mute, Video, Call, Tabs, Category Chips) have explicit `accessibilityLabel` and `accessibilityHint` props for full TalkBack / VoiceOver compatibility.
+2. Enforce minimum touch target dimensions (>= 44x44pt) across all primary buttons and controls.
+
+----------------------------------------------------------------------
+STEP 3: EAS BUILD CONFIGURATION (eas.json)
+----------------------------------------------------------------------
+1. Create `artifacts/tang-iko-mobile/eas.json`:
+   {
+     "cli": {
+       "version": ">= 10.0.0"
+     },
+     "build": {
+       "preview": {
+         "android": {
+           "buildType": "apk"
+         }
+       },
+       "production": {}
+     }
+   }
+2. Add a helper script to `package.json`:
+   `"build:apk": "eas build -p android --profile preview --local"`
+
+Maintain locked brand colors (brandGreen #008A44, brandOrange #F36F21) and compile with zero TypeScript or dependency errors.

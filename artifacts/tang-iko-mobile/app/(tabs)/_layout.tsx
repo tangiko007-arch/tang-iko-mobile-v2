@@ -27,6 +27,10 @@ function NativeTabLayout() {
         <Icon sf={{ default: 'person', selected: 'person.fill' }} />
         <Label>Profile</Label>
       </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="settings">
+        <Icon sf={{ default: 'slider.horizontal.3', selected: 'slider.horizontal.3' }} />
+        <Label>Settings</Label>
+      </NativeTabs.Trigger>
     </NativeTabs>
   );
 }
@@ -39,24 +43,20 @@ function ClassicTabLayout() {
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: colors.primary,
+        tabBarActiveTintColor:   colors.primary,
         tabBarInactiveTintColor: colors.textMuted,
-        headerShown: false,
+        headerShown:             false,
         tabBarStyle: {
-          position: 'absolute',
+          position:        'absolute',
           backgroundColor: isIOS ? 'transparent' : colors.surface,
-          borderTopWidth: 1,
-          borderTopColor: colors.border,
-          elevation: 0,
+          borderTopWidth:  1,
+          borderTopColor:  colors.border,
+          elevation:       0,
           ...(isWeb ? { height: 84 } : {}),
         },
         tabBarBackground: () =>
           isIOS ? (
-            <BlurView
-              intensity={80}
-              tint="dark"
-              style={StyleSheet.absoluteFill}
-            />
+            <BlurView intensity={80} tint="dark" style={StyleSheet.absoluteFill} />
           ) : isWeb ? (
             <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface }]} />
           ) : null,
@@ -66,6 +66,7 @@ function ClassicTabLayout() {
         name="index"
         options={{
           title: 'Dashboard',
+          tabBarAccessibilityLabel: 'Dashboard tab',
           tabBarIcon: ({ color }) =>
             isIOS ? (
               <SymbolView name="house" tintColor={color} size={22} />
@@ -78,6 +79,7 @@ function ClassicTabLayout() {
         name="history"
         options={{
           title: 'History',
+          tabBarAccessibilityLabel: 'Call history tab',
           tabBarIcon: ({ color }) =>
             isIOS ? (
               <SymbolView name="clock" tintColor={color} size={22} />
@@ -90,6 +92,7 @@ function ClassicTabLayout() {
         name="golive"
         options={{
           title: 'Go Live',
+          tabBarAccessibilityLabel: 'Go live streaming tab',
           tabBarIcon: ({ color }) =>
             isIOS ? (
               <SymbolView name="video" tintColor={color} size={22} />
@@ -102,11 +105,25 @@ function ClassicTabLayout() {
         name="profile"
         options={{
           title: 'Profile',
+          tabBarAccessibilityLabel: 'Profile tab',
           tabBarIcon: ({ color }) =>
             isIOS ? (
               <SymbolView name="person" tintColor={color} size={22} />
             ) : (
               <Feather name="user" size={22} color={color} />
+            ),
+        }}
+      />
+      <Tabs.Screen
+        name="settings"
+        options={{
+          title: 'Settings',
+          tabBarAccessibilityLabel: 'Display and accessibility settings tab',
+          tabBarIcon: ({ color }) =>
+            isIOS ? (
+              <SymbolView name="slider.horizontal.3" tintColor={color} size={22} />
+            ) : (
+              <Feather name="sliders" size={22} color={color} />
             ),
         }}
       />
