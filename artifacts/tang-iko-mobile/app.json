@@ -16,7 +16,10 @@
     "ios": {
       "supportsTablet": false
     },
-    "android": {},
+    "owner": "tangiko007",
+    "android": {
+      "package": "com.tangiko007.tangiko"
+    },
     "web": {
       "favicon": "./assets/images/icon.png"
     },
@@ -33,6 +36,11 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "eas": {
+        "projectId": "9f556913-ec52-4944-bab1-a3a6256ebc5d"
+      }
     }
   }
 }
