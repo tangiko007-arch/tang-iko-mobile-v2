@@ -1,0 +1,324 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+import { useColors } from '@/hooks/useColors';
+import { useAuth } from '@/context/AuthContext';
+import { sendOtp, verifyOtp } from '@/services/authApi';
+
+const OTP_LENGTH = 6;
+const RESEND_SECONDS = 120;
+
+export default function VerifyOtpScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { saveSession } = useAuth();
+  const { phone } = useLocalSearchParams<{ phone: string }>();
+
+  const [digits, setDigits] = useState<string[]>(Array(OTP_LENGTH).fill(''));
+  const [loading, setLoading] = useState(false);
+  const [resendTimer, setResendTimer] = useState(RESEND_SECONDS);
+  const [resending, setResending] = useState(false);
+  const inputRefs = useRef<(TextInput | null)[]>(Array(OTP_LENGTH).fill(null));
+
+  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+
+  // Countdown timer
+  useEffect(() => {
+    if (resendTimer <= 0) return;
+    const id = setInterval(() => setResendTimer((t) => t - 1), 1000);
+    return () => clearInterval(id);
+  }, [resendTimer]);
+
+  const formatTimer = (s: number) =>
+    `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+  const handleDigitChange = useCallback(
+    (index: number, value: string) => {
+      const char = value.replace(/\D/g, '').slice(-1);
+      const next = [...digits];
+      next[index] = char;
+      setDigits(next);
+
+      if (char && index < OTP_LENGTH - 1) {
+        inputRefs.current[index + 1]?.focus();
+      }
+
+      // Auto-submit when all 6 digits are filled
+      if (char && index === OTP_LENGTH - 1) {
+        const full = [...next.slice(0, index), char].join('');
+        if (full.length === OTP_LENGTH) {
+          handleVerify(full);
+        }
+      }
+    },
+    [digits]
+  );
+
+  const handleKeyPress = useCallback(
+    (index: number, key: string) => {
+      if (key === 'Backspace' && !digits[index] && index > 0) {
+        inputRefs.current[index - 1]?.focus();
+        const next = [...digits];
+        next[index - 1] = '';
+        setDigits(next);
+      }
+    },
+    [digits]
+  );
+
+  const handleVerify = useCallback(
+    async (code: string) => {
+      if (loading) return;
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      setLoading(true);
+      try {
+        const result = await verifyOtp(phone ?? '', code);
+
+        if (result.isNewUser) {
+          // New user → role selection with tokens in params
+          router.replace(
+            `/auth/role-selection?userId=${result.userId}&accessToken=${result.accessToken}&refreshToken=${result.refreshToken}&phone=${encodeURIComponent(phone ?? '')}`
+          );
+        } else {
+          // Returning user — session is already complete
+          await saveSession({
+            accessToken: result.accessToken,
+            refreshToken: result.refreshToken,
+            user: {
+              id: result.userId,
+              phone: phone ?? '',
+              role: 'patient',
+              approvalStatus: null,
+            },
+          });
+          // AuthGate will redirect to /(tabs)
+        }
+      } catch (err) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        const message = err instanceof Error ? err.message : 'Verification failed';
+        Alert.alert('Invalid code', message);
+        setDigits(Array(OTP_LENGTH).fill(''));
+        inputRefs.current[0]?.focus();
+      } finally {
+        setLoading(false);
+      }
+    },
+    [phone, loading, saveSession, router]
+  );
+
+  const handleResend = async () => {
+    setResending(true);
+    try {
+      await sendOtp(phone ?? '');
+      setResendTimer(RESEND_SECONDS);
+      setDigits(Array(OTP_LENGTH).fill(''));
+      inputRefs.current[0]?.focus();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      Alert.alert('Error', 'Could not resend code. Try again.');
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const code = digits.join('');
+
+  return (
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      {/* Header */}
+      <View style={[styles.header, { paddingTop: topPad + 16 }]}>
+        <Pressable
+          onPress={() => router.back()}
+          style={({ pressed }) => [
+            styles.backBtn,
+            { backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 },
+          ]}
+        >
+          <Text style={[styles.backArrow, { color: colors.text }]}>←</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.body}>
+        <Text style={[styles.title, { color: colors.text }]}>
+          Verify your number
+        </Text>
+        <Text style={[styles.subtitle, { color: colors.textMuted }]}>
+          We sent a 6-digit code to{'\n'}
+          <Text style={{ color: colors.primary, fontWeight: '700' }}>
+            {phone}
+          </Text>
+        </Text>
+
+        {/* OTP boxes */}
+        <View style={styles.otpRow}>
+          {digits.map((d, i) => (
+            <TextInput
+              key={i}
+              ref={(r) => {
+                inputRefs.current[i] = r;
+              }}
+              style={[
+                styles.otpBox,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: d ? colors.primary : colors.border,
+                  color: colors.text,
+                },
+              ]}
+              value={d}
+              onChangeText={(v) => handleDigitChange(i, v)}
+              onKeyPress={({ nativeEvent }) =>
+                handleKeyPress(i, nativeEvent.key)
+              }
+              keyboardType="number-pad"
+              maxLength={1}
+              textAlign="center"
+              selectTextOnFocus
+              autoFocus={i === 0}
+              editable={!loading}
+            />
+          ))}
+        </View>
+
+        {loading && (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator color={colors.primary} />
+            <Text style={[styles.loadingText, { color: colors.textMuted }]}>
+              Verifying…
+            </Text>
+          </View>
+        )}
+
+        {/* Verify button (manual fallback) */}
+        {!loading && (
+          <Pressable
+            onPress={() => handleVerify(code)}
+            disabled={code.length !== OTP_LENGTH}
+            style={({ pressed }) => [
+              styles.verifyBtn,
+              {
+                backgroundColor:
+                  code.length === OTP_LENGTH ? colors.primary : colors.muted,
+                opacity: pressed ? 0.85 : 1,
+                transform: [{ scale: pressed ? 0.97 : 1 }],
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.verifyBtnText,
+                { color: code.length === OTP_LENGTH ? '#FFFFFF' : colors.textMuted },
+              ]}
+            >
+              Verify
+            </Text>
+          </Pressable>
+        )}
+
+        {/* Resend */}
+        <View style={styles.resendRow}>
+          {resendTimer > 0 ? (
+            <Text style={[styles.resendTimer, { color: colors.textMuted }]}>
+              Resend code in{' '}
+              <Text style={{ color: colors.text, fontWeight: '700' }}>
+                {formatTimer(resendTimer)}
+              </Text>
+            </Text>
+          ) : (
+            <Pressable
+              onPress={handleResend}
+              disabled={resending}
+              style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+            >
+              <Text style={[styles.resendLink, { color: colors.primary }]}>
+                {resending ? 'Sending…' : 'Resend code'}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+
+        {__DEV__ && (
+          <Text style={[styles.devHint, { color: colors.textMuted }]}>
+            🛠 Dev: use code{' '}
+            <Text style={{ color: colors.accent, fontWeight: '700' }}>
+              123456
+            </Text>
+          </Text>
+        )}
+      </View>
+
+      <View style={{ paddingBottom: bottomPad + 16 }} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: { paddingHorizontal: 20, paddingBottom: 8 },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backArrow: { fontSize: 20, fontWeight: '600' },
+  body: {
+    flex: 1,
+    paddingHorizontal: 28,
+    paddingTop: 24,
+    alignItems: 'center',
+  },
+  title: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, marginBottom: 10 },
+  subtitle: {
+    fontSize: 15,
+    textAlign: 'center',
+    lineHeight: 23,
+    marginBottom: 36,
+  },
+  otpRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 32,
+  },
+  otpBox: {
+    width: 46,
+    height: 58,
+    borderRadius: 12,
+    borderWidth: 2,
+    fontSize: 24,
+    fontWeight: '800',
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 20,
+  },
+  loadingText: { fontSize: 14 },
+  verifyBtn: {
+    width: '100%',
+    borderRadius: 14,
+    paddingVertical: 16,
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  verifyBtnText: { fontSize: 16, fontWeight: '800' },
+  resendRow: { marginTop: 4 },
+  resendTimer: { fontSize: 13 },
+  resendLink: { fontSize: 14, fontWeight: '700' },
+  devHint: { fontSize: 12, marginTop: 20, textAlign: 'center' },
+});

@@ -164,7 +164,7 @@ export default function GoLiveScreen() {
           <View style={styles.infoItem}>
             <Feather name="user" size={14} color={colors.primary} />
             <Text style={[styles.infoText, { color: colors.text }]}>
-              {user?.displayName ?? 'Guest'}
+              {user?.fullName ?? user?.phone ?? 'Guest'}
             </Text>
           </View>
           <View style={[styles.infoDivider, { backgroundColor: colors.border }]} />

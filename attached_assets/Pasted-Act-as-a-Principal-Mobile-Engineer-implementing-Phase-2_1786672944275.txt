@@ -1,0 +1,47 @@
+Act as a Principal Mobile Engineer implementing Phase 2 (WhatsApp-Style Auth, Session Storage & Interpreter Approval Gate) for Tang Ikô in `artifacts/tang-iko-mobile`.
+
+Execute the following implementation steps:
+
+----------------------------------------------------------------------
+STEP 1: NATIVE SESSION STORAGE & WHATSAPP-STYLE PERSISTENCE
+----------------------------------------------------------------------
+1. Create `services/authStorage.ts` using `expo-secure-store`:
+   - `saveAuthSession(sessionData)`: Persists JWT tokens (`accessToken`, `refreshToken`) and user profile (`id`, `phone`, `role`, `approvalStatus`).
+   - `getAuthSession()`: Reads stored credentials.
+   - `clearAuthSession()`: Clears credentials on logout.
+2. Update the root navigation flow in `app/_layout.tsx`:
+   - On app boot, read `getAuthSession()`.
+   - If a valid session exists:
+     * If user role is 'interpreter' and approvalStatus === 'pending_approval', navigate directly to `app/auth/pending-approval.tsx`.
+     * Otherwise, skip auth completely and navigate straight to the main app dashboard `(tabs)`.
+   - If no session exists, navigate to `app/auth/phone-login.tsx`.
+
+----------------------------------------------------------------------
+STEP 2: ONE-TIME PHONE OTP AUTHENTICATION
+----------------------------------------------------------------------
+1. Create `app/auth/phone-login.tsx`:
+   - Clean international phone input with country code defaulting to Nigeria (`+234`).
+   - "Send Code" button calling API `POST /auth/send-otp` with E.164 normalization.
+   - Trigger native haptic feedback (`expo-haptics`) on tap.
+2. Create `app/auth/verify-otp.tsx`:
+   - 6-digit custom box grid with auto-focus and box jumping.
+   - 2-minute resend timer.
+   - Calling API `POST /auth/verify-otp`.
+   - On success: If user profile is incomplete, route to role selection; if complete, save session to `expo-secure-store` and enter app.
+
+----------------------------------------------------------------------
+STEP 3: ROLE SELECTION & INTERPRETER APPROVAL GATE
+----------------------------------------------------------------------
+1. Create `app/auth/role-selection.tsx`:
+   - Role options:
+     * Patient / Deaf User
+     * Doctor / Nurse
+     * Sign Language Interpreter
+   - Profile inputs: Full Name, Emergency Contact, Dialect/Signing Style Tags, and Pronouns.
+2. Create `app/auth/pending-approval.tsx`:
+   - Dedicated screen for interpreters in `pending_approval` state.
+   - Display a clean brand-colored status card: "Your Interpreter Application is Awaiting Admin Approval".
+   - Restrict access to call queues until approved.
+   - Include a "Check Approval Status" button and a "Sign Out" button.
+
+Apply locked brand colors (brandGreen #008A44, brandOrange #F36F21, bgDark #0F172A, surfaceDark #1E293B) and ensure zero TypeScript errors.

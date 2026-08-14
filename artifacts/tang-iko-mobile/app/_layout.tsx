@@ -11,21 +11,80 @@ import {
   Inter_700Bold,
   useFonts,
 } from '@expo-google-fonts/inter';
-import { Stack } from 'expo-router';
+import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { AuthProvider } from '@/context/AuthContext';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
 
-// Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
 
 const queryClient = new QueryClient();
 
+/**
+ * AuthGate — watches session state and redirects to the correct route.
+ *
+ * Rules:
+ *  • No session              → /auth/phone-login
+ *  • Interpreter + pending   → /auth/pending-approval
+ *  • Otherwise               → /(tabs)
+ */
+function AuthGate({ children }: { children: React.ReactNode }) {
+  const { session, isLoading } = useAuth();
+  const router = useRouter();
+  const segments = useSegments();
+
+  useEffect(() => {
+    if (isLoading) return;
+
+    const inAuth = segments[0] === 'auth';
+    const inTabs = segments[0] === '(tabs)';
+    const inRoom = segments[0] === 'room';
+
+    if (!session) {
+      // Not authenticated → phone login
+      if (!inAuth) {
+        router.replace('/auth/phone-login');
+      }
+    } else if (
+      session.user.role === 'interpreter' &&
+      session.user.approvalStatus === 'pending_approval'
+    ) {
+      // Interpreter awaiting admin approval
+      if (!(inAuth && segments[1] === 'pending-approval')) {
+        router.replace('/auth/pending-approval');
+      }
+    } else {
+      // Authenticated and approved → main app
+      if (!inTabs && !inRoom) {
+        router.replace('/(tabs)');
+      }
+    }
+  }, [session, isLoading, segments]);
+
+  return <>{children}</>;
+}
+
 function RootLayoutNav() {
   return (
-    <Stack screenOptions={{ headerBackTitle: 'Back', contentStyle: { backgroundColor: '#0F172A' } }}>
-      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="room/[id]" options={{ headerShown: false, animation: 'slide_from_bottom' }} />
-    </Stack>
+    <AuthGate>
+      <Stack
+        screenOptions={{
+          headerBackTitle: 'Back',
+          contentStyle: { backgroundColor: '#0F172A' },
+        }}
+      >
+        {/* Main app */}
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="room/[id]"
+          options={{ headerShown: false, animation: 'slide_from_bottom' }}
+        />
+        {/* Auth flow */}
+        <Stack.Screen name="auth/phone-login" options={{ headerShown: false }} />
+        <Stack.Screen name="auth/verify-otp" options={{ headerShown: false }} />
+        <Stack.Screen name="auth/role-selection" options={{ headerShown: false }} />
+        <Stack.Screen name="auth/pending-approval" options={{ headerShown: false }} />
+      </Stack>
+    </AuthGate>
   );
 }
 

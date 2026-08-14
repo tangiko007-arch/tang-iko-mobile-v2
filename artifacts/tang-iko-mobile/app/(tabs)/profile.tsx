@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Alert,
   Platform,
@@ -6,7 +6,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,29 +14,30 @@ import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import * as Haptics from 'expo-haptics';
 
+const ROLE_LABELS: Record<string, string> = {
+  patient: 'Patient / Deaf User',
+  doctor: 'Doctor / Nurse',
+  interpreter: 'Sign Language Interpreter',
+};
+
+const ROLE_COLORS: Record<string, string> = {
+  patient: '#008A44',
+  doctor: '#3B82F6',
+  interpreter: '#F36F21',
+};
+
 export default function ProfileScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, signIn, signOut, updateProfile } = useAuth();
-  const [isEditing, setIsEditing] = useState(false);
-  const [displayName, setDisplayName] = useState(user?.displayName ?? '');
-  const [username, setUsername] = useState(user?.username ?? '');
-  const [bio, setBio] = useState(user?.bio ?? '');
-  const [guestUsername, setGuestUsername] = useState('');
-  const [guestName, setGuestName] = useState('');
+  const { session, signOut } = useAuth();
 
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
-  const avatarColor = '#008A44';
-  const initial = user?.displayName.charAt(0).toUpperCase() ?? '?';
-
-  const handleSave = async () => {
-    if (!displayName.trim() || !username.trim()) return;
-    await updateProfile({ displayName: displayName.trim(), username: username.trim(), bio: bio.trim() });
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setIsEditing(false);
-  };
+  const user = session?.user;
+  const displayName = user?.fullName ?? user?.phone ?? 'User';
+  const initial = displayName.charAt(0).toUpperCase();
+  const roleColor = user?.role ? ROLE_COLORS[user.role] : colors.primary;
 
   const handleSignOut = () => {
     Alert.alert('Sign out', 'Are you sure you want to sign out?', [
@@ -48,65 +48,11 @@ export default function ProfileScreen() {
         onPress: async () => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
           await signOut();
+          // AuthGate redirects to /auth/phone-login
         },
       },
     ]);
   };
-
-  const handleJoin = async () => {
-    if (!guestUsername.trim() || !guestName.trim()) {
-      Alert.alert('Fill in both fields');
-      return;
-    }
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    await signIn(guestUsername.trim(), guestName.trim());
-  };
-
-  // Guest / onboarding view
-  if (!user) {
-    return (
-      <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <View style={[styles.onboardWrap, { paddingTop: topPad + 40 }]}>
-          <View style={[styles.bigLogo, { backgroundColor: colors.primary }]}>
-            <Text style={styles.bigLogoChar}>T</Text>
-          </View>
-          <Text style={[styles.onboardTitle, { color: colors.text }]}>
-            Join tang<Text style={{ color: colors.accent }}>ikô</Text>
-          </Text>
-          <Text style={[styles.onboardSub, { color: colors.textMuted }]}>
-            Create your profile to start streaming and connect with creators.
-          </Text>
-
-          <TextInput
-            style={[styles.input, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
-            placeholder="Display name"
-            placeholderTextColor={colors.textMuted}
-            value={guestName}
-            onChangeText={setGuestName}
-            maxLength={40}
-          />
-          <TextInput
-            style={[styles.input, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
-            placeholder="Username (no spaces)"
-            placeholderTextColor={colors.textMuted}
-            value={guestUsername}
-            onChangeText={(t) => setGuestUsername(t.replace(/\s/g, '').toLowerCase())}
-            autoCapitalize="none"
-            maxLength={30}
-          />
-          <Pressable
-            onPress={handleJoin}
-            style={({ pressed }) => [
-              styles.joinBtn,
-              { backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 },
-            ]}
-          >
-            <Text style={styles.joinBtnText}>Get Started</Text>
-          </Pressable>
-        </View>
-      </View>
-    );
-  }
 
   return (
     <ScrollView
@@ -117,76 +63,78 @@ export default function ProfileScreen() {
       {/* Header */}
       <View style={[styles.header, { paddingTop: topPad + 12 }]}>
         <Text style={[styles.headerTitle, { color: colors.text }]}>Profile</Text>
-        <Pressable
-          onPress={() => {
-            if (isEditing) handleSave();
-            else setIsEditing(true);
-          }}
-          style={({ pressed }) => [
-            styles.editBtn,
-            { backgroundColor: colors.surface, borderColor: colors.border, opacity: pressed ? 0.7 : 1 },
-          ]}
-        >
-          <Feather name={isEditing ? 'check' : 'edit-2'} size={15} color={isEditing ? colors.primary : colors.text} />
-          <Text style={[styles.editBtnText, { color: isEditing ? colors.primary : colors.text }]}>
-            {isEditing ? 'Save' : 'Edit'}
-          </Text>
-        </Pressable>
       </View>
 
       {/* Avatar + name */}
       <View style={styles.profileSection}>
-        <View style={[styles.avatar, { backgroundColor: avatarColor }]}>
+        <View style={[styles.avatar, { backgroundColor: roleColor }]}>
           <Text style={styles.avatarText}>{initial}</Text>
         </View>
-        {isEditing ? (
-          <View style={styles.editFields}>
-            <TextInput
-              style={[styles.editInput, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.primary }]}
-              value={displayName}
-              onChangeText={setDisplayName}
-              placeholder="Display name"
-              placeholderTextColor={colors.textMuted}
-              maxLength={40}
-            />
-            <TextInput
-              style={[styles.editInput, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
-              value={username}
-              onChangeText={(t) => setUsername(t.replace(/\s/g, '').toLowerCase())}
-              placeholder="username"
-              placeholderTextColor={colors.textMuted}
-              autoCapitalize="none"
-              maxLength={30}
-            />
-            <TextInput
-              style={[styles.editInput, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
-              value={bio}
-              onChangeText={setBio}
-              placeholder="Bio"
-              placeholderTextColor={colors.textMuted}
-              multiline
-              maxLength={120}
-            />
-          </View>
-        ) : (
-          <View style={styles.nameBlock}>
-            <Text style={[styles.displayName, { color: colors.text }]}>{user.displayName}</Text>
-            <Text style={[styles.username, { color: colors.textMuted }]}>@{user.username}</Text>
-            {!!user.bio && (
-              <Text style={[styles.bio, { color: colors.textMuted }]}>{user.bio}</Text>
-            )}
-          </View>
-        )}
+        <View style={styles.nameBlock}>
+          <Text style={[styles.displayName, { color: colors.text }]}>
+            {displayName}
+          </Text>
+          <Text style={[styles.phone, { color: colors.textMuted }]}>
+            {user?.phone}
+          </Text>
+          {user?.role && (
+            <View
+              style={[
+                styles.roleBadge,
+                { backgroundColor: roleColor + '22', borderColor: roleColor + '55' },
+              ]}
+            >
+              <Text style={[styles.roleText, { color: roleColor }]}>
+                {ROLE_LABELS[user.role]}
+              </Text>
+            </View>
+          )}
+          {user?.pronouns ? (
+            <Text style={[styles.pronouns, { color: colors.textMuted }]}>
+              {user.pronouns}
+            </Text>
+          ) : null}
+        </View>
       </View>
 
-      {/* Stats */}
-      <View style={[styles.statsRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <StatItem label="Followers" value={user.followers} colors={colors} />
-        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
-        <StatItem label="Following" value={user.following} colors={colors} />
-        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
-        <StatItem label="Streams" value={user.totalStreams} colors={colors} />
-      </View>
+      {/* Dialect tags */}
+      {user?.dialectTags && user.dialectTags.length > 0 && (
+        <View style={styles.tagsSection}>
+          <Text style={[styles.tagsLabel, { color: colors.textMuted }]}>
+            SIGNING STYLES
+          </Text>
+          <View style={styles.tagsRow}>
+            {user.dialectTags.map((tag) => (
+              <View
+                key={tag}
+                style={[
+                  styles.tag,
+                  { backgroundColor: colors.primary + '22', borderColor: colors.primary + '55' },
+                ]}
+              >
+                <Text style={[styles.tagText, { color: colors.primary }]}>{tag}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* Emergency contact */}
+      {user?.emergencyContact && (
+        <View
+          style={[styles.infoCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
+          <Feather name="phone" size={15} color={colors.textMuted} />
+          <View style={styles.infoCardText}>
+            <Text style={[styles.infoCardLabel, { color: colors.textMuted }]}>
+              Emergency Contact
+            </Text>
+            <Text style={[styles.infoCardValue, { color: colors.text }]}>
+              {user.emergencyContact}
+            </Text>
+          </View>
+        </View>
+      )}
 
       {/* Settings rows */}
       <View style={[styles.settingsSection, { borderColor: colors.border }]}>
@@ -204,22 +152,23 @@ export default function ProfileScreen() {
         ]}
       >
         <Feather name="log-out" size={16} color={colors.destructive} />
-        <Text style={[styles.signOutText, { color: colors.destructive }]}>Sign out</Text>
+        <Text style={[styles.signOutText, { color: colors.destructive }]}>
+          Sign out
+        </Text>
       </Pressable>
     </ScrollView>
   );
 }
 
-function StatItem({ label, value, colors }: { label: string; value: number; colors: ReturnType<typeof import('@/hooks/useColors').useColors> }) {
-  return (
-    <View style={styles.statItem}>
-      <Text style={[styles.statValue, { color: colors.text }]}>{value}</Text>
-      <Text style={[styles.statLabel, { color: colors.textMuted }]}>{label}</Text>
-    </View>
-  );
-}
-
-function SettingsRow({ icon, label, colors }: { icon: React.ComponentProps<typeof Feather>['name']; label: string; colors: ReturnType<typeof import('@/hooks/useColors').useColors> }) {
+function SettingsRow({
+  icon,
+  label,
+  colors,
+}: {
+  icon: React.ComponentProps<typeof Feather>['name'];
+  label: string;
+  colors: ReturnType<typeof import('@/hooks/useColors').useColors>;
+}) {
   return (
     <Pressable
       style={({ pressed }) => [
@@ -239,23 +188,10 @@ function SettingsRow({ icon, label, colors }: { icon: React.ComponentProps<typeo
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingBottom: 16,
   },
   headerTitle: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5 },
-  editBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    borderWidth: 1,
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-  },
-  editBtnText: { fontSize: 13, fontWeight: '600' },
   profileSection: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -272,30 +208,37 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   avatarText: { color: '#FFFFFF', fontSize: 30, fontWeight: '800' },
-  nameBlock: { flex: 1, gap: 3, paddingTop: 8 },
+  nameBlock: { flex: 1, gap: 4, paddingTop: 4 },
   displayName: { fontSize: 20, fontWeight: '800' },
-  username: { fontSize: 13, fontWeight: '500' },
-  bio: { fontSize: 13, marginTop: 4, lineHeight: 18 },
-  editFields: { flex: 1, gap: 8 },
-  editInput: {
-    borderRadius: 10,
-    borderWidth: 1.5,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 14,
-  },
-  statsRow: {
-    flexDirection: 'row',
-    marginHorizontal: 16,
-    borderRadius: 14,
+  phone: { fontSize: 13, fontWeight: '500' },
+  roleBadge: {
+    alignSelf: 'flex-start',
+    borderRadius: 20,
     borderWidth: 1,
-    paddingVertical: 16,
-    marginBottom: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    marginTop: 4,
   },
-  statItem: { flex: 1, alignItems: 'center', gap: 3 },
-  statValue: { fontSize: 20, fontWeight: '800' },
-  statLabel: { fontSize: 11, fontWeight: '500' },
-  statDivider: { width: 1, marginVertical: 4 },
+  roleText: { fontSize: 11, fontWeight: '700' },
+  pronouns: { fontSize: 12, marginTop: 2 },
+  tagsSection: { paddingHorizontal: 16, marginBottom: 16 },
+  tagsLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.8, marginBottom: 8 },
+  tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  tag: { borderRadius: 20, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 5 },
+  tagText: { fontSize: 12, fontWeight: '600' },
+  infoCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 16,
+    marginBottom: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 14,
+  },
+  infoCardText: { flex: 1 },
+  infoCardLabel: { fontSize: 11, fontWeight: '600', marginBottom: 2 },
+  infoCardValue: { fontSize: 14, fontWeight: '600' },
   settingsSection: {
     marginHorizontal: 16,
     borderRadius: 14,
@@ -324,43 +267,4 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
   },
   signOutText: { fontSize: 15, fontWeight: '700' },
-  // Onboarding
-  onboardWrap: {
-    flex: 1,
-    alignItems: 'center',
-    paddingHorizontal: 32,
-    gap: 12,
-  },
-  bigLogo: {
-    width: 80,
-    height: 80,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  bigLogoChar: { color: '#FFFFFF', fontSize: 40, fontWeight: '900' },
-  onboardTitle: { fontSize: 28, fontWeight: '800', letterSpacing: -0.5 },
-  onboardSub: {
-    fontSize: 14,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 12,
-  },
-  input: {
-    width: '100%',
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 15,
-  },
-  joinBtn: {
-    width: '100%',
-    borderRadius: 14,
-    paddingVertical: 15,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  joinBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
 });

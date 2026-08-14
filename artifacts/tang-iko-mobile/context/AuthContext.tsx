@@ -5,75 +5,44 @@ import React, {
   useEffect,
   useState,
 } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { User } from '@/types';
-
-const AUTH_KEY = '@tangiko_user';
+import {
+  AuthSession,
+  clearAuthSession,
+  getAuthSession,
+  saveAuthSession,
+} from '@/services/authStorage';
 
 interface AuthContextValue {
-  user: User | null;
+  session: AuthSession | null;
   isLoading: boolean;
-  signIn: (username: string, displayName: string) => Promise<void>;
+  saveSession: (session: AuthSession) => Promise<void>;
   signOut: () => Promise<void>;
-  updateProfile: (updates: Partial<User>) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const DEFAULT_USER: User = {
-  id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-  username: 'tangiko_user',
-  displayName: 'TangIKO User',
-  bio: 'Welcome to TangIKO 🎙️',
-  followers: 0,
-  following: 0,
-  totalStreams: 0,
-  isLive: false,
-};
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    AsyncStorage.getItem(AUTH_KEY)
-      .then((json) => {
-        if (json) setUser(JSON.parse(json));
-      })
+    getAuthSession()
+      .then((s) => setSession(s))
       .finally(() => setIsLoading(false));
   }, []);
 
-  const signIn = useCallback(
-    async (username: string, displayName: string) => {
-      const newUser: User = {
-        ...DEFAULT_USER,
-        id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-        username,
-        displayName,
-      };
-      await AsyncStorage.setItem(AUTH_KEY, JSON.stringify(newUser));
-      setUser(newUser);
-    },
-    []
-  );
-
-  const signOut = useCallback(async () => {
-    await AsyncStorage.removeItem(AUTH_KEY);
-    setUser(null);
+  const saveSession = useCallback(async (s: AuthSession) => {
+    await saveAuthSession(s);
+    setSession(s);
   }, []);
 
-  const updateProfile = useCallback(
-    async (updates: Partial<User>) => {
-      if (!user) return;
-      const updated = { ...user, ...updates };
-      await AsyncStorage.setItem(AUTH_KEY, JSON.stringify(updated));
-      setUser(updated);
-    },
-    [user]
-  );
+  const signOut = useCallback(async () => {
+    await clearAuthSession();
+    setSession(null);
+  }, []);
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, signIn, signOut, updateProfile }}>
+    <AuthContext.Provider value={{ session, isLoading, saveSession, signOut }}>
       {children}
     </AuthContext.Provider>
   );
