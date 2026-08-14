@@ -1,0 +1,43 @@
+Act as a Principal Mobile Engineer initializing Phase 1 for Tang Ikô in our Replit monorepo.
+
+Execute the following setup steps:
+
+----------------------------------------------------------------------
+STEP 1: CREATE EXPO ROUTER APP WORKSPACE
+----------------------------------------------------------------------
+1. Inside the `artifacts/` folder, scaffold a new Expo app named `tang-iko-mobile`:
+   `npx create-expo-app@latest artifacts/tang-iko-mobile --template default`
+
+----------------------------------------------------------------------
+STEP 2: ENFORCE TANG IKÔ BRAND COLOR PALETTE
+----------------------------------------------------------------------
+1. In `artifacts/tang-iko-mobile/constants/Colors.ts`, define our locked brand palette:
+   - brandGreen: '#008A44'
+   - brandOrange: '#F36F21'
+   - bgDark: '#0F172A'
+   - surfaceDark: '#1E293B'
+   - textWhite: '#FFFFFF'
+   - textMuted: '#94A3B8'
+
+----------------------------------------------------------------------
+STEP 3: INSTALL NATIVE DEPENDENCIES
+----------------------------------------------------------------------
+1. Navigate into `artifacts/tang-iko-mobile`.
+2. Install core Expo, UI, and live media packages:
+   `npx expo install expo-router expo-secure-store expo-haptics react-native-safe-area-context react-native-screens react-native-reanimated @livekit/react-native @livekit/react-native-webrtc`
+
+----------------------------------------------------------------------
+STEP 4: WORKSPACE & ENVIRONMENT CONFIGURATION
+----------------------------------------------------------------------
+1. Ensure `artifacts/tang-iko-mobile` is included in `pnpm-workspace.yaml`.
+2. Create `artifacts/tang-iko-mobile/.env` containing:
+   `EXPO_PUBLIC_API_URL=http://localhost:8080/api`
+
+----------------------------------------------------------------------
+STEP 5: REPLIT WORKFLOW FOR EXPO GO QR CODE
+----------------------------------------------------------------------
+1. Update `.replit` to configure a run command for `tang-iko-mobile`:
+   `pnpm --filter @workspace/tang-iko-mobile start`
+2. Ensure Metro bundler outputs the Expo Go QR code directly to the console.
+
+Run `pnpm install` across the workspace and start the Expo dev server to confirm a clean build with zero errors.

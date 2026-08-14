@@ -1,0 +1,24 @@
+kind = "mobile"
+previewPath = "/"
+title = "TangIKO Mobile"
+description = "TangIKO is a live media mobile app built with React Native and Expo. It features real-time audio/video via LiveKit, a dark-themed UI with the locked brand palette (brandGreen #008A44, brandOrange #F36F21, bgDark #0F172A), and secure storage. Built for users who want immersive, low-latency live streaming on mobile."
+version = "1.0.0"
+id = "artifacts/tang-iko-mobile"
+router = "expo-domain"
+
+[[services]]
+name = "expo"
+ensurePreviewReachable = "/status"
+paths = [ "/" ]
+localPort = 24969
+
+[services.development]
+run = "pnpm --filter @workspace/tang-iko-mobile run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/tang-iko-mobile", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/tang-iko-mobile", "run", "serve" ]
+
+[services.env]
+PORT = "24969"
+BASE_PATH = "/"

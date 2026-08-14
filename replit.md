@@ -1,45 +1,79 @@
-# [Project name]
+# TangIKO React Native
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A live streaming mobile app built with Expo (React Native). Users can discover live rooms by category, watch streams with real-time chat, and go live themselves. Built around the locked TangIKO brand palette on a dark theme.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
+- `pnpm --filter @workspace/tang-iko-mobile run dev` — run the Expo dev server (QR code in console)
+- `pnpm --filter @workspace/api-server run dev` — run the API server (port varies)
 - `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
 
 ## Stack
 
 - pnpm workspaces, Node.js 24, TypeScript 5.9
+- **Mobile**: Expo SDK 54, Expo Router (file-based), React Native 0.81
+- **State**: React Query (server), AsyncStorage (local), React Context (shared)
+- **UI**: @expo/vector-icons (Feather), expo-haptics, expo-blur, NativeTabs (iOS 26 liquid glass)
+- **Live media**: Architecture ready for @livekit/react-native — requires a native dev build (not Expo Go compatible)
 - API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- DB: PostgreSQL + Drizzle ORM (not yet used by mobile; AsyncStorage only)
+- Codegen: Orval (from OpenAPI spec)
 
-## Where things live
+## Where Things Live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+```
+artifacts/tang-iko-mobile/
+  app/
+    _layout.tsx                 # Root layout — providers: Auth, QueryClient, SafeArea, ErrorBoundary
+    (tabs)/
+      _layout.tsx               # Tab bar (NativeTabs iOS 26 / classic BlurView fallback)
+      index.tsx                 # Discover screen — live rooms grid
+      golive.tsx                # Go Live screen — stream setup
+      profile.tsx               # Profile + onboarding
+    room/[id].tsx               # Live room — video area + live chat
+  components/
+    RoomCard.tsx                # Live room card with thumbnail, LIVE badge, host, tags
+    LiveBadge.tsx               # "LIVE" + viewer count badge
+    CategoryChip.tsx            # Category filter pill
+  context/
+    AuthContext.tsx             # User session (AsyncStorage backed)
+  data/
+    mockRooms.ts                # Mock live room data for Discover screen
+  constants/colors.ts           # TangIKO locked brand palette
+  types/index.ts                # TypeScript types: Room, User, Category, ChatMessage
+lib/api-spec/openapi.yaml       # OpenAPI contract (expand when adding backend endpoints)
+```
 
-## Architecture decisions
+## Brand Palette (Locked)
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+| Token | Hex |
+|-------|-----|
+| brandGreen | `#008A44` |
+| brandOrange | `#F36F21` |
+| bgDark | `#0F172A` |
+| surfaceDark | `#1E293B` |
+| textWhite | `#FFFFFF` |
+| textMuted | `#94A3B8` |
 
-## Product
+## Architecture Decisions
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+- **Dark-only app**: Both `light` and `dark` keys in `constants/colors.ts` use the TangIKO dark palette, ensuring brand consistency regardless of device setting.
+- **LiveKit stubbed for Expo Go**: `@livekit/react-native` requires native modules — incompatible with Expo Go. The Go Live screen is fully built but shows a prompt to use a dev build for actual WebRTC. Install `@livekit/react-native @livekit/react-native-webrtc` only when building a custom native client.
+- **AsyncStorage for auth**: No backend auth yet. User profile is persisted locally via `context/AuthContext.tsx`. Swap `signIn` for a real JWT flow when a backend auth endpoint is ready.
+- **NativeTabs + BlurView**: Uses `isLiquidGlassAvailable()` to choose iOS 26 NativeTabs or classic BlurView-backed tabs on older iOS/Android.
 
-## User preferences
+## User Preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+_Populate as you build._
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- Never run `npx expo start` directly — always use the `WorkflowsRestart` tool with `artifacts/tang-iko-mobile: expo`.
+- LiveKit packages crash Expo Go — keep them out of package.json until a native build is set up.
+- `pnpm --filter @workspace/tang-iko-mobile run typecheck` to verify types without needing `PORT`/`BASE_PATH`.
+- Any new backend endpoints: update `lib/api-spec/openapi.yaml` → run `pnpm --filter @workspace/api-spec run codegen` → use generated hooks.
 
 ## Pointers
 
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details.
+- See the `expo` skill for Expo-specific patterns and pitfalls.
