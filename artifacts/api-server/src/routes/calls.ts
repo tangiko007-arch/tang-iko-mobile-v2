@@ -66,9 +66,32 @@ router.post('/token', async (req, res) => {
   );
   token.addGrant(grant);
 
+  const wsUrl = process.env.LIVEKIT_URL;
+
+  // Validate wsUrl: must be set and must use ws: or wss: scheme.
+  const wsUrlValid = (() => {
+    if (!wsUrl) return false;
+    try {
+      const { protocol } = new URL(wsUrl);
+      return protocol === 'ws:' || protocol === 'wss:';
+    } catch {
+      return false;
+    }
+  })();
+
+  if (!wsUrlValid) {
+    console.error(
+      `[calls/token] LIVEKIT_URL is ${wsUrl ? `invalid or unsupported protocol ("${wsUrl}")` : 'not set'} — cannot return a usable wsUrl to the client`,
+    );
+    if (process.env.NODE_ENV === 'production') {
+      res.status(503).json({ error: 'LiveKit server URL not configured or is invalid' });
+      return;
+    }
+  }
+
   res.json({
     token:  await token.toJwt(),
-    wsUrl:  process.env.LIVEKIT_URL ?? 'wss://your-livekit-server.example',
+    wsUrl:  wsUrlValid ? wsUrl! : 'wss://your-livekit-server.example',
   });
 });
 
