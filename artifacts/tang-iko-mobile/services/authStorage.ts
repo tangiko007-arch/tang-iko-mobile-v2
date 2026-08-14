@@ -2,10 +2,20 @@ import * as SecureStore from 'expo-secure-store';
 
 const SESSION_KEY = 'tangiko_auth_session_v1';
 
+export const USER_ROLES = [
+  'deaf_user',
+  'doctor_nurse',
+  'interpreter',
+  'family_member',
+  'hearing_user',
+] as const;
+
+export type UserRole = (typeof USER_ROLES)[number];
+
 export interface SessionUser {
   id: string;
   phone: string;
-  role: 'patient' | 'doctor' | 'interpreter';
+  role: UserRole;
   approvalStatus: 'approved' | 'pending_approval' | null;
   fullName?: string;
   pronouns?: string;

@@ -15,15 +15,19 @@ import { useAuth } from '@/context/AuthContext';
 import * as Haptics from 'expo-haptics';
 
 const ROLE_LABELS: Record<string, string> = {
-  patient: 'Patient / Deaf User',
-  doctor: 'Doctor / Nurse',
+  deaf_user: 'Patient / Deaf User',
+  doctor_nurse: 'Doctor / Nurse',
   interpreter: 'Sign Language Interpreter',
+  family_member: 'Family Member',
+  hearing_user: 'General / Hearing User',
 };
 
 const ROLE_COLORS: Record<string, string> = {
-  patient: '#008A44',
-  doctor: '#3B82F6',
+  deaf_user: '#008A44',
+  doctor_nurse: '#3B82F6',
   interpreter: '#F36F21',
+  family_member: '#8B5CF6',
+  hearing_user: '#14B8A6',
 };
 
 export default function ProfileScreen() {

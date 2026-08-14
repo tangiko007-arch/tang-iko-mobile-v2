@@ -30,14 +30,15 @@ interface RoleOption {
 
 const ROLES: RoleOption[] = [
   {
-    id: 'patient',
+    id: 'deaf_user',
     icon: 'heart',
     title: 'Patient / Deaf User',
-    subtitle: 'Get connected with interpreters and medical professionals',
+    subtitle:
+      'Get connected with interpreters, medical professionals, and family',
     accent: '#008A44',
   },
   {
-    id: 'doctor',
+    id: 'doctor_nurse',
     icon: 'activity',
     title: 'Doctor / Nurse',
     subtitle: 'Provide care with sign language support for deaf patients',
@@ -48,8 +49,24 @@ const ROLES: RoleOption[] = [
     icon: 'users',
     title: 'Sign Language Interpreter',
     subtitle:
-      'Facilitate communication between patients and medical staff. Requires admin approval.',
+      'Facilitate communication between patients, medical staff, and families. Requires admin approval.',
     accent: '#F36F21',
+  },
+  {
+    id: 'family_member',
+    icon: 'user-check',
+    title: 'Family Member',
+    subtitle:
+      'Join calls to assist and stay connected with loved ones using sign language translation',
+    accent: '#8B5CF6',
+  },
+  {
+    id: 'hearing_user',
+    icon: 'message-square',
+    title: 'General / Hearing User',
+    subtitle:
+      'Connect with deaf friends, colleagues, or services with real-time captions',
+    accent: '#14B8A6',
   },
 ];
 
@@ -227,8 +244,8 @@ export default function RoleSelectionScreen() {
             />
           </Field>
 
-          {/* Dialect / Signing style tags (interpreter + deaf users) */}
-          {(role === 'interpreter' || role === 'patient') && (
+          {/* Dialect / Signing style tags (interpreter, deaf users, family members) */}
+          {(role === 'interpreter' || role === 'deaf_user' || role === 'family_member') && (
             <Field label="DIALECT / SIGNING STYLE">
               <View style={styles.tagWrap}>
                 {SIGNING_STYLES.map((tag) => {
