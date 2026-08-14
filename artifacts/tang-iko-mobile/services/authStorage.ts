@@ -17,6 +17,8 @@ export interface SessionUser {
   phone: string;
   role: UserRole;
   approvalStatus: 'approved' | 'pending_approval' | null;
+  gender?: 'male' | 'female';
+  lga?: string;
   fullName?: string;
   pronouns?: string;
   emergencyContact?: string;

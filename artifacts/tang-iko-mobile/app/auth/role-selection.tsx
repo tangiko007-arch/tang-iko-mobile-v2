@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -19,6 +21,7 @@ import { useAuth } from '@/context/AuthContext';
 import { SessionUser } from '@/services/authStorage';
 
 type Role = SessionUser['role'];
+type Gender = 'male' | 'female';
 
 interface RoleOption {
   id: Role;
@@ -70,8 +73,13 @@ const ROLES: RoleOption[] = [
   },
 ];
 
-const SIGNING_STYLES = [
-  'ASL', 'BSL', 'NSL', 'ISL', 'PSE', 'SEE', 'Tactile', 'Baby Sign',
+const AK_IBOM_LGAS = [
+  'Abak', 'Eastern Obolo', 'Eket', 'Esit Eket', 'Essien Udim',
+  'Etim Ekpo', 'Etinan', 'Ibeno', 'Ibesikpo Asutan', 'Ibiono Ibom',
+  'Ika', 'Ikono', 'Ikot Abasi', 'Ikot Ekpene', 'Ini', 'Itu', 'Mbo',
+  'Mkpat-Enin', 'Nsit-Atai', 'Nsit-Ibom', 'Nsit-Ubium', 'Obot Akara',
+  'Okobo', 'Onna', 'Oron', 'Oruk Anam', 'Udung-Uko', 'Ukanafun',
+  'Uruan', 'Urue-Offong/Oruko', 'Uyo',
 ];
 
 export default function RoleSelectionScreen() {
@@ -90,19 +98,22 @@ export default function RoleSelectionScreen() {
 
   const [role, setRole] = useState<Role | null>(null);
   const [fullName, setFullName] = useState('');
+  const [gender, setGender] = useState<Gender | null>(null);
   const [emergencyContact, setEmergencyContact] = useState('');
-  const [dialectTags, setDialectTags] = useState<string[]>([]);
-  const [pronouns, setPronouns] = useState('');
+  const [lga, setLga] = useState<string | null>(null);
+  const [lgaOpen, setLgaOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
-  const toggleTag = (tag: string) => {
-    setDialectTags((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
-    );
-  };
+  // All four required fields must be filled to enable Continue
+  const canContinue =
+    !!role &&
+    fullName.trim().length > 0 &&
+    gender !== null &&
+    emergencyContact.trim().length > 0 &&
+    lga !== null;
 
   const handleContinue = async () => {
     if (!role) {
@@ -111,6 +122,18 @@ export default function RoleSelectionScreen() {
     }
     if (!fullName.trim()) {
       Alert.alert('Name required', 'Please enter your full name.');
+      return;
+    }
+    if (!gender) {
+      Alert.alert('Gender required', 'Please select your gender.');
+      return;
+    }
+    if (!emergencyContact.trim()) {
+      Alert.alert('Emergency contact required', 'Please enter an emergency contact number.');
+      return;
+    }
+    if (!lga) {
+      Alert.alert('LGA required', 'Please select your Local Government Area.');
       return;
     }
 
@@ -123,9 +146,9 @@ export default function RoleSelectionScreen() {
       role,
       approvalStatus: role === 'interpreter' ? 'pending_approval' : 'approved',
       fullName: fullName.trim(),
-      pronouns: pronouns.trim() || undefined,
-      emergencyContact: emergencyContact.trim() || undefined,
-      dialectTags: dialectTags.length > 0 ? dialectTags : undefined,
+      gender,
+      emergencyContact: emergencyContact.trim(),
+      lga,
     };
 
     await saveSession({
@@ -183,7 +206,11 @@ export default function RoleSelectionScreen() {
                   { backgroundColor: r.accent + (selected ? 'FF' : '33') },
                 ]}
               >
-                <Feather name={r.icon} size={22} color={selected ? '#FFFFFF' : r.accent} />
+                <Feather
+                  name={r.icon}
+                  size={22}
+                  color={selected ? '#FFFFFF' : r.accent}
+                />
               </View>
               <View style={styles.roleText}>
                 <Text style={[styles.roleTitle, { color: colors.text }]}>
@@ -210,10 +237,18 @@ export default function RoleSelectionScreen() {
             Profile Details
           </Text>
 
+          {/* Full Name */}
           <Field label="FULL NAME" required>
             <TextInput
-              style={[styles.input, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
-              placeholder="e.g. Adaeze Okafor"
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.surface,
+                  color: colors.text,
+                  borderColor: colors.border,
+                },
+              ]}
+              placeholder="e.g. Edidiong Udoma"
               placeholderTextColor={colors.textMuted}
               value={fullName}
               onChangeText={setFullName}
@@ -221,9 +256,63 @@ export default function RoleSelectionScreen() {
             />
           </Field>
 
-          <Field label="EMERGENCY CONTACT">
+          {/* Gender toggle */}
+          <Field label="GENDER" required>
+            <View style={styles.genderRow}>
+              {(['male', 'female'] as Gender[]).map((g) => {
+                const active = gender === g;
+                return (
+                  <Pressable
+                    key={g}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setGender(g);
+                    }}
+                    style={({ pressed }) => [
+                      styles.genderBtn,
+                      {
+                        backgroundColor: active
+                          ? colors.primary
+                          : colors.surface,
+                        borderColor: active ? colors.primary : colors.border,
+                        opacity: pressed ? 0.8 : 1,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
+                      },
+                    ]}
+                  >
+                    <Feather
+                      name={g === 'male' ? 'user' : 'user'}
+                      size={15}
+                      color={active ? '#FFFFFF' : colors.textMuted}
+                    />
+                    <Text
+                      style={[
+                        styles.genderBtnText,
+                        { color: active ? '#FFFFFF' : colors.text },
+                      ]}
+                    >
+                      {g === 'male' ? 'Male' : 'Female'}
+                    </Text>
+                    {active && (
+                      <Feather name="check" size={13} color="#FFFFFF" />
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </Field>
+
+          {/* Emergency Contact */}
+          <Field label="EMERGENCY CONTACT" required>
             <TextInput
-              style={[styles.input, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.surface,
+                  color: colors.text,
+                  borderColor: colors.border,
+                },
+              ]}
               placeholder="+234 800 000 0000"
               placeholderTextColor={colors.textMuted}
               value={emergencyContact}
@@ -233,75 +322,101 @@ export default function RoleSelectionScreen() {
             />
           </Field>
 
-          <Field label="PRONOUNS">
-            <TextInput
-              style={[styles.input, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
-              placeholder="e.g. she/her, he/him, they/them"
-              placeholderTextColor={colors.textMuted}
-              value={pronouns}
-              onChangeText={setPronouns}
-              maxLength={40}
-            />
+          {/* State — fixed */}
+          <Field label="STATE">
+            <View
+              style={[
+                styles.input,
+                styles.disabledInput,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                },
+              ]}
+            >
+              <Feather
+                name="map-pin"
+                size={14}
+                color={colors.textMuted}
+                style={{ marginRight: 8 }}
+              />
+              <Text style={[styles.disabledText, { color: colors.textMuted }]}>
+                Akwa Ibom State
+              </Text>
+              <Feather
+                name="lock"
+                size={12}
+                color={colors.border}
+                style={{ marginLeft: 'auto' }}
+              />
+            </View>
           </Field>
 
-          {/* Dialect / Signing style tags (interpreter, deaf users, family members) */}
-          {(role === 'interpreter' || role === 'deaf_user' || role === 'family_member') && (
-            <Field label="DIALECT / SIGNING STYLE">
-              <View style={styles.tagWrap}>
-                {SIGNING_STYLES.map((tag) => {
-                  const active = dialectTags.includes(tag);
-                  return (
-                    <Pressable
-                      key={tag}
-                      onPress={() => toggleTag(tag)}
-                      style={[
-                        styles.tag,
-                        {
-                          backgroundColor: active
-                            ? colors.primary
-                            : colors.surface,
-                          borderColor: active ? colors.primary : colors.border,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.tagText,
-                          { color: active ? '#FFFFFF' : colors.textMuted },
-                        ]}
-                      >
-                        {tag}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </Field>
-          )}
+          {/* LGA dropdown */}
+          <Field label="LOCAL GOVERNMENT AREA" required>
+            <Pressable
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setLgaOpen(true);
+              }}
+              style={({ pressed }) => [
+                styles.input,
+                styles.dropdownTrigger,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: lga ? colors.primary : colors.border,
+                  borderWidth: lga ? 1.5 : 1,
+                  opacity: pressed ? 0.8 : 1,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.dropdownValue,
+                  { color: lga ? colors.text : colors.textMuted },
+                ]}
+              >
+                {lga ?? 'Select LGA…'}
+              </Text>
+              <Feather
+                name="chevron-down"
+                size={16}
+                color={lga ? colors.primary : colors.textMuted}
+              />
+            </Pressable>
+          </Field>
 
+          {/* Interpreter approval notice */}
           {role === 'interpreter' && (
             <View
               style={[
                 styles.approvalNotice,
-                { backgroundColor: colors.accent + '22', borderColor: colors.accent },
+                {
+                  backgroundColor: colors.accent + '22',
+                  borderColor: colors.accent,
+                },
               ]}
             >
               <Feather name="clock" size={16} color={colors.accent} />
               <Text style={[styles.approvalText, { color: colors.accent }]}>
-                Interpreter accounts require admin approval before accessing call queues.
+                Interpreter accounts require admin approval before accessing
+                call queues.
               </Text>
             </View>
           )}
 
+          {/* Continue / Submit */}
           <Pressable
             onPress={handleContinue}
-            disabled={saving}
+            disabled={saving || !canContinue}
             style={({ pressed }) => [
               styles.continueBtn,
               {
-                backgroundColor: colors.primary,
-                opacity: pressed ? 0.85 : 1,
-                transform: [{ scale: pressed ? 0.97 : 1 }],
+                backgroundColor: canContinue ? colors.primary : colors.muted,
+                opacity: pressed && canContinue ? 0.85 : 1,
+                transform: [{ scale: pressed && canContinue ? 0.97 : 1 }],
               },
             ]}
           >
@@ -315,9 +430,124 @@ export default function RoleSelectionScreen() {
           </Pressable>
         </View>
       )}
+
+      {/* LGA picker modal */}
+      <LgaPickerModal
+        visible={lgaOpen}
+        selected={lga}
+        onSelect={(value) => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setLga(value);
+          setLgaOpen(false);
+        }}
+        onClose={() => setLgaOpen(false)}
+      />
     </ScrollView>
   );
 }
+
+// ─── LGA Picker Modal ────────────────────────────────────────────────────────
+
+function LgaPickerModal({
+  visible,
+  selected,
+  onSelect,
+  onClose,
+}: {
+  visible: boolean;
+  selected: string | null;
+  onSelect: (v: string) => void;
+  onClose: () => void;
+}) {
+  const colors = useColors();
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+      statusBarTranslucent
+    >
+      <Pressable style={styles.modalScrim} onPress={onClose}>
+        <View
+          style={[
+            styles.modalSheet,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
+          {/* Handle + title */}
+          <View style={styles.sheetHandle}>
+            <View
+              style={[styles.handleBar, { backgroundColor: colors.border }]}
+            />
+          </View>
+          <View style={styles.sheetTitleRow}>
+            <Text style={[styles.sheetTitle, { color: colors.text }]}>
+              Select LGA
+            </Text>
+            <Pressable
+              onPress={onClose}
+              style={[
+                styles.sheetClose,
+                { backgroundColor: colors.background },
+              ]}
+            >
+              <Feather name="x" size={16} color={colors.textMuted} />
+            </Pressable>
+          </View>
+
+          <FlatList
+            data={AK_IBOM_LGAS}
+            keyExtractor={(item) => item}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.lgaList}
+            ItemSeparatorComponent={() => (
+              <View
+                style={[styles.lgaSep, { backgroundColor: colors.border }]}
+              />
+            )}
+            renderItem={({ item }) => {
+              const active = selected === item;
+              return (
+                <Pressable
+                  onPress={() => onSelect(item)}
+                  style={({ pressed }) => [
+                    styles.lgaRow,
+                    {
+                      backgroundColor: active
+                        ? '#008A44' + '18'
+                        : pressed
+                        ? colors.background
+                        : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.lgaLabel,
+                      {
+                        color: active ? '#008A44' : colors.text,
+                        fontWeight: active ? '700' : '400',
+                      },
+                    ]}
+                  >
+                    {item}
+                  </Text>
+                  {active && (
+                    <Feather name="check" size={16} color="#008A44" />
+                  )}
+                </Pressable>
+              );
+            }}
+          />
+        </View>
+      </Pressable>
+    </Modal>
+  );
+}
+
+// ─── Field wrapper ────────────────────────────────────────────────────────────
 
 function Field({
   label,
@@ -340,11 +570,15 @@ function Field({
   );
 }
 
+// ─── Styles ───────────────────────────────────────────────────────────────────
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: { paddingHorizontal: 24, paddingBottom: 20 },
   title: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, marginBottom: 6 },
   subtitle: { fontSize: 14, lineHeight: 21 },
+
+  // Role cards
   roleList: { paddingHorizontal: 20, gap: 12 },
   roleCard: {
     flexDirection: 'row',
@@ -373,25 +607,49 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     marginTop: 2,
   },
+
+  // Profile form
   form: { paddingHorizontal: 20, paddingTop: 28, gap: 0 },
   formSection: { fontSize: 18, fontWeight: '800', marginBottom: 16 },
-  fieldWrap: { marginBottom: 16 },
+  fieldWrap: { marginBottom: 18 },
   fieldLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.8, marginBottom: 7 },
+
+  // Shared input
   input: {
     borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 13,
     fontSize: 15,
   },
-  tagWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  tag: {
-    borderRadius: 20,
-    borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 7,
+
+  // Gender toggle
+  genderRow: { flexDirection: 'row', gap: 10 },
+  genderBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingVertical: 13,
   },
-  tagText: { fontSize: 12, fontWeight: '600' },
+  genderBtnText: { fontSize: 15, fontWeight: '700' },
+
+  // Disabled state input
+  disabledInput: { opacity: 0.6 },
+  disabledText: { fontSize: 15, flex: 1 },
+
+  // LGA dropdown trigger
+  dropdownTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  dropdownValue: { fontSize: 15, flex: 1 },
+
+  // Approval notice
   approvalNotice: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -403,6 +661,8 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   approvalText: { flex: 1, fontSize: 13, lineHeight: 19, fontWeight: '500' },
+
+  // Continue button
   continueBtn: {
     borderRadius: 14,
     paddingVertical: 16,
@@ -410,4 +670,47 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   continueBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+
+  // LGA modal
+  modalScrim: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    maxHeight: '72%',
+  },
+  sheetHandle: { alignItems: 'center', paddingTop: 10, paddingBottom: 4 },
+  handleBar: { width: 38, height: 4, borderRadius: 2 },
+  sheetTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+  },
+  sheetTitle: { fontSize: 17, fontWeight: '800' },
+  sheetClose: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lgaList: { paddingBottom: 32 },
+  lgaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderRadius: 8,
+  },
+  lgaLabel: { fontSize: 15 },
+  lgaSep: { height: 1, marginHorizontal: 20 },
 });
