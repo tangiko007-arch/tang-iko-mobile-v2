@@ -10,13 +10,6 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import {
-  Inter_400Regular,
-  Inter_500Medium,
-  Inter_600SemiBold,
-  Inter_700Bold,
-  useFonts,
-} from '@expo-google-fonts/inter';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
@@ -33,10 +26,9 @@ try {
 }
 
 // ─── Root error boundary ──────────────────────────────────────────────────────
-// This is the OUTERMOST boundary — it wraps the default export itself.
-// It uses ONLY primitive React Native components (no third-party deps) so it
-// cannot itself crash. It catches anything that escapes the provider tree,
-// including errors thrown during font loading, provider init, or cold boot.
+// OUTERMOST boundary — wraps the entire default export.
+// Uses ONLY primitive React Native components (zero third-party deps) so it
+// cannot itself crash. Catches anything that escapes the provider tree.
 type RootErrorState = { crashed: boolean; error: Error | null };
 
 class RootErrorBoundary extends Component<
@@ -50,7 +42,6 @@ class RootErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    // Log for crash reporting / debugging — safe to extend with Sentry etc.
     console.error('[RootErrorBoundary] Caught crash:', error.message);
     console.error('[RootErrorBoundary] Component stack:', info.componentStack);
   }
@@ -58,7 +49,6 @@ class RootErrorBoundary extends Component<
   render() {
     if (!this.state.crashed) return this.props.children;
 
-    // Fallback UI — zero library deps, renders even if providers are broken.
     return (
       <View style={rootErrStyles.container}>
         <ActivityIndicator size="large" color="#008A44" style={rootErrStyles.spinner} />
@@ -124,23 +114,19 @@ const queryClient = new QueryClient();
 
 // ─── SplashGate ───────────────────────────────────────────────────────────────
 // Lives INSIDE AuthProvider so it can read auth state.
-// Hides splash only when BOTH fonts AND the SecureStore session check are done.
-function SplashGate({
-  fontsReady,
-  children,
-}: {
-  fontsReady: boolean;
-  children: React.ReactNode;
-}) {
+// Hides the native splash only after the auth session check completes.
+// Font loading has been removed from this gate — we use system fonts so the
+// UI renders immediately on cold boot with zero asset-fetch risk.
+function SplashGate({ children }: { children: React.ReactNode }) {
   const { isLoading: authLoading } = useAuth();
 
   useEffect(() => {
-    if (fontsReady && !authLoading) {
+    if (!authLoading) {
       // hideAsync() can throw if the splash was already dismissed (OS timeout)
       // or if the native module is unavailable — catch both silently.
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [fontsReady, authLoading]);
+  }, [authLoading]);
 
   return <>{children}</>;
 }
@@ -214,20 +200,11 @@ function RootLayoutNav() {
 }
 
 // ─── Inner layout ─────────────────────────────────────────────────────────────
-// Handles font loading and renders the full provider tree.
-// Returns null while fonts are loading — keeps the native splash screen visible.
+// Renders the full provider tree immediately — no async font-load gate.
+// System fonts are used throughout the app; @expo-google-fonts/inter has been
+// removed from this file to eliminate the asset-fetch crash vector on Android
+// cold boot. Custom fonts can be re-introduced once the build is stable.
 function RootLayoutInner() {
-  const [fontsLoaded, fontError] = useFonts({
-    Inter_400Regular,
-    Inter_500Medium,
-    Inter_600SemiBold,
-    Inter_700Bold,
-  });
-
-  const fontsReady = fontsLoaded || !!fontError;
-
-  if (!fontsReady) return null;
-
   return (
     <SafeAreaProvider>
       {/*
@@ -239,8 +216,8 @@ function RootLayoutInner() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider>
             <AuthProvider>
-              <SplashGate fontsReady={fontsReady}>
-                <GestureHandlerRootView>
+              <SplashGate>
+                <GestureHandlerRootView style={{ flex: 1 }}>
                   <KeyboardProvider>
                     <RootLayoutNav />
                   </KeyboardProvider>
@@ -256,7 +233,7 @@ function RootLayoutInner() {
 
 // ─── Default export ───────────────────────────────────────────────────────────
 // RootErrorBoundary is the outermost shell — it wraps the entire app so even
-// failures in font loading, SafeAreaProvider, or provider init are caught.
+// failures in SafeAreaProvider, provider init, or cold boot are caught.
 export default function RootLayout() {
   return (
     <RootErrorBoundary>

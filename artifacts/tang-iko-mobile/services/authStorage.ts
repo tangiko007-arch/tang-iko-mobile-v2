@@ -3,14 +3,17 @@
  *
  * Hybrid storage adapter for auth sessions.
  *
- * Fallback chain (tried in order on every operation):
- *   1. expo-secure-store  — hardware-backed keystore (native builds)
- *   2. AsyncStorage       — JS-layer storage (Expo Go, web, SecureStore failures)
- *   3. In-memory Map      — last resort when BOTH native stores fail on cold boot
- *                           (corrupted Android keystore + AsyncStorage not ready)
+ * Storage strategy by platform:
+ *   Android  → AsyncStorage PRIMARY  (hardware keystore TEE init failures on
+ *              cold boot make SecureStore unreliable as a first attempt;
+ *              AsyncStorage is pure JS and never throws on first access)
+ *   iOS      → SecureStore PRIMARY   (Secure Enclave is stable from first boot)
+ *   Web      → AsyncStorage only     (SecureStore is unavailable on web)
  *
- * All public functions keep identical signatures so callers never need to know
- * which backend is active.
+ * Fallback chain on failure:
+ *   Primary fails → AsyncStorage → in-memory Map (session-scoped, last resort)
+ *
+ * All public functions are identical to callers regardless of which tier is active.
  */
 
 import { Platform } from 'react-native';
@@ -53,94 +56,137 @@ export interface AuthSession {
 }
 
 // ─── In-memory fallback cache ─────────────────────────────────────────────────
-// Used as a last resort when both SecureStore and AsyncStorage are unavailable.
-// Values survive the JS session but not a full process restart — acceptable
-// because this path only activates on pathological cold-boot failures.
+// Last resort when both native stores are unavailable.
+// Values survive the JS session but NOT a full process restart.
 const memoryCache = new Map<string, string>();
 
-// ─── Internal adapter ────────────────────────────────────────────────────────
-//
-// SecureStore is never available on web. On Expo Go (and some CI sandboxes) the
-// JS module exists but the native bridge is missing, so calls throw
-// "ExpoSecureStore.default.setValueWithKeyAsync is not a function".
-//
-// On Android standalone builds, the hardware keystore can throw on first cold
-// boot due to incomplete TEE initialisation. AsyncStorage can also fail on the
-// very first access if the underlying SQLite file is locked.
-//
-// We catch every level and fall through — app boot NEVER fails due to storage.
+// ─── Platform flags ───────────────────────────────────────────────────────────
+// Android: skip SecureStore as primary to avoid hardware TEE exceptions on
+// cold boot. iOS and other native platforms use SecureStore first.
+const IS_WEB     = Platform.OS === 'web';
+const IS_ANDROID = Platform.OS === 'android';
 
-const IS_WEB = Platform.OS === 'web';
+// SecureStore is safe as primary only on iOS (Secure Enclave, stable from boot).
+const USE_SECURE_STORE_PRIMARY = !IS_WEB && !IS_ANDROID;
 
-async function adapterSet(key: string, value: string): Promise<void> {
-  // 1 — SecureStore (native only)
-  if (!IS_WEB) {
-    try {
-      await SecureStore.setItemAsync(key, value);
-      memoryCache.set(key, value); // keep cache warm on success
-      return;
-    } catch (e) {
-      console.warn('[authStorage] SecureStore.set failed, falling back to AsyncStorage:', e);
-    }
-  }
+// ─── AsyncStorage helper ──────────────────────────────────────────────────────
 
-  // 2 — AsyncStorage
+async function asyncSet(key: string, value: string): Promise<boolean> {
   try {
     await AsyncStorage.setItem(key, value);
     memoryCache.set(key, value);
-    return;
+    return true;
   } catch (e) {
-    console.warn('[authStorage] AsyncStorage.set failed, falling back to memory cache:', e);
+    console.warn('[authStorage] AsyncStorage.set failed:', e);
+    return false;
   }
-
-  // 3 — Memory cache (session-scoped, non-persistent)
-  memoryCache.set(key, value);
 }
 
-async function adapterGet(key: string): Promise<string | null> {
-  // 1 — SecureStore (native only)
-  if (!IS_WEB) {
-    try {
-      const val = await SecureStore.getItemAsync(key);
-      if (val !== null) memoryCache.set(key, val); // warm the cache
-      return val;
-    } catch (e) {
-      console.warn('[authStorage] SecureStore.get failed, falling back to AsyncStorage:', e);
-    }
-  }
-
-  // 2 — AsyncStorage
+async function asyncGet(key: string): Promise<string | null | undefined> {
+  // Returns: string = found, null = not found, undefined = error
   try {
     const val = await AsyncStorage.getItem(key);
     if (val !== null) memoryCache.set(key, val);
     return val;
   } catch (e) {
-    console.warn('[authStorage] AsyncStorage.get failed, falling back to memory cache:', e);
+    console.warn('[authStorage] AsyncStorage.get failed:', e);
+    return undefined; // signals error (distinct from null = key-not-found)
+  }
+}
+
+async function asyncDelete(key: string): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(key);
+  } catch (e) {
+    console.warn('[authStorage] AsyncStorage.delete failed (cache already cleared):', e);
+  }
+}
+
+// ─── SecureStore helper ───────────────────────────────────────────────────────
+
+async function secureSet(key: string, value: string): Promise<boolean> {
+  try {
+    await SecureStore.setItemAsync(key, value);
+    memoryCache.set(key, value);
+    return true;
+  } catch (e) {
+    console.warn('[authStorage] SecureStore.set failed:', e);
+    return false;
+  }
+}
+
+async function secureGet(key: string): Promise<string | null | undefined> {
+  try {
+    const val = await SecureStore.getItemAsync(key);
+    if (val !== null && val !== undefined) memoryCache.set(key, val);
+    return val ?? null;
+  } catch (e) {
+    console.warn('[authStorage] SecureStore.get failed:', e);
+    return undefined;
+  }
+}
+
+async function secureDelete(key: string): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(key);
+  } catch (e) {
+    console.warn('[authStorage] SecureStore.delete failed (cache already cleared):', e);
+  }
+}
+
+// ─── Unified adapter ──────────────────────────────────────────────────────────
+
+async function adapterSet(key: string, value: string): Promise<void> {
+  if (USE_SECURE_STORE_PRIMARY) {
+    // iOS path: SecureStore → AsyncStorage → memory
+    if (await secureSet(key, value)) return;
+    if (await asyncSet(key, value)) return;
+  } else {
+    // Android / web path: AsyncStorage first → memory
+    if (await asyncSet(key, value)) return;
+    // On Android, SecureStore is a secondary upgrade (best-effort)
+    if (!IS_WEB) {
+      await secureSet(key, value).catch(() => {});
+    }
   }
 
-  // 3 — Memory cache
+  // Last resort: in-memory only (session-scoped, non-persistent)
+  console.warn('[authStorage] All persistent stores failed — using memory cache only');
+  memoryCache.set(key, value);
+}
+
+async function adapterGet(key: string): Promise<string | null> {
+  if (USE_SECURE_STORE_PRIMARY) {
+    // iOS path
+    const sv = await secureGet(key);
+    if (sv !== undefined) return sv; // null = not found, string = found
+    // SecureStore threw → fall through
+    const av = await asyncGet(key);
+    if (av !== undefined) return av;
+  } else {
+    // Android / web path: AsyncStorage is primary
+    const av = await asyncGet(key);
+    if (av !== undefined) return av;
+    // AsyncStorage threw (pathological) → try SecureStore on Android
+    if (!IS_WEB) {
+      const sv = await secureGet(key);
+      if (sv !== undefined) return sv;
+    }
+  }
+
+  // Memory cache as absolute fallback
   return memoryCache.get(key) ?? null;
 }
 
 async function adapterDelete(key: string): Promise<void> {
   memoryCache.delete(key); // always clear cache first
 
-  // 1 — SecureStore (native only)
-  if (!IS_WEB) {
-    try {
-      await SecureStore.deleteItemAsync(key);
-      return;
-    } catch (e) {
-      console.warn('[authStorage] SecureStore.delete failed, falling back to AsyncStorage:', e);
-    }
-  }
-
-  // 2 — AsyncStorage
-  try {
-    await AsyncStorage.removeItem(key);
-  } catch (e) {
-    // Memory cache already cleared above — silently swallow
-    console.warn('[authStorage] AsyncStorage.delete failed (cache cleared):', e);
+  if (USE_SECURE_STORE_PRIMARY) {
+    await secureDelete(key);
+    await asyncDelete(key);
+  } else {
+    await asyncDelete(key);
+    if (!IS_WEB) await secureDelete(key);
   }
 }
 
