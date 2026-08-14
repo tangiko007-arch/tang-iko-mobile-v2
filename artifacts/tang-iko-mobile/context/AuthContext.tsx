@@ -26,9 +26,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    getAuthSession()
-      .then((s) => setSession(s))
-      .finally(() => setIsLoading(false));
+    // Wrap the entire boot sequence so a native storage error (e.g. SecureStore
+    // not available in a certain build environment) never produces an unhandled
+    // promise rejection that crashes the root component.
+    (async () => {
+      try {
+        const s = await getAuthSession();
+        setSession(s);
+      } catch (err) {
+        // Storage unavailable or corrupt — treat as signed-out, not a crash.
+        console.warn('[AuthContext] Session read failed, defaulting to signed-out:', err);
+        setSession(null);
+      } finally {
+        setIsLoading(false);
+      }
+    })();
   }, []);
 
   const saveSession = useCallback(async (s: AuthSession) => {

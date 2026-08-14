@@ -17,7 +17,14 @@ import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 
 // Hold the splash screen until both fonts AND the auth session check are done.
-SplashScreen.preventAutoHideAsync();
+// Guard against environments where the native splash module isn't ready yet
+// (e.g. some Android cold-start conditions) — a throw here would crash the app
+// before any UI renders, with no React error boundary to catch it.
+try {
+  SplashScreen.preventAutoHideAsync();
+} catch (e) {
+  // Non-fatal: the splash will auto-hide on its own timeout.
+}
 
 const queryClient = new QueryClient();
 
@@ -38,7 +45,9 @@ function SplashGate({
 
   useEffect(() => {
     if (fontsReady && !authLoading) {
-      SplashScreen.hideAsync();
+      // hideAsync() can throw if the splash was already dismissed (e.g. OS
+      // timeout) or if the native module is unavailable — catch both silently.
+      SplashScreen.hideAsync().catch(() => {});
     }
   }, [fontsReady, authLoading]);
 
