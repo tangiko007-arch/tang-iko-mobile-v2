@@ -1,0 +1,87 @@
+import { CallLog } from '@/types/callTypes';
+
+function daysAgo(d: number): string {
+  return new Date(Date.now() - d * 86_400_000).toISOString();
+}
+
+export const MOCK_CALL_HISTORY: CallLog[] = [
+  {
+    id: '1',
+    date: daysAgo(0),
+    durationSeconds: 423,
+    category: 'medical',
+    counterpartName: 'Adaeze Nwosu',
+    counterpartRole: 'Interpreter',
+    rating: 5,
+    feedback: 'Very clear and professional throughout.',
+    status: 'completed',
+  },
+  {
+    id: '2',
+    date: daysAgo(1),
+    durationSeconds: 185,
+    category: 'banking',
+    counterpartName: 'Emeka Obi',
+    counterpartRole: 'Interpreter',
+    status: 'completed',
+  },
+  {
+    id: '3',
+    date: daysAgo(2),
+    durationSeconds: 0,
+    category: 'legal',
+    counterpartName: '—',
+    counterpartRole: 'Interpreter',
+    status: 'missed',
+  },
+  {
+    id: '4',
+    date: daysAgo(3),
+    durationSeconds: 612,
+    category: 'family',
+    counterpartName: 'Chisom Eze',
+    counterpartRole: 'Interpreter',
+    rating: 4,
+    status: 'completed',
+  },
+  {
+    id: '5',
+    date: daysAgo(5),
+    durationSeconds: 290,
+    category: 'medical',
+    counterpartName: 'Dr. Bello (via Interpreter)',
+    counterpartRole: 'Doctor',
+    rating: 5,
+    status: 'completed',
+  },
+  {
+    id: '6',
+    date: daysAgo(7),
+    durationSeconds: 0,
+    category: 'emergency',
+    counterpartName: 'Emergency Line',
+    counterpartRole: 'Interpreter',
+    status: 'declined',
+  },
+  {
+    id: '7',
+    date: daysAgo(9),
+    durationSeconds: 540,
+    category: 'technical',
+    counterpartName: 'Temi Adeyemi',
+    counterpartRole: 'Interpreter',
+    rating: 3,
+    feedback: 'Good but audio cut out briefly at 3 min.',
+    status: 'completed',
+  },
+  {
+    id: '8',
+    date: daysAgo(14),
+    durationSeconds: 330,
+    category: 'legal',
+    counterpartName: 'Kola Martins',
+    counterpartRole: 'Interpreter',
+    rating: 4,
+    status: 'completed',
+  },
+];

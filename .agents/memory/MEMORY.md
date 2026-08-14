@@ -1,0 +1,2 @@
+- [TangIKO auth & roles](tangiko-auth-roles.md) — role enum, auth flow, SecureStore, mock dev codes, pending-approval gate
+- [TangIKO Phase 3 architecture](tangiko-phase3-arch.md) — role-aware dashboard, call types, admin panel, history screen layout

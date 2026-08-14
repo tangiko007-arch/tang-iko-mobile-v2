@@ -26,9 +26,33 @@ export default function PendingApprovalScreen() {
   const handleCheckStatus = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setChecking(true);
-    // Simulate status check — wire to GET /api/auth/me when backend is ready
     await new Promise((r) => setTimeout(r, 1400));
     setChecking(false);
+
+    if (__DEV__) {
+      // Dev shortcut: simulate admin approval so you can test the redirect flow.
+      Alert.alert(
+        '🛠 Dev Mode',
+        'Simulate approval to test the redirect to the interpreter dashboard?',
+        [
+          { text: 'Stay pending', style: 'cancel' },
+          {
+            text: 'Simulate Approve',
+            onPress: async () => {
+              if (!session) return;
+              await saveSession({
+                ...session,
+                user: { ...session.user, approvalStatus: 'approved' },
+              });
+              // AuthGate will pick up the new status and redirect to /(tabs)
+            },
+          },
+        ]
+      );
+      return;
+    }
+
+    // Production: call GET /api/auth/me to check current status
     Alert.alert(
       'Still pending',
       'Your application is under review. You will be notified once approved.',

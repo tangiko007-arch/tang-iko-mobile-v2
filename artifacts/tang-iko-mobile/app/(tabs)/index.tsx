@@ -1,138 +1,595 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   FlatList,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
-import { CategoryChip } from '@/components/CategoryChip';
-import { RoomCard } from '@/components/RoomCard';
-import { CATEGORIES, Category, Room } from '@/types';
-import { MOCK_ROOMS } from '@/data/mockRooms';
+import { useAuth } from '@/context/AuthContext';
+import { PreCallModal } from '@/components/PreCallModal';
+import { InterpreterCallCard } from '@/components/InterpreterCallCard';
+import { StarRating } from '@/components/StarRating';
+import { CALL_CATEGORIES, CallRequest, PreCallContext } from '@/types/callTypes';
+import { MOCK_CALL_HISTORY } from '@/data/mockCallHistory';
 
-export default function DiscoverScreen() {
+const ROLE_LABELS: Record<string, string> = {
+  deaf_user: 'Deaf User',
+  doctor_nurse: 'Doctor / Nurse',
+  interpreter: 'Interpreter',
+  family_member: 'Family Member',
+  hearing_user: 'Hearing User',
+};
+
+const ROLE_COLORS: Record<string, string> = {
+  deaf_user: '#008A44',
+  doctor_nurse: '#3B82F6',
+  interpreter: '#F36F21',
+  family_member: '#8B5CF6',
+  hearing_user: '#14B8A6',
+};
+
+// Seeded requests for interpreter demo
+const SEED_REQUESTS: CallRequest[] = [
+  {
+    id: 'r1',
+    patientName: 'Amaka Eze',
+    patientRole: 'Patient / Deaf User',
+    category: 'medical',
+    notes:
+      'Cardiology appointment with Dr. Smith. Patient has questions about echocardiogram results.',
+    vocabulary: ['echocardiogram', 'arrhythmia', 'cardiology', 'Dr. Smith'],
+    requestedAt: new Date(Date.now() - 90_000).toISOString(),
+    urgency: 'high',
+  },
+  {
+    id: 'r2',
+    patientName: 'Chukwuemeka Obi',
+    patientRole: 'Family Member',
+    category: 'legal',
+    notes: 'Immigration hearing — client needs NSL interpretation for tribunal proceedings.',
+    vocabulary: ['immigration', 'tribunal', 'solicitor', 'hearing'],
+    requestedAt: new Date(Date.now() - 240_000).toISOString(),
+    urgency: 'normal',
+  },
+  {
+    id: 'r3',
+    patientName: 'Ngozi Ude',
+    patientRole: 'Patient / Deaf User',
+    category: 'emergency',
+    notes: 'Emergency room — patient arrived with chest pain, requires urgent interpretation.',
+    vocabulary: ['chest pain', 'triage', 'ECG', 'oxygen saturation'],
+    requestedAt: new Date(Date.now() - 30_000).toISOString(),
+    urgency: 'emergency',
+  },
+];
+
+// ─── Interpreter Dashboard ────────────────────────────────────────────────────
+
+function InterpreterDashboard() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [selectedCategory, setSelectedCategory] = useState<Category>('all');
+  const { session } = useAuth();
+  const [available, setAvailable] = useState(true);
+  const [requests, setRequests] = useState<CallRequest[]>(SEED_REQUESTS);
 
-  const filtered: Room[] =
-    selectedCategory === 'all'
-      ? MOCK_ROOMS
-      : MOCK_ROOMS.filter((r) => r.category === selectedCategory);
+  const user = session?.user;
+  const roleColor = ROLE_COLORS.interpreter;
+  const initial = (user?.fullName ?? user?.phone ?? 'I').charAt(0).toUpperCase();
+  const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
-  const topPad =
-    Platform.OS === 'web' ? 67 : insets.top;
+  const handleAccept = (id: string) => {
+    Alert.alert(
+      'Accepting call',
+      __DEV__
+        ? 'In a native dev build, LiveKit room would launch here.'
+        : 'Connecting…',
+      [{ text: 'OK' }]
+    );
+  };
+
+  const handleDecline = (id: string) => {
+    setRequests((prev) => prev.filter((r) => r.id !== id));
+  };
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={{
+        paddingBottom: insets.bottom + (Platform.OS === 'web' ? 34 : 90),
+      }}
+      showsVerticalScrollIndicator={false}
+    >
       {/* Header */}
       <View style={[styles.header, { paddingTop: topPad + 12 }]}>
-        <View style={styles.logoRow}>
-          <View style={[styles.logoMark, { backgroundColor: colors.primary }]}>
-            <Text style={styles.logoChar}>T</Text>
-          </View>
-          <Text style={[styles.logoText, { color: colors.text }]}>
-            tang<Text style={{ color: colors.accent }}>ikô</Text>
-          </Text>
+        <View style={[styles.avatar, { backgroundColor: roleColor }]}>
+          <Text style={styles.avatarText}>{initial}</Text>
         </View>
-        <Pressable
-          style={({ pressed }) => [
-            styles.iconBtn,
-            { backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 },
-          ]}
-        >
-          <Feather name="search" size={18} color={colors.text} />
-        </Pressable>
+        <View style={styles.headerInfo}>
+          <Text style={[styles.headerName, { color: colors.text }]} numberOfLines={1}>
+            {user?.fullName ?? 'Interpreter'}
+          </Text>
+          <View style={styles.rolePillRow}>
+            <View style={[styles.rolePill, { backgroundColor: roleColor + '22', borderColor: roleColor + '55' }]}>
+              <Text style={[styles.rolePillText, { color: roleColor }]}>
+                {ROLE_LABELS.interpreter}
+              </Text>
+            </View>
+          </View>
+        </View>
+        <View style={styles.availRow}>
+          <Text style={[styles.availLabel, { color: available ? colors.primary : colors.textMuted }]}>
+            {available ? 'Available' : 'Away'}
+          </Text>
+          <Switch
+            value={available}
+            onValueChange={(v) => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setAvailable(v);
+            }}
+            trackColor={{ false: colors.muted, true: colors.primary }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
       </View>
 
-      {/* Section title */}
+      {/* Stats strip */}
+      <View style={[styles.statsStrip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <MiniStat label="Today" value="3" color={colors.primary} colors={colors} />
+        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+        <MiniStat label="This week" value="18" color={colors.primary} colors={colors} />
+        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+        <MiniStat label="Rating" value="4.8★" color="#F59E0B" colors={colors} />
+      </View>
+
+      {/* Incoming queue */}
       <View style={styles.sectionHeader}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>
-          Live Now
+          Incoming Requests
         </Text>
-        <View style={[styles.liveCount, { backgroundColor: colors.primary + '22' }]}>
-          <View style={[styles.liveDot, { backgroundColor: colors.primary }]} />
-          <Text style={[styles.liveCountText, { color: colors.primary }]}>
-            {filtered.length} streams
+        {requests.length > 0 && (
+          <View style={[styles.queueBadge, { backgroundColor: colors.accent }]}>
+            <Text style={styles.queueBadgeText}>{requests.length}</Text>
+          </View>
+        )}
+      </View>
+
+      {!available && (
+        <View style={[styles.awayBanner, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+          <Feather name="moon" size={14} color={colors.textMuted} />
+          <Text style={[styles.awayText, { color: colors.textMuted }]}>
+            You are set to Away — new requests won't be routed to you.
           </Text>
+        </View>
+      )}
+
+      <View style={styles.requestsList}>
+        {requests.length === 0 ? (
+          <View style={styles.empty}>
+            <Feather name="inbox" size={36} color={colors.textMuted} />
+            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+              No incoming requests right now
+            </Text>
+          </View>
+        ) : (
+          requests.map((req) => (
+            <InterpreterCallCard
+              key={req.id}
+              request={req}
+              onAccept={handleAccept}
+              onDecline={handleDecline}
+            />
+          ))
+        )}
+      </View>
+    </ScrollView>
+  );
+}
+
+// ─── Patient / General Dashboard ─────────────────────────────────────────────
+
+function PatientDashboard() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const { session } = useAuth();
+  const [showModal, setShowModal] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [lastContext, setLastContext] = useState<PreCallContext | null>(null);
+
+  const user = session?.user;
+  const role = user?.role ?? 'deaf_user';
+  const roleColor = ROLE_COLORS[role] ?? '#008A44';
+  const initial = (user?.fullName ?? user?.phone ?? 'U').charAt(0).toUpperCase();
+  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+
+  const recentCalls = MOCK_CALL_HISTORY.slice(0, 3);
+  const completedTotal = MOCK_CALL_HISTORY.filter((l) => l.status === 'completed').length;
+  const weekCalls = MOCK_CALL_HISTORY.filter((l) => {
+    const diff = (Date.now() - new Date(l.date).getTime()) / 86_400_000;
+    return diff <= 7 && l.status === 'completed';
+  }).length;
+
+  const handleFindInterpreter = (ctx: PreCallContext) => {
+    setLastContext(ctx);
+    setSearching(true);
+    // Simulate match queue — in production, this initiates a LiveKit room request
+    setTimeout(() => {
+      setSearching(false);
+      Alert.alert(
+        'Interpreter Found',
+        __DEV__
+          ? 'A native dev build is required to launch the live video call.'
+          : 'Connecting you now…',
+        [{ text: 'OK' }]
+      );
+    }, 2500);
+  };
+
+  return (
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={{
+        paddingBottom: insets.bottom + (Platform.OS === 'web' ? 34 : 90),
+      }}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Header */}
+      <View style={[styles.header, { paddingTop: topPad + 12 }]}>
+        <View style={[styles.avatar, { backgroundColor: roleColor }]}>
+          <Text style={styles.avatarText}>{initial}</Text>
+        </View>
+        <View style={styles.headerInfo}>
+          <Text style={[styles.headerGreeting, { color: colors.textMuted }]}>
+            Good day,
+          </Text>
+          <Text style={[styles.headerName, { color: colors.text }]} numberOfLines={1}>
+            {user?.fullName ?? user?.phone ?? 'User'}
+          </Text>
+          <View style={styles.rolePillRow}>
+            <View
+              style={[
+                styles.rolePill,
+                { backgroundColor: roleColor + '22', borderColor: roleColor + '55' },
+              ]}
+            >
+              <Text style={[styles.rolePillText, { color: roleColor }]}>
+                {ROLE_LABELS[role]}
+              </Text>
+            </View>
+            <View style={[styles.statusPill, { backgroundColor: colors.primary + '22', borderColor: colors.primary + '55' }]}>
+              <View style={[styles.statusDot, { backgroundColor: colors.primary }]} />
+              <Text style={[styles.statusPillText, { color: colors.primary }]}>
+                Online · Available
+              </Text>
+            </View>
+          </View>
         </View>
       </View>
 
-      {/* Category filter */}
+      {/* Stats strip */}
+      <View style={[styles.statsStrip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <MiniStat label="Total Calls" value={String(completedTotal)} color={colors.primary} colors={colors} />
+        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+        <MiniStat label="This Week" value={String(weekCalls)} color={colors.primary} colors={colors} />
+        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+        <MiniStat label="Avg Rating" value="4.7★" color="#F59E0B" colors={colors} />
+      </View>
+
+      {/* Hero CTA */}
+      {searching ? (
+        <View
+          style={[
+            styles.searchingCard,
+            { backgroundColor: colors.primary + '11', borderColor: colors.primary },
+          ]}
+        >
+          <ActivityIndicator color={colors.primary} size="large" />
+          <Text style={[styles.searchingTitle, { color: colors.primary }]}>
+            Finding an interpreter…
+          </Text>
+          <Text style={[styles.searchingSubtitle, { color: colors.textMuted }]}>
+            {lastContext?.category
+              ? `Category: ${CALL_CATEGORIES.find((c) => c.id === lastContext.category)?.label}`
+              : 'Matching with the next available interpreter'}
+          </Text>
+          <Pressable
+            onPress={() => setSearching(false)}
+            style={({ pressed }) => [
+              styles.cancelSearchBtn,
+              { borderColor: colors.border, opacity: pressed ? 0.7 : 1 },
+            ]}
+          >
+            <Text style={[styles.cancelSearchText, { color: colors.textMuted }]}>
+              Cancel
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+            setShowModal(true);
+          }}
+          style={({ pressed }) => [
+            styles.callCTA,
+            {
+              backgroundColor: colors.primary,
+              opacity: pressed ? 0.88 : 1,
+              transform: [{ scale: pressed ? 0.97 : 1 }],
+            },
+          ]}
+        >
+          <View style={styles.ctaInner}>
+            <View style={styles.ctaIconWrap}>
+              <Feather name="phone-call" size={28} color="#FFFFFF" />
+            </View>
+            <View style={styles.ctaText}>
+              <Text style={styles.ctaTitle}>Start Video Call</Text>
+              <Text style={styles.ctaSubtitle}>
+                Connect with a sign language interpreter now
+              </Text>
+            </View>
+            <Feather name="chevron-right" size={22} color="rgba(255,255,255,0.7)" />
+          </View>
+        </Pressable>
+      )}
+
+      {/* Quick category shortcuts */}
+      <Text style={[styles.sectionTitle, { color: colors.text, paddingHorizontal: 16, marginBottom: 10 }]}>
+        Quick Connect
+      </Text>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.categories}
+        contentContainerStyle={styles.quickRow}
       >
-        {CATEGORIES.map((cat) => (
-          <CategoryChip
+        {CALL_CATEGORIES.slice(0, 5).map((cat) => (
+          <Pressable
             key={cat.id}
-            category={cat}
-            selected={selectedCategory === cat.id}
-            onPress={() => setSelectedCategory(cat.id)}
-          />
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              handleFindInterpreter({ category: cat.id, notes: '' });
+            }}
+            style={({ pressed }) => [
+              styles.quickChip,
+              {
+                backgroundColor: cat.color + '22',
+                borderColor: cat.color + '55',
+                opacity: pressed ? 0.75 : 1,
+                transform: [{ scale: pressed ? 0.95 : 1 }],
+              },
+            ]}
+          >
+            <Text style={styles.quickEmoji}>{cat.icon}</Text>
+            <Text style={[styles.quickLabel, { color: cat.color }]}>{cat.label}</Text>
+          </Pressable>
         ))}
       </ScrollView>
 
-      {/* Room grid */}
-      <FlatList
-        data={filtered}
-        keyExtractor={(item) => item.id}
-        numColumns={2}
-        scrollEnabled={!!filtered.length}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[
-          styles.grid,
-          { paddingBottom: insets.bottom + (Platform.OS === 'web' ? 34 : 90) },
-        ]}
-        columnWrapperStyle={styles.row}
-        ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-        renderItem={({ item }) => <RoomCard room={item} />}
-        ListEmptyComponent={() => (
-          <View style={styles.empty}>
-            <Feather name="radio" size={36} color={colors.textMuted} />
-            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-              No live streams in this category
-            </Text>
-          </View>
-        )}
+      {/* Recent calls */}
+      <View style={styles.sectionHeader}>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent Calls</Text>
+      </View>
+
+      <View style={styles.recentList}>
+        {recentCalls.map((log) => {
+          const cat = CALL_CATEGORIES.find((c) => c.id === log.category);
+          return (
+            <View
+              key={log.id}
+              style={[styles.recentRow, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            >
+              <View style={[styles.recentIcon, { backgroundColor: (cat?.color ?? '#888') + '22' }]}>
+                <Text style={styles.recentEmoji}>{cat?.icon ?? '📞'}</Text>
+              </View>
+              <View style={styles.recentInfo}>
+                <Text style={[styles.recentName, { color: colors.text }]} numberOfLines={1}>
+                  {log.counterpartName}
+                </Text>
+                <Text style={[styles.recentMeta, { color: colors.textMuted }]}>
+                  {cat?.label} · {formatDuration(log.durationSeconds)}
+                </Text>
+              </View>
+              {log.rating ? (
+                <StarRating value={log.rating} size={12} readonly />
+              ) : (
+                <View
+                  style={[
+                    styles.statusBadge,
+                    { backgroundColor: STATUS_COLORS[log.status] + '22' },
+                  ]}
+                >
+                  <Text style={[styles.statusBadgeText, { color: STATUS_COLORS[log.status] }]}>
+                    {STATUS_LABELS[log.status]}
+                  </Text>
+                </View>
+              )}
+            </View>
+          );
+        })}
+      </View>
+
+      <PreCallModal
+        visible={showModal}
+        onClose={() => setShowModal(false)}
+        onFindInterpreter={handleFindInterpreter}
       />
+    </ScrollView>
+  );
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const STATUS_COLORS = {
+  completed: '#008A44',
+  missed: '#F59E0B',
+  declined: '#E63946',
+};
+
+const STATUS_LABELS = {
+  completed: 'Done',
+  missed: 'Missed',
+  declined: 'Declined',
+};
+
+function formatDuration(secs: number): string {
+  if (secs === 0) return '—';
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
+}
+
+function MiniStat({
+  label,
+  value,
+  color,
+  colors,
+}: {
+  label: string;
+  value: string;
+  color: string;
+  colors: ReturnType<typeof import('@/hooks/useColors').useColors>;
+}) {
+  return (
+    <View style={styles.miniStat}>
+      <Text style={[styles.miniStatValue, { color }]}>{value}</Text>
+      <Text style={[styles.miniStatLabel, { color: colors.textMuted }]}>{label}</Text>
     </View>
   );
 }
+
+// ─── Root export ─────────────────────────────────────────────────────────────
+
+export default function DashboardScreen() {
+  const { session } = useAuth();
+  if (session?.user.role === 'interpreter') return <InterpreterDashboard />;
+  return <PatientDashboard />;
+}
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 12,
     paddingHorizontal: 16,
-    paddingBottom: 14,
+    paddingBottom: 16,
   },
-  logoRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  logoMark: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
+  avatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
-  logoChar: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
-  logoText: { fontSize: 22, fontWeight: '800', letterSpacing: -0.5 },
-  iconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  avatarText: { color: '#FFFFFF', fontSize: 20, fontWeight: '800' },
+  headerInfo: { flex: 1 },
+  headerGreeting: { fontSize: 12, fontWeight: '500' },
+  headerName: { fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
+  rolePillRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' },
+  rolePill: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  rolePillText: { fontSize: 10, fontWeight: '700' },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  statusDot: { width: 5, height: 5, borderRadius: 3 },
+  statusPillText: { fontSize: 10, fontWeight: '600' },
+  availRow: { alignItems: 'center', gap: 4 },
+  availLabel: { fontSize: 10, fontWeight: '700' },
+  statsStrip: {
+    flexDirection: 'row',
+    marginHorizontal: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 12,
+    marginBottom: 16,
+  },
+  miniStat: { flex: 1, alignItems: 'center', gap: 2 },
+  miniStatValue: { fontSize: 16, fontWeight: '800' },
+  miniStatLabel: { fontSize: 10, fontWeight: '500' },
+  statDivider: { width: 1, marginVertical: 4 },
+  // CTA
+  callCTA: {
+    marginHorizontal: 16,
+    borderRadius: 18,
+    padding: 18,
+    marginBottom: 20,
+  },
+  ctaInner: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  ctaIconWrap: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: 'rgba(255,255,255,0.2)',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
+  ctaText: { flex: 1 },
+  ctaTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
+  ctaSubtitle: { color: 'rgba(255,255,255,0.8)', fontSize: 12, marginTop: 2 },
+  // Searching state
+  searchingCard: {
+    marginHorizontal: 16,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    padding: 24,
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 20,
+  },
+  searchingTitle: { fontSize: 16, fontWeight: '800' },
+  searchingSubtitle: { fontSize: 12, textAlign: 'center' },
+  cancelSearchBtn: {
+    marginTop: 4,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+  },
+  cancelSearchText: { fontSize: 13, fontWeight: '600' },
+  // Quick connect
+  quickRow: {
+    paddingHorizontal: 16,
+    gap: 8,
+    marginBottom: 20,
+    flexDirection: 'row',
+  },
+  quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 22,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  quickEmoji: { fontSize: 14 },
+  quickLabel: { fontSize: 12, fontWeight: '700' },
+  // Section headers
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -140,29 +597,52 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     marginBottom: 10,
   },
-  sectionTitle: { fontSize: 20, fontWeight: '800' },
-  liveCount: {
+  sectionTitle: { fontSize: 17, fontWeight: '800' },
+  queueBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  queueBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  // Recent calls
+  recentList: { paddingHorizontal: 16, gap: 8 },
+  recentRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    borderRadius: 20,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-  },
-  liveDot: { width: 6, height: 6, borderRadius: 3 },
-  liveCountText: { fontSize: 11, fontWeight: '700' },
-  categories: {
-    paddingHorizontal: 16,
-    gap: 8,
-    paddingBottom: 14,
-    flexDirection: 'row',
-  },
-  grid: { paddingHorizontal: 16 },
-  row: { gap: 12 },
-  empty: {
-    alignItems: 'center',
-    paddingTop: 60,
     gap: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
   },
-  emptyText: { fontSize: 14, fontWeight: '500', textAlign: 'center' },
+  recentIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  recentEmoji: { fontSize: 17 },
+  recentInfo: { flex: 1 },
+  recentName: { fontSize: 13, fontWeight: '700' },
+  recentMeta: { fontSize: 11 },
+  statusBadge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
+  statusBadgeText: { fontSize: 10, fontWeight: '700' },
+  // Interpreter view
+  awayBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    marginBottom: 12,
+  },
+  awayText: { flex: 1, fontSize: 12, lineHeight: 17 },
+  requestsList: { paddingHorizontal: 16, gap: 12 },
+  empty: { alignItems: 'center', paddingTop: 48, gap: 12 },
+  emptyText: { fontSize: 14, fontWeight: '500' },
 });

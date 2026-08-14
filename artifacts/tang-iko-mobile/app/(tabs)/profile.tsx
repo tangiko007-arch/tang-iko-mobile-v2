@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
@@ -34,6 +35,7 @@ export default function ProfileScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { session, signOut } = useAuth();
+  const router = useRouter();
 
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
@@ -148,6 +150,30 @@ export default function ProfileScreen() {
         <SettingsRow icon="help-circle" label="Help & Support" colors={colors} />
       </View>
 
+      {/* Admin Panel — visible in dev mode */}
+      {__DEV__ && (
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            router.push('/admin/interpreters');
+          }}
+          style={({ pressed }) => [
+            styles.adminBtn,
+            {
+              backgroundColor: colors.accent + '22',
+              borderColor: colors.accent,
+              opacity: pressed ? 0.75 : 1,
+            },
+          ]}
+        >
+          <Feather name="users" size={16} color={colors.accent} />
+          <Text style={[styles.adminBtnText, { color: colors.accent }]}>
+            Admin: Interpreter Approvals
+          </Text>
+          <Feather name="chevron-right" size={14} color={colors.accent} />
+        </Pressable>
+      )}
+
       <Pressable
         onPress={handleSignOut}
         style={({ pressed }) => [
@@ -260,6 +286,18 @@ const styles = StyleSheet.create({
   },
   settingsLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   settingsLabel: { fontSize: 15, fontWeight: '500' },
+  adminBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+  },
+  adminBtnText: { flex: 1, fontSize: 14, fontWeight: '700' },
   signOutBtn: {
     flexDirection: 'row',
     alignItems: 'center',

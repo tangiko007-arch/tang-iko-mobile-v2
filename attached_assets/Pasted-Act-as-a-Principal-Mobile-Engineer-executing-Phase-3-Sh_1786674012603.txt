@@ -1,0 +1,35 @@
+Act as a Principal Mobile Engineer executing Phase 3 (Sharp Native UI, Pre-Call Context & Admin Approval Panel) in `artifacts/tang-iko-mobile`.
+
+Execute the following steps:
+
+----------------------------------------------------------------------
+STEP 1: DYNAMIC NATIVE DASHBOARD (app/(tabs)/index.tsx)
+----------------------------------------------------------------------
+1. Render a clean header with user avatar, name, role badge, and status pill ("Online / Available").
+2. Create a prominent "Start Video Call" CTA button using `brandGreen` (#008A44) with haptic feedback.
+3. Build a "Pre-Call Context Capture" modal/bottom sheet:
+   - Category tags: Medical, Legal, Banking, Family, Emergency, Technical.
+   - Optional text area: "Notes for the interpreter (e.g. Cardiology appointment, Dr. Smith)".
+   - Tapping "Find Interpreter" initializes the match queue state.
+
+----------------------------------------------------------------------
+STEP 2: INTERPRETER QUEUE & WARM-UP BRIEF
+----------------------------------------------------------------------
+1. For Interpreters: Render incoming call requests showing the Warm-Up Flash Brief (domain tag, patient notes, recurring vocabulary).
+2. Accept/Decline actions with haptic vibration feedback.
+
+----------------------------------------------------------------------
+STEP 3: ADMIN APPROVAL PANEL (app/admin/interpreters.tsx)
+----------------------------------------------------------------------
+1. Build an Admin screen listing all interpreters filtered by status (`pending_approval`, `approved`, `rejected`).
+2. Show candidate details: Full Name, Phone, Dialect/Signing Style Tags, Emergency Contact.
+3. Add "Approve Interpreter" and "Reject" action buttons that call backend API `POST /api/admin/interpreters/:id/approve` to update status in PostgreSQL.
+4. Once approved, the interpreter's app automatically redirects from `pending-approval.tsx` to the live queue dashboard.
+
+----------------------------------------------------------------------
+STEP 4: CALL HISTORY & PROFILE (app/(tabs)/history.tsx)
+----------------------------------------------------------------------
+1. Render visual call logs with date, duration, category tag, and interpreter name.
+2. Rating system (1–5 stars) with optional feedback.
+
+Ensure all screens strictly adhere to brand colors (brandGreen #008A44, brandOrange #F36F21, bgDark #0F172A, surfaceDark #1E293B) and compile with zero TypeScript errors.

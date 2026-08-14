@@ -83,6 +83,11 @@ function RootLayoutNav() {
         <Stack.Screen name="auth/verify-otp" options={{ headerShown: false }} />
         <Stack.Screen name="auth/role-selection" options={{ headerShown: false }} />
         <Stack.Screen name="auth/pending-approval" options={{ headerShown: false }} />
+        {/* Admin */}
+        <Stack.Screen
+          name="admin/interpreters"
+          options={{ headerShown: false, animation: 'slide_from_right' }}
+        />
       </Stack>
     </AuthGate>
   );
