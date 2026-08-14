@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { PreCallModal } from '@/components/PreCallModal';
@@ -78,6 +79,7 @@ const SEED_REQUESTS: CallRequest[] = [
 function InterpreterDashboard() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { session } = useAuth();
   const [available, setAvailable] = useState(true);
   const [requests, setRequests] = useState<CallRequest[]>(SEED_REQUESTS);
@@ -88,13 +90,15 @@ function InterpreterDashboard() {
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
   const handleAccept = (id: string) => {
-    Alert.alert(
-      'Accepting call',
-      __DEV__
-        ? 'In a native dev build, LiveKit room would launch here.'
-        : 'Connecting…',
-      [{ text: 'OK' }]
-    );
+    const req = requests.find((r) => r.id === id);
+    router.push({
+      pathname: '/call/room',
+      params: {
+        roomName:        `tangiko_${id}`,
+        category:        req?.category ?? 'medical',
+        participantName: user?.fullName ?? user?.phone ?? 'Interpreter',
+      },
+    });
   };
 
   const handleDecline = (id: string) => {
@@ -200,6 +204,7 @@ function InterpreterDashboard() {
 function PatientDashboard() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { session } = useAuth();
   const [showModal, setShowModal] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -221,17 +226,18 @@ function PatientDashboard() {
   const handleFindInterpreter = (ctx: PreCallContext) => {
     setLastContext(ctx);
     setSearching(true);
-    // Simulate match queue — in production, this initiates a LiveKit room request
+    // Brief "searching" UX, then navigate into the call room
     setTimeout(() => {
       setSearching(false);
-      Alert.alert(
-        'Interpreter Found',
-        __DEV__
-          ? 'A native dev build is required to launch the live video call.'
-          : 'Connecting you now…',
-        [{ text: 'OK' }]
-      );
-    }, 2500);
+      router.push({
+        pathname: '/call/room',
+        params: {
+          roomName:        `tangiko_${Date.now()}`,
+          category:        ctx.category ?? 'medical',
+          participantName: user?.fullName ?? user?.phone ?? 'User',
+        },
+      });
+    }, 1800);
   };
 
   return (

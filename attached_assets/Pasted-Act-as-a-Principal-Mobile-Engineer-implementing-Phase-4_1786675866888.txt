@@ -1,0 +1,34 @@
+Act as a Principal Mobile Engineer implementing Phase 4 (Multi-Party LiveKit Video & Real-Time Voice Captions) in `artifacts/tang-iko-mobile`.
+
+Execute the following implementation steps:
+
+----------------------------------------------------------------------
+STEP 1: LIVEKIT MULTI-PARTY VIDEO ROOM ENGINE (app/call/room.tsx)
+----------------------------------------------------------------------
+1. Build `app/call/room.tsx` for multi-party video calls:
+   - Request LiveKit access token from backend API `POST /api/calls/token`.
+   - Support dynamic grid view for multi-party participants (Deaf User, Interpreter, Doctor/Nurse, Family Member).
+   - Draggable Picture-in-Picture (PiP) self-view window.
+   - Essential call bar: Mute Audio, Toggle Video, Switch Camera, Collaborative Pad, and End Call.
+
+----------------------------------------------------------------------
+STEP 2: REAL-TIME VOICE-TO-TEXT CAPTIONING OVERLAY
+----------------------------------------------------------------------
+1. Create `components/LiveCaptionsOverlay.tsx`:
+   - Position a sleek, translucent dark caption container over the bottom of the video stream.
+   - Listen to LiveKit real-time transcription events (`RoomEvent.TranscriptionReceived` / Speech-to-Text engine).
+   - Display active speaker name + real-time transcribed English text with high contrast (#FFFFFF text on #0F172A backdrop).
+
+----------------------------------------------------------------------
+STEP 3: COLLABORATIVE REAL-TIME NOTEPAD
+----------------------------------------------------------------------
+1. Create `components/CallNotepadModal.tsx`:
+   - Slide-up bottom sheet allowing participants to type key numbers, names, or addresses letter-by-letter in real time.
+   - Sync text updates across all room participants.
+
+----------------------------------------------------------------------
+STEP 4: LOW-BANDWIDTH SIGN LANGUAGE TUNING
+----------------------------------------------------------------------
+1. Configure video presets to prioritize high frame rates (ROI encoding for hands/face) for smooth signing visibility even on variable 3G/4G networks.
+
+Maintain locked brand colors (brandGreen #008A44, brandOrange #F36F21, bgDark #0F172A, surfaceDark #1E293B) and ensure zero TypeScript errors.

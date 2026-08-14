@@ -35,9 +35,11 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading) return;
 
-    const inAuth = segments[0] === 'auth';
-    const inTabs = segments[0] === '(tabs)';
-    const inRoom = segments[0] === 'room';
+    const inAuth  = segments[0] === 'auth';
+    const inTabs  = segments[0] === '(tabs)';
+    const inRoom  = segments[0] === 'room';
+    const inCall  = segments[0] === 'call';
+    const inAdmin = segments[0] === 'admin';
 
     if (!session) {
       // Not authenticated → phone login
@@ -54,7 +56,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
       }
     } else {
       // Authenticated and approved → main app
-      if (!inTabs && !inRoom) {
+      if (!inTabs && !inRoom && !inCall && !inAdmin) {
         router.replace('/(tabs)');
       }
     }
@@ -83,6 +85,11 @@ function RootLayoutNav() {
         <Stack.Screen name="auth/verify-otp" options={{ headerShown: false }} />
         <Stack.Screen name="auth/role-selection" options={{ headerShown: false }} />
         <Stack.Screen name="auth/pending-approval" options={{ headerShown: false }} />
+        {/* Call room */}
+        <Stack.Screen
+          name="call/room"
+          options={{ headerShown: false, animation: 'slide_from_bottom' }}
+        />
         {/* Admin */}
         <Stack.Screen
           name="admin/interpreters"
