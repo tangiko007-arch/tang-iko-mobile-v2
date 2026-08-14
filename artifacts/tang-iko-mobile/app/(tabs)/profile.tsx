@@ -41,7 +41,7 @@ export default function ProfileScreen() {
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
   const user = session?.user;
-  const displayName = user?.fullName ?? user?.phone ?? 'User';
+  const displayName = user?.fullName ?? user?.phone ?? 'Utere Bassey Umo';
   const initial = displayName.charAt(0).toUpperCase();
   const roleColor = user?.role ? ROLE_COLORS[user.role] : colors.primary;
 

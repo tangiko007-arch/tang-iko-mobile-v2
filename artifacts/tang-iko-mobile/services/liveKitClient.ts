@@ -73,7 +73,7 @@ export const MOCK_PARTICIPANTS = [
   {
     sid:             'p_interpreter',
     identity:        'interpreter_1',
-    name:            'Adaeze Nwosu',
+    name:            'Indifreke Imeh',
     role:            'interpreter',
     isSpeaking:      true,
     isCameraEnabled: true,
@@ -82,7 +82,7 @@ export const MOCK_PARTICIPANTS = [
   {
     sid:             'p_doctor',
     identity:        'doctor_1',
-    name:            'Dr. Emeka Bello',
+    name:            'Dr. Ekemini Ekanem',
     role:            'doctor_nurse',
     isSpeaking:      false,
     isCameraEnabled: true,
@@ -91,7 +91,7 @@ export const MOCK_PARTICIPANTS = [
   {
     sid:             'p_family',
     identity:        'family_1',
-    name:            'Chika Eze',
+    name:            'Obonguko Bassey',
     role:            'family_member',
     isSpeaking:      false,
     isCameraEnabled: false,
@@ -104,10 +104,10 @@ export type MockParticipant = (typeof MOCK_PARTICIPANTS)[number];
 // ─── Mock captions cycled in dev preview ──────────────────────────────────────
 
 export const MOCK_CAPTIONS = [
-  { speaker: 'Dr. Emeka Bello', text: 'Your echocardiogram results show normal sinus rhythm.' },
-  { speaker: 'Adaeze Nwosu',    text: 'The doctor says your heart rhythm is normal.' },
-  { speaker: 'Dr. Emeka Bello', text: 'I am prescribing a low-dose beta blocker for the palpitations.' },
-  { speaker: 'Adaeze Nwosu',    text: 'He is giving you a low-dose medication for the heart flutters.' },
-  { speaker: 'Chika Eze',       text: 'Should she avoid any strenuous activities?' },
-  { speaker: 'Dr. Emeka Bello', text: 'Moderate exercise is fine — avoid caffeine and stress triggers.' },
+  { speaker: 'Dr. Ekemini Ekanem', text: 'Your echocardiogram results show normal sinus rhythm.' },
+  { speaker: 'Indifreke Imeh',     text: 'The doctor says your heart rhythm is normal.' },
+  { speaker: 'Dr. Ekemini Ekanem', text: 'I am prescribing a low-dose beta blocker for the palpitations.' },
+  { speaker: 'Indifreke Imeh',     text: 'He is giving you a low-dose medication for the heart flutters.' },
+  { speaker: 'Obonguko Bassey',    text: 'Should she avoid any strenuous activities?' },
+  { speaker: 'Dr. Ekemini Ekanem', text: 'Moderate exercise is fine — avoid caffeine and stress triggers.' },
 ];

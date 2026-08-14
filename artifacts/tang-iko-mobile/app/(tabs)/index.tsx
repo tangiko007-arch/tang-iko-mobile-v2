@@ -43,18 +43,18 @@ const ROLE_COLORS: Record<string, string> = {
 const SEED_REQUESTS: CallRequest[] = [
   {
     id: 'r1',
-    patientName: 'Amaka Eze',
+    patientName: 'Anamde Udo',
     patientRole: 'Patient / Deaf User',
     category: 'medical',
     notes:
-      'Cardiology appointment with Dr. Smith. Patient has questions about echocardiogram results.',
-    vocabulary: ['echocardiogram', 'arrhythmia', 'cardiology', 'Dr. Smith'],
+      'Cardiology appointment with Dr. Ededet Ekpo. Patient has questions about echocardiogram results.',
+    vocabulary: ['echocardiogram', 'arrhythmia', 'cardiology', 'Dr. Ededet Ekpo'],
     requestedAt: new Date(Date.now() - 90_000).toISOString(),
     urgency: 'high',
   },
   {
     id: 'r2',
-    patientName: 'Chukwuemeka Obi',
+    patientName: 'Uduak-Obong Ekong',
     patientRole: 'Family Member',
     category: 'legal',
     notes: 'Immigration hearing — client needs NSL interpretation for tribunal proceedings.',
@@ -64,7 +64,7 @@ const SEED_REQUESTS: CallRequest[] = [
   },
   {
     id: 'r3',
-    patientName: 'Ngozi Ude',
+    patientName: 'Emem Udoh',
     patientRole: 'Patient / Deaf User',
     category: 'emergency',
     notes: 'Emergency room — patient arrived with chest pain, requires urgent interpretation.',

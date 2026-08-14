@@ -18,7 +18,7 @@ function daysAgo(d: number): string {
 export const MOCK_INTERPRETERS: InterpreterCandidate[] = [
   {
     id: 'i1',
-    fullName: 'Adaeze Nwosu',
+    fullName: 'Indifreke Imeh',
     phone: '+2348012345678',
     dialectTags: ['ASL', 'NSL'],
     emergencyContact: '+2348087654321',
@@ -28,7 +28,7 @@ export const MOCK_INTERPRETERS: InterpreterCandidate[] = [
   },
   {
     id: 'i2',
-    fullName: 'Emeka Obi',
+    fullName: 'Utene-Abasi Umoh',
     phone: '+2348023456789',
     dialectTags: ['BSL', 'PSE'],
     emergencyContact: '+2348098765432',
@@ -38,7 +38,7 @@ export const MOCK_INTERPRETERS: InterpreterCandidate[] = [
   },
   {
     id: 'i3',
-    fullName: 'Chisom Eze',
+    fullName: 'Aniekeme Effiong',
     phone: '+2347034567890',
     dialectTags: ['NSL', 'ISL', 'Tactile'],
     emergencyContact: '+2347087654321',
@@ -48,7 +48,7 @@ export const MOCK_INTERPRETERS: InterpreterCandidate[] = [
   },
   {
     id: 'i4',
-    fullName: 'Temi Adeyemi',
+    fullName: 'Nsikan Akpan',
     phone: '+2349045678901',
     dialectTags: ['ASL', 'SEE'],
     emergencyContact: '+2349078901234',
@@ -58,7 +58,7 @@ export const MOCK_INTERPRETERS: InterpreterCandidate[] = [
   },
   {
     id: 'i5',
-    fullName: 'Kola Martins',
+    fullName: 'Edidiong Udoma',
     phone: '+2348056789012',
     dialectTags: ['BSL'],
     emergencyContact: '+2348089012345',
@@ -68,7 +68,7 @@ export const MOCK_INTERPRETERS: InterpreterCandidate[] = [
   },
   {
     id: 'i6',
-    fullName: 'Ngozi Ude',
+    fullName: 'Idara Okon',
     phone: '+2347067890123',
     dialectTags: ['NSL', 'Baby Sign'],
     emergencyContact: '+2347090123456',
