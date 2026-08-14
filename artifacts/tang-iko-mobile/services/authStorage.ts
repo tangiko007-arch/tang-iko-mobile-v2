@@ -3,13 +3,14 @@
  *
  * Hybrid storage adapter for auth sessions.
  *
- * Priority:
- *   1. expo-secure-store  — used in standalone / native dev-client builds (iOS & Android)
- *   2. AsyncStorage       — fallback for Expo Go and web, where the SecureStore
- *                           native module is absent or throws at runtime
+ * Fallback chain (tried in order on every operation):
+ *   1. expo-secure-store  — hardware-backed keystore (native builds)
+ *   2. AsyncStorage       — JS-layer storage (Expo Go, web, SecureStore failures)
+ *   3. In-memory Map      — last resort when BOTH native stores fail on cold boot
+ *                           (corrupted Android keystore + AsyncStorage not ready)
  *
- * All three public functions keep identical signatures so callers never need to
- * know which backend is active.
+ * All public functions keep identical signatures so callers never need to know
+ * which backend is active.
  */
 
 import { Platform } from 'react-native';
@@ -17,7 +18,7 @@ import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { DisplayTheme } from '@/constants/colors';
 
-const SESSION_KEY      = 'tangiko_auth_session_v1';
+const SESSION_KEY       = 'tangiko_auth_session_v1';
 const DISPLAY_THEME_KEY = 'tangiko_display_theme_v1';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -51,48 +52,96 @@ export interface AuthSession {
   user: SessionUser;
 }
 
+// ─── In-memory fallback cache ─────────────────────────────────────────────────
+// Used as a last resort when both SecureStore and AsyncStorage are unavailable.
+// Values survive the JS session but not a full process restart — acceptable
+// because this path only activates on pathological cold-boot failures.
+const memoryCache = new Map<string, string>();
+
 // ─── Internal adapter ────────────────────────────────────────────────────────
 //
 // SecureStore is never available on web. On Expo Go (and some CI sandboxes) the
 // JS module exists but the native bridge is missing, so calls throw
 // "ExpoSecureStore.default.setValueWithKeyAsync is not a function".
-// We catch that at call-time and transparently retry with AsyncStorage.
+//
+// On Android standalone builds, the hardware keystore can throw on first cold
+// boot due to incomplete TEE initialisation. AsyncStorage can also fail on the
+// very first access if the underlying SQLite file is locked.
+//
+// We catch every level and fall through — app boot NEVER fails due to storage.
 
 const IS_WEB = Platform.OS === 'web';
 
 async function adapterSet(key: string, value: string): Promise<void> {
+  // 1 — SecureStore (native only)
   if (!IS_WEB) {
     try {
       await SecureStore.setItemAsync(key, value);
+      memoryCache.set(key, value); // keep cache warm on success
       return;
-    } catch {
-      // Native module unavailable — fall through to AsyncStorage
+    } catch (e) {
+      console.warn('[authStorage] SecureStore.set failed, falling back to AsyncStorage:', e);
     }
   }
-  await AsyncStorage.setItem(key, value);
+
+  // 2 — AsyncStorage
+  try {
+    await AsyncStorage.setItem(key, value);
+    memoryCache.set(key, value);
+    return;
+  } catch (e) {
+    console.warn('[authStorage] AsyncStorage.set failed, falling back to memory cache:', e);
+  }
+
+  // 3 — Memory cache (session-scoped, non-persistent)
+  memoryCache.set(key, value);
 }
 
 async function adapterGet(key: string): Promise<string | null> {
+  // 1 — SecureStore (native only)
   if (!IS_WEB) {
     try {
-      return await SecureStore.getItemAsync(key);
-    } catch {
-      // Fall through
+      const val = await SecureStore.getItemAsync(key);
+      if (val !== null) memoryCache.set(key, val); // warm the cache
+      return val;
+    } catch (e) {
+      console.warn('[authStorage] SecureStore.get failed, falling back to AsyncStorage:', e);
     }
   }
-  return AsyncStorage.getItem(key);
+
+  // 2 — AsyncStorage
+  try {
+    const val = await AsyncStorage.getItem(key);
+    if (val !== null) memoryCache.set(key, val);
+    return val;
+  } catch (e) {
+    console.warn('[authStorage] AsyncStorage.get failed, falling back to memory cache:', e);
+  }
+
+  // 3 — Memory cache
+  return memoryCache.get(key) ?? null;
 }
 
 async function adapterDelete(key: string): Promise<void> {
+  memoryCache.delete(key); // always clear cache first
+
+  // 1 — SecureStore (native only)
   if (!IS_WEB) {
     try {
       await SecureStore.deleteItemAsync(key);
       return;
-    } catch {
-      // Fall through
+    } catch (e) {
+      console.warn('[authStorage] SecureStore.delete failed, falling back to AsyncStorage:', e);
     }
   }
-  await AsyncStorage.removeItem(key);
+
+  // 2 — AsyncStorage
+  try {
+    await AsyncStorage.removeItem(key);
+  } catch (e) {
+    // Memory cache already cleared above — silently swallow
+    console.warn('[authStorage] AsyncStorage.delete failed (cache cleared):', e);
+  }
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -106,7 +155,8 @@ export async function getAuthSession(): Promise<AuthSession | null> {
     const raw = await adapterGet(SESSION_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as AuthSession;
-  } catch {
+  } catch (e) {
+    console.warn('[authStorage] getAuthSession parse error — treating as signed-out:', e);
     return null;
   }
 }
@@ -121,22 +171,14 @@ export async function clearAuthSession(): Promise<void> {
 
 // ─── Display theme preference ─────────────────────────────────────────────────
 
-/**
- * Persist the user's chosen display theme (dark / light / system / deafblind).
- * Theme preference is not sensitive data; the SecureStore → AsyncStorage adapter
- * is used for consistency with the session storage pattern.
- */
 export async function saveDisplayTheme(theme: DisplayTheme): Promise<void> {
   try {
     await adapterSet(DISPLAY_THEME_KEY, theme);
   } catch {
-    // Non-critical — silently ignore write failures
+    // Non-critical — silently ignore
   }
 }
 
-/**
- * Load the persisted display theme. Returns 'dark' if nothing is stored.
- */
 export async function getDisplayTheme(): Promise<DisplayTheme> {
   try {
     const raw = await adapterGet(DISPLAY_THEME_KEY);
