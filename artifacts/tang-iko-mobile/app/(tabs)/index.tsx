@@ -353,6 +353,7 @@ function PatientDashboard() {
       {/* Book an Interpreter CTA */}
       <Pressable
         onPress={() => {
+          console.log('[Navigation] Opening Book Interpreter screen');
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
           router.push('/book-interpreter' as any);
         }}

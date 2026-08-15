@@ -136,11 +136,12 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading) return;
 
-    const inAuth  = segments[0] === 'auth';
-    const inTabs  = segments[0] === '(tabs)';
-    const inRoom  = segments[0] === 'room';
-    const inCall  = segments[0] === 'call';
-    const inAdmin = segments[0] === 'admin';
+    const inAuth          = segments[0] === 'auth';
+    const inTabs          = segments[0] === '(tabs)';
+    const inRoom          = segments[0] === 'room';
+    const inCall          = segments[0] === 'call';
+    const inAdmin         = segments[0] === 'admin';
+    const inBooking       = segments[0] === 'book-interpreter';
 
     if (!session) {
       if (!inAuth) router.replace('/auth/phone-login');
@@ -152,7 +153,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
         router.replace('/auth/pending-approval');
       }
     } else {
-      if (!inTabs && !inRoom && !inCall && !inAdmin) {
+      if (!inTabs && !inRoom && !inCall && !inAdmin && !inBooking) {
         router.replace('/(tabs)');
       }
     }
@@ -180,6 +181,7 @@ function RootLayoutNav() {
         <Stack.Screen name="auth/pending-approval" options={{ headerShown: false }} />
         <Stack.Screen name="call/room"             options={{ headerShown: false, animation: 'slide_from_bottom' }} />
         <Stack.Screen name="admin/interpreters"    options={{ headerShown: false, animation: 'slide_from_right' }} />
+        <Stack.Screen name="book-interpreter"      options={{ headerShown: false, animation: 'slide_from_right' }} />
       </Stack>
     </AuthGate>
   );
