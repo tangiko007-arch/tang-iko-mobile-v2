@@ -46,7 +46,18 @@
       "expo-font",
       "expo-web-browser",
       "expo-splash-screen",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 24,
+            "compileSdkVersion": 34,
+            "targetSdkVersion": 34,
+            "enableArchitectures": ["armeabi-v7a", "arm64-v8a", "x86_64"]
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
