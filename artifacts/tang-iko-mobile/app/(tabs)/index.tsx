@@ -350,6 +350,34 @@ function PatientDashboard() {
         </Pressable>
       )}
 
+      {/* Book an Interpreter CTA */}
+      <Pressable
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          router.push('/book-interpreter' as any);
+        }}
+        style={({ pressed }) => [
+          styles.bookCTA,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            opacity: pressed ? 0.82 : 1,
+            transform: [{ scale: pressed ? 0.97 : 1 }],
+          },
+        ]}
+      >
+        <View style={[styles.bookCTAIcon, { backgroundColor: '#3B82F6' + '18' }]}>
+          <Feather name="calendar" size={22} color="#3B82F6" />
+        </View>
+        <View style={styles.bookCTAText}>
+          <Text style={[styles.bookCTATitle, { color: colors.text }]}>Book an Interpreter</Text>
+          <Text style={[styles.bookCTASubtitle, { color: colors.textMuted }]}>
+            Schedule a session for any date & time
+          </Text>
+        </View>
+        <Feather name="chevron-right" size={20} color={colors.textMuted} />
+      </Pressable>
+
       {/* Quick category shortcuts */}
       <Text style={[styles.sectionTitle, { color: colors.text, paddingHorizontal: 16, marginBottom: 10 }]}>
         Quick Connect
@@ -637,6 +665,28 @@ const styles = StyleSheet.create({
   recentMeta: { fontSize: 11 },
   statusBadge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
   statusBadgeText: { fontSize: 10, fontWeight: '700' },
+  // Book CTA
+  bookCTA: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 16,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 18,
+  },
+  bookCTAIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  bookCTAText: { flex: 1 },
+  bookCTATitle: { fontSize: 15, fontWeight: '800' },
+  bookCTASubtitle: { fontSize: 11, marginTop: 2 },
   // Interpreter view
   awayBanner: {
     flexDirection: 'row',

@@ -1,2 +1,4 @@
 - [TangIKO auth & roles](tangiko-auth-roles.md) — role enum, auth flow, SecureStore, mock dev codes, pending-approval gate
 - [TangIKO Phase 3 architecture](tangiko-phase3-arch.md) — role-aware dashboard, call types, admin panel, history screen layout
+- [TangIKO DB column types](tangiko-db-types.md) — users.id and emergency_requests.id are UUID (not text); FK columns must use UUID type
+- [TangIKO booking feature](tangiko-booking-feature.md) — interpreters + bookings tables, seeded interpreters, booking API routes, mobile screen
