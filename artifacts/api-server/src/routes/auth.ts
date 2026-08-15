@@ -31,15 +31,19 @@ const router: IRouter = Router();
  *   anything else → unchanged (let Twilio or Zod reject it)
  */
 function normalisePhone(raw: string): string {
-  const stripped = raw.trim().replace(/[\s\-().]/g, '');
+  // Strip everything that isn't a digit or leading +
+  const stripped = raw.trim().replace(/[^\d+]/g, '');
 
-  // Already E.164
+  // Already E.164 — pass through unchanged
   if (stripped.startsWith('+')) return stripped;
+
+  // Country code without +  (e.g. 2348012345678 → +2348012345678)
+  if (stripped.startsWith('234')) return '+' + stripped;
 
   // Nigerian local format: leading 0 (e.g. 08012345678 → +2348012345678)
   if (stripped.startsWith('0')) return '+234' + stripped.slice(1);
 
-  // No country code, no leading zero (e.g. 8012345678 → +2348012345678)
+  // Bare subscriber number (e.g. 8012345678 → +2348012345678)
   return '+234' + stripped;
 }
 
@@ -121,6 +125,19 @@ router.post('/send-otp', async (req, res) => {
     console.error('  → Error Code   :', twilioCode ?? 'n/a');
     console.error('  → Error Message:', msg);
     console.error('  → Phone sent   :', normalisedPhone);
+    console.error('  → Common causes: geo-permissions blocked, unverified trial number, invalid Verify Service SID');
+
+    // DEV FALLBACK — keeps testing unblocked when Twilio is configured but
+    // returns an error (geo-permissions, trial account limits, etc.).
+    // Never printed in production.
+    if (process.env.NODE_ENV !== 'production') {
+      console.log('');
+      console.log('  ┌──────────────────────────────────────────────┐');
+      console.log('  │  DEV FALLBACK OTP (Twilio failed)            │');
+      console.log('  │  Use code  123456  to complete verification  │');
+      console.log('  └──────────────────────────────────────────────┘');
+      console.log('');
+    }
 
     res.status(502).json({
       error:      'Failed to send OTP',
@@ -198,6 +215,24 @@ router.post('/verify-otp', async (req, res) => {
     console.error('  → Error Code   :', twilioCode ?? 'n/a');
     console.error('  → Error Message:', msg);
     console.error('  → Phone sent   :', normalisedPhone);
+
+    // DEV FALLBACK — if Twilio is unreachable or rejecting, still allow
+    // verification with the hardcoded dev code so testing is never blocked.
+    if (process.env.NODE_ENV !== 'production') {
+      console.log('');
+      console.log('  ┌──────────────────────────────────────────────┐');
+      console.log('  │  DEV FALLBACK — Twilio verify failed         │');
+      console.log('  │  Accepting dev code  123456  as valid        │');
+      console.log('  └──────────────────────────────────────────────┘');
+      console.log('');
+      if (code === '123456') {
+        const token = signJwt(normalisedPhone);
+        res.json({ valid: true, token });
+        return;
+      }
+      res.status(401).json({ valid: false, error: 'Invalid OTP (dev fallback active — use 123456)' });
+      return;
+    }
 
     res.status(502).json({
       error:      'Failed to verify OTP',
