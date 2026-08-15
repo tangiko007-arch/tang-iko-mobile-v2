@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tang Ikô",
     "slug": "tang-iko-mobile",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "tang-iko-mobile",
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.tangiko007.tangiko",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0F172A"
@@ -52,8 +52,8 @@
         {
           "android": {
             "minSdkVersion": 24,
-            "compileSdkVersion": 34,
-            "targetSdkVersion": 34,
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35,
             "enableArchitectures": ["armeabi-v7a", "arm64-v8a", "x86_64"]
           }
         }
