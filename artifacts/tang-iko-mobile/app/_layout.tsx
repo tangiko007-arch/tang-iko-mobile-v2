@@ -1,4 +1,4 @@
-import React, { Component, useEffect } from 'react';
+import React, { Component, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -115,15 +115,11 @@ const queryClient = new QueryClient();
 // ─── SplashGate ───────────────────────────────────────────────────────────────
 // Lives INSIDE AuthProvider so it can read auth state.
 // Hides the native splash only after the auth session check completes.
-// Font loading has been removed from this gate — we use system fonts so the
-// UI renders immediately on cold boot with zero asset-fetch risk.
 function SplashGate({ children }: { children: React.ReactNode }) {
   const { isLoading: authLoading } = useAuth();
 
   useEffect(() => {
     if (!authLoading) {
-      // hideAsync() can throw if the splash was already dismissed (OS timeout)
-      // or if the native module is unavailable — catch both silently.
       SplashScreen.hideAsync().catch(() => {});
     }
   }, [authLoading]);
@@ -132,12 +128,6 @@ function SplashGate({ children }: { children: React.ReactNode }) {
 }
 
 // ─── AuthGate ─────────────────────────────────────────────────────────────────
-// Watches session state and redirects to the correct route.
-//
-// Rules:
-//  • No session              → /auth/phone-login
-//  • Interpreter + pending   → /auth/pending-approval
-//  • Otherwise               → /(tabs)
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { session, isLoading } = useAuth();
   const router = useRouter();
@@ -182,58 +172,90 @@ function RootLayoutNav() {
           contentStyle: { backgroundColor: colors.background },
         }}
       >
-        {/* Main app */}
-        <Stack.Screen name="(tabs)"    options={{ headerShown: false }} />
-        <Stack.Screen name="room/[id]" options={{ headerShown: false, animation: 'slide_from_bottom' }} />
-        {/* Auth flow */}
+        <Stack.Screen name="(tabs)"                options={{ headerShown: false }} />
+        <Stack.Screen name="room/[id]"             options={{ headerShown: false, animation: 'slide_from_bottom' }} />
         <Stack.Screen name="auth/phone-login"      options={{ headerShown: false }} />
         <Stack.Screen name="auth/verify-otp"       options={{ headerShown: false }} />
         <Stack.Screen name="auth/role-selection"   options={{ headerShown: false }} />
         <Stack.Screen name="auth/pending-approval" options={{ headerShown: false }} />
-        {/* Call room */}
         <Stack.Screen name="call/room"             options={{ headerShown: false, animation: 'slide_from_bottom' }} />
-        {/* Admin */}
         <Stack.Screen name="admin/interpreters"    options={{ headerShown: false, animation: 'slide_from_right' }} />
       </Stack>
     </AuthGate>
   );
 }
 
-// ─── Inner layout ─────────────────────────────────────────────────────────────
-// Renders the full provider tree immediately — no async font-load gate.
-// System fonts are used throughout the app; @expo-google-fonts/inter has been
-// removed from this file to eliminate the asset-fetch crash vector on Android
-// cold boot. Custom fonts can be re-introduced once the build is stable.
+// ─── RootLayoutInner ──────────────────────────────────────────────────────────
+// Hermes safeguard: on Android release builds Hermes must see a committed,
+// non-null View tree on FRAME 1 before any async work runs. If the root
+// returns null or throws during the first synchronous render pass, the native
+// Activity has no root view and silently terminates.
+//
+// Strategy:
+//   Frame 1  → SafeAreaProvider (solid #0F172A) + lightweight spinner View.
+//              Hermes commits this to the native side immediately; the process
+//              is "alive" from the OS perspective.
+//   Frame 2+ → requestAnimationFrame fires, frameReady flips true, full
+//              provider tree mounts (QueryClient → Theme → Auth → Navigator).
+//
+// No native module runs on frame 1 — SecureStore, Reanimated worklets, and
+// Gesture Handler are all deferred until the full tree mounts on frame 2+.
 function RootLayoutInner() {
+  const [frameReady, setFrameReady] = useState(false);
+
+  useEffect(() => {
+    // rAF fires after the first paint is committed to the native compositor.
+    // This is the earliest safe moment to mount heavy provider subtrees.
+    const id = requestAnimationFrame(() => setFrameReady(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
+
   return (
-    <SafeAreaProvider>
-      {/*
-        Second-level ErrorBoundary: catches errors inside the provider tree
-        and shows the full ErrorFallback UI (with "Try Again" / dev stack).
-        RootErrorBoundary above this catches anything that escapes this level.
-      */}
-      <ErrorBoundary>
-        <QueryClientProvider client={queryClient}>
-          <ThemeProvider>
-            <AuthProvider>
-              <SplashGate>
-                <GestureHandlerRootView style={{ flex: 1 }}>
-                  <KeyboardProvider>
-                    <RootLayoutNav />
-                  </KeyboardProvider>
-                </GestureHandlerRootView>
-              </SplashGate>
-            </AuthProvider>
-          </ThemeProvider>
-        </QueryClientProvider>
-      </ErrorBoundary>
+    // SafeAreaProvider always renders on frame 1 with the brand background.
+    // This guarantees a valid, committed View exists before any async work.
+    <SafeAreaProvider style={innerStyles.root}>
+      {!frameReady ? (
+        // Frame 1 placeholder — pure RN primitives, zero native-module deps.
+        <View style={innerStyles.loading}>
+          <ActivityIndicator size="large" color="#008A44" />
+        </View>
+      ) : (
+        // Frame 2+ — full provider tree.
+        <ErrorBoundary>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider>
+              <AuthProvider>
+                <SplashGate>
+                  <GestureHandlerRootView style={innerStyles.flex}>
+                    <KeyboardProvider>
+                      <RootLayoutNav />
+                    </KeyboardProvider>
+                  </GestureHandlerRootView>
+                </SplashGate>
+              </AuthProvider>
+            </ThemeProvider>
+          </QueryClientProvider>
+        </ErrorBoundary>
+      )}
     </SafeAreaProvider>
   );
 }
 
+const innerStyles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: '#0F172A',
+  },
+  loading: {
+    flex: 1,
+    backgroundColor: '#0F172A',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flex: { flex: 1 },
+});
+
 // ─── Default export ───────────────────────────────────────────────────────────
-// RootErrorBoundary is the outermost shell — it wraps the entire app so even
-// failures in SafeAreaProvider, provider init, or cold boot are caught.
 export default function RootLayout() {
   return (
     <RootErrorBoundary>
