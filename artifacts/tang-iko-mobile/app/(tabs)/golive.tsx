@@ -40,8 +40,9 @@ export default function EmergencyScreen() {
   const insets  = useSafeAreaInsets();
   const { session } = useAuth();
 
-  const [addressDetails, setAddressDetails] = useState('');
-  const [loading, setLoading]               = useState(false);
+  const [addressDetails, setAddressDetails]             = useState('');
+  const [situationDescription, setSituationDescription] = useState('');
+  const [loading, setLoading]                           = useState(false);
   const [confirming, setConfirming]         = useState(false);
   const [dispatched, setDispatched]         = useState(false);
   const [dispatchMsg, setDispatchMsg]       = useState('');
@@ -82,7 +83,12 @@ export default function EmergencyScreen() {
       }
 
       const result = await requestEmergencyInterpreter(
-        { addressDetails: addressDetails.trim() || undefined, latitude, longitude },
+        {
+          addressDetails:       addressDetails.trim() || undefined,
+          latitude,
+          longitude,
+          situationDescription: situationDescription.trim() || undefined,
+        },
         session?.accessToken ?? ''
       );
 
@@ -112,6 +118,7 @@ export default function EmergencyScreen() {
     setDispatched(false);
     setActiveStep(0);
     setAddressDetails('');
+    setSituationDescription('');
     setRequestId(null);
   };
 
@@ -185,6 +192,27 @@ export default function EmergencyScreen() {
         />
       </View>
 
+      {/* Situation description */}
+      <View style={styles.form}>
+        <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
+          EMERGENCY SITUATION (optional)
+        </Text>
+        <TextInput
+          style={[
+            styles.input,
+            { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border },
+          ]}
+          value={situationDescription}
+          onChangeText={setSituationDescription}
+          placeholder="Briefly describe the situation needing urgent physical interpreter"
+          placeholderTextColor={colors.textMuted}
+          multiline
+          numberOfLines={3}
+          maxLength={300}
+          textAlignVertical="top"
+        />
+      </View>
+
       {/* Emergency button */}
       <View style={styles.btnWrap}>
         <Pressable
@@ -207,7 +235,7 @@ export default function EmergencyScreen() {
           ) : (
             <>
               <Feather name="alert-triangle" size={20} color="#FFFFFF" />
-              <Text style={styles.emergencyBtnText}>Emergency — Request Live Interpreter</Text>
+              <Text style={styles.emergencyBtnText}>Emergency — Request Physical Interpreter</Text>
             </>
           )}
         </Pressable>

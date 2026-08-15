@@ -177,7 +177,7 @@ export async function saveProfile(
 
 /** Request an emergency on-ground interpreter dispatch. */
 export async function requestEmergencyInterpreter(
-  input: { addressDetails?: string; latitude?: number; longitude?: number },
+  input: { addressDetails?: string; latitude?: number; longitude?: number; situationDescription?: string },
   accessToken: string
 ): Promise<EmergencyRequestResult> {
   if (__DEV__) {

@@ -17,9 +17,10 @@ import { requireAuth } from '../middleware/requireAuth.js';
 const router: IRouter = Router();
 
 const EmergencyRequestSchema = z.object({
-  addressDetails: z.string().optional(),
-  latitude:       z.number().optional(),
-  longitude:      z.number().optional(),
+  addressDetails:       z.string().optional(),
+  latitude:             z.number().optional(),
+  longitude:            z.number().optional(),
+  situationDescription: z.string().optional(),
 });
 
 router.post('/request-interpreter', requireAuth, async (req, res) => {
@@ -29,7 +30,7 @@ router.post('/request-interpreter', requireAuth, async (req, res) => {
     return;
   }
 
-  const { addressDetails, latitude, longitude } = parsed.data;
+  const { addressDetails, latitude, longitude, situationDescription } = parsed.data;
   const { userId } = req.user!;
 
   try {
@@ -49,8 +50,8 @@ router.post('/request-interpreter', requireAuth, async (req, res) => {
 
     await pool.query(
       `INSERT INTO emergency_requests
-         (id, user_id, user_name, user_phone, lga, address_details, latitude, longitude, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')`,
+         (id, user_id, user_name, user_phone, lga, address_details, latitude, longitude, status, situation_description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9)`,
       [
         requestId,
         userId,
@@ -60,11 +61,13 @@ router.post('/request-interpreter', requireAuth, async (req, res) => {
         addressDetails ?? null,
         latitude ?? null,
         longitude ?? null,
+        situationDescription ?? null,
       ]
     );
 
     console.log(
-      `[emergency] REQUEST CREATED — id: ${requestId} | user: ${userId} | lga: ${user.lga ?? 'unknown'}`
+      `[emergency] REQUEST CREATED — id: ${requestId} | user: ${userId} | lga: ${user.lga ?? 'unknown'}` +
+      (situationDescription ? ` | situation: ${situationDescription.slice(0, 60)}` : '')
     );
 
     res.json({

@@ -73,8 +73,9 @@ export const emergencyRequestsTable = pgTable('emergency_requests', {
   addressDetails: text('address_details'),
   latitude:       doublePrecision('latitude'),
   longitude:      doublePrecision('longitude'),
-  status:         text('status').notNull().default('pending'),
-  requestedAt:    timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+  status:               text('status').notNull().default('pending'),
+  situationDescription: text('situation_description'),
+  requestedAt:          timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export type DbEmergencyRequest = typeof emergencyRequestsTable.$inferSelect;
