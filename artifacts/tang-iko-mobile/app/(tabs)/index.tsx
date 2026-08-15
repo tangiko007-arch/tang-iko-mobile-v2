@@ -255,7 +255,7 @@ function PatientDashboard() {
         </View>
         <View style={styles.headerInfo}>
           <Text style={[styles.headerGreeting, { color: colors.textMuted }]}>
-            Good day,
+            Welcome,
           </Text>
           <Text style={[styles.headerName, { color: colors.text }]} numberOfLines={1}>
             {user?.fullName ?? user?.phone ?? 'User'}
@@ -269,6 +269,7 @@ function PatientDashboard() {
             >
               <Text style={[styles.rolePillText, { color: roleColor }]}>
                 {ROLE_LABELS[role]}
+                {user?.lga ? ` • ${user.lga} LGA` : ''}
               </Text>
             </View>
             <View style={[styles.statusPill, { backgroundColor: colors.primary + '22', borderColor: colors.primary + '55' }]}>

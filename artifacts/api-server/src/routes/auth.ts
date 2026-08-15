@@ -4,51 +4,32 @@
  * POST /api/auth/send-otp
  *   Sends a one-time password via Twilio Verify.
  *   Body: { phone }
- *   Accepts E.164 (+2348012345678), local Nigerian (08012345678 / 8012345678),
- *   or any other E.164 format. Local NG numbers are auto-normalised to +234.
  *
  * POST /api/auth/verify-otp
  *   Verifies the OTP entered by the user.
  *   Body: { phone, code }
- *   Returns: { valid: boolean, token?: string }
- *   On success issues a signed JWT (30-day TTL).
+ *   Returns: { valid, accessToken, refreshToken, userId, isNewUser, isOnboarded }
  */
 
 import { Router, type IRouter } from 'express';
 import twilio from 'twilio';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod/v4';
+import { pool } from '@workspace/db';
+import { randomUUID } from 'crypto';
 
 const router: IRouter = Router();
 
 // ── E.164 normaliser ──────────────────────────────────────────────────────
-/**
- * Attempts to coerce common Nigerian shorthand into full E.164.
- * Rules (applied in order):
- *   "080..."  → "+234 80..."   (strip leading 0, prepend +234)
- *   "80..."   → "+234 80..."   (prepend +234)
- *   "+234..." → unchanged
- *   anything else → unchanged (let Twilio or Zod reject it)
- */
 function normalisePhone(raw: string): string {
-  // Strip everything that isn't a digit or leading +
   const stripped = raw.trim().replace(/[^\d+]/g, '');
-
-  // Already E.164 — pass through unchanged
   if (stripped.startsWith('+')) return stripped;
-
-  // Country code without +  (e.g. 2348012345678 → +2348012345678)
   if (stripped.startsWith('234')) return '+' + stripped;
-
-  // Nigerian local format: leading 0 (e.g. 08012345678 → +2348012345678)
   if (stripped.startsWith('0')) return '+234' + stripped.slice(1);
-
-  // Bare subscriber number (e.g. 8012345678 → +2348012345678)
   return '+234' + stripped;
 }
 
 // ── Zod schemas ────────────────────────────────────────────────────────────
-// Accept any non-empty string; normalisation runs before validation.
 const RawPhoneSchema = z.object({
   phone: z.string().min(1, 'Phone is required'),
 });
@@ -58,7 +39,6 @@ const VerifyOtpSchema = z.object({
   code:  z.string().length(6, 'OTP must be 6 digits'),
 });
 
-// Final E.164 format check (applied after normalisation)
 const E164_RE = /^\+[1-9]\d{6,14}$/;
 
 // ── Lazy Twilio client ─────────────────────────────────────────────────────
@@ -70,6 +50,52 @@ function getTwilioClient() {
   return { client: twilio(sid, token), service };
 }
 
+// ── DB helpers ─────────────────────────────────────────────────────────────
+async function upsertUser(phone: string): Promise<{
+  userId: string;
+  isNewUser: boolean;
+  isOnboarded: boolean;
+  role: string;
+  approvalStatus: string | null;
+  fullName: string | null;
+  lga: string | null;
+}> {
+  const existing = await pool.query(
+    `SELECT id, is_onboarded, role, approval_status, full_name, lga
+     FROM users WHERE phone = $1`,
+    [phone]
+  );
+
+  if (existing.rows.length > 0) {
+    const row = existing.rows[0];
+    return {
+      userId:         row.id,
+      isNewUser:      false,
+      isOnboarded:    row.is_onboarded,
+      role:           row.role,
+      approvalStatus: row.approval_status,
+      fullName:       row.full_name,
+      lga:            row.lga,
+    };
+  }
+
+  const id = randomUUID();
+  await pool.query(
+    `INSERT INTO users (id, phone, role, is_onboarded)
+     VALUES ($1, $2, 'deaf_user', false)`,
+    [id, phone]
+  );
+  return {
+    userId:         id,
+    isNewUser:      true,
+    isOnboarded:    false,
+    role:           'deaf_user',
+    approvalStatus: null,
+    fullName:       null,
+    lga:            null,
+  };
+}
+
 // ── POST /api/auth/send-otp ────────────────────────────────────────────────
 router.post('/send-otp', async (req, res) => {
   const parsed = RawPhoneSchema.safeParse(req.body);
@@ -78,7 +104,7 @@ router.post('/send-otp', async (req, res) => {
     return;
   }
 
-  const rawPhone       = parsed.data.phone;
+  const rawPhone        = parsed.data.phone;
   const normalisedPhone = normalisePhone(rawPhone);
 
   console.log('[send-otp] raw input    :', rawPhone);
@@ -95,7 +121,6 @@ router.post('/send-otp', async (req, res) => {
 
   const tw = getTwilioClient();
 
-  // Dev stub when Twilio is not configured
   if (!tw) {
     if (process.env.NODE_ENV === 'production') {
       console.error('[send-otp] FATAL — Twilio credentials not configured in production');
@@ -117,7 +142,6 @@ router.post('/send-otp', async (req, res) => {
     console.log('[send-otp] Twilio response → status:', verification.status, '| sid:', verification.sid);
     res.json({ success: true });
   } catch (err: unknown) {
-    // Twilio SDK errors carry .code (numeric) and .message
     const twilioCode = (err as { code?: number })?.code;
     const msg        = err instanceof Error ? err.message : String(err);
 
@@ -125,11 +149,7 @@ router.post('/send-otp', async (req, res) => {
     console.error('  → Error Code   :', twilioCode ?? 'n/a');
     console.error('  → Error Message:', msg);
     console.error('  → Phone sent   :', normalisedPhone);
-    console.error('  → Common causes: geo-permissions blocked, unverified trial number, invalid Verify Service SID');
 
-    // DEV FALLBACK — keeps testing unblocked when Twilio is configured but
-    // returns an error (geo-permissions, trial account limits, etc.).
-    // Never printed in production.
     if (process.env.NODE_ENV !== 'production') {
       console.log('');
       console.log('  ┌──────────────────────────────────────────────┐');
@@ -161,10 +181,8 @@ router.post('/verify-otp', async (req, res) => {
 
   console.log('[verify-otp] raw input  :', rawPhone);
   console.log('[verify-otp] normalised :', normalisedPhone);
-  console.log('[verify-otp] code       :', code);
 
   if (!E164_RE.test(normalisedPhone)) {
-    console.warn('[verify-otp] REJECTED — not valid E.164 after normalisation:', normalisedPhone);
     res.status(400).json({
       error:  'Invalid phone number',
       detail: `Could not normalise "${rawPhone}" to E.164.`,
@@ -174,7 +192,15 @@ router.post('/verify-otp', async (req, res) => {
 
   const tw = getTwilioClient();
 
-  // Dev stub
+  // ── Helper: issue tokens once OTP is confirmed ───────────────────────────
+  async function issueSession() {
+    const userInfo = await upsertUser(normalisedPhone);
+    const accessToken  = signJwt(userInfo.userId, normalisedPhone);
+    const refreshToken = signJwt(userInfo.userId, normalisedPhone, '90d');
+    return { ...userInfo, accessToken, refreshToken };
+  }
+
+  // Dev stub — no Twilio credentials at all
   if (!tw) {
     if (process.env.NODE_ENV === 'production') {
       res.status(503).json({ error: 'Twilio credentials not configured' });
@@ -186,8 +212,8 @@ router.post('/verify-otp', async (req, res) => {
       res.status(401).json({ valid: false, error: 'Invalid OTP' });
       return;
     }
-    const token = signJwt(normalisedPhone);
-    res.json({ valid: true, token });
+    const session = await issueSession();
+    res.json({ valid: true, ...session });
     return;
   }
 
@@ -205,8 +231,8 @@ router.post('/verify-otp', async (req, res) => {
       return;
     }
 
-    const token = signJwt(normalisedPhone);
-    res.json({ valid: true, token });
+    const session = await issueSession();
+    res.json({ valid: true, ...session });
   } catch (err: unknown) {
     const twilioCode = (err as { code?: number })?.code;
     const msg        = err instanceof Error ? err.message : String(err);
@@ -214,10 +240,7 @@ router.post('/verify-otp', async (req, res) => {
     console.error('[verify-otp] Twilio ERROR');
     console.error('  → Error Code   :', twilioCode ?? 'n/a');
     console.error('  → Error Message:', msg);
-    console.error('  → Phone sent   :', normalisedPhone);
 
-    // DEV FALLBACK — if Twilio is unreachable or rejecting, still allow
-    // verification with the hardcoded dev code so testing is never blocked.
     if (process.env.NODE_ENV !== 'production') {
       console.log('');
       console.log('  ┌──────────────────────────────────────────────┐');
@@ -226,8 +249,8 @@ router.post('/verify-otp', async (req, res) => {
       console.log('  └──────────────────────────────────────────────┘');
       console.log('');
       if (code === '123456') {
-        const token = signJwt(normalisedPhone);
-        res.json({ valid: true, token });
+        const session = await issueSession();
+        res.json({ valid: true, ...session });
         return;
       }
       res.status(401).json({ valid: false, error: 'Invalid OTP (dev fallback active — use 123456)' });
@@ -243,10 +266,11 @@ router.post('/verify-otp', async (req, res) => {
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
-function signJwt(phone: string): string {
+function signJwt(userId: string, phone: string, expiresIn = '30d'): string {
   const secret = process.env.JWT_SECRET;
   if (!secret) throw new Error('JWT_SECRET not configured');
-  return jwt.sign({ sub: phone, phone }, secret, { expiresIn: '30d' });
+  return jwt.sign({ sub: userId, userId, phone }, secret, { expiresIn } as object);
 }
 
+export { signJwt };
 export default router;

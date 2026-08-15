@@ -1,0 +1,37 @@
+Act as a Principal Full-Stack Engineer implementing user onboarding profiles, dynamic database state, and the Emergency Live Interpreter Request feature across Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute:
+
+1. DATABASE SCHEMA UPDATES (`shared/schema.ts`):
+   - Update the `users` database table to include:
+     * `fullName` (text)
+     * `occupationRole` (enum/text: 'doctor' | 'nurse' | 'interpreter' | 'family_member' | 'community_member')
+     * `state` (text, default: 'Akwa Ibom')
+     * `lga` (text)
+     * `isOnboarded` (boolean, default: false)
+   - Create a new `emergencyRequests` database table:
+     * `id`, `userId`, `userName`, `userPhone`, `lga`, `addressDetails`, `latitude`, `longitude`, `status` ('pending' | 'dispatched' | 'arrived' | 'completed'), `requestedAt`.
+
+2. ONBOARDING PROFILE FLOW:
+   - Create an Onboarding Screen (`app/onboarding.tsx`) triggered immediately after OTP verification if `isOnboarded === false`:
+     * Full Name input.
+     * Occupation/Role selector (Doctor, Nurse, Interpreter, Family Member, General User).
+     * State field (defaulted and locked to "Akwa Ibom").
+     * LGA Dropdown dynamically listing Akwa Ibom's 31 LGAs (Abak, Eastern Obolo, Eket, Esit Eket, Essien Udim, Etim Ekpo, Etinan, Ibeno, Ibesikpo Asutan, Ibiono Ibom, Ika, Ikono, Ikot Abasi, Ikot Ekpene, Ini, Itu, Mbo, Mkpat-Enin, Nsit-Atai, Nsit-Ibom, Nsit-Ubium, Obot Akara, Okobo, Onna, Oron, Oruk Anam, Udung-Uko, Ukanafun, Uruan, Urue-Offong/Oruko, Uyo).
+   - Create API route `POST /api/user/profile` to save this data, set `isOnboarded: true`, and return the updated user object.
+
+3. HOME DASHBOARD PERSONALIZATION:
+   - Update the Home header screen (`app/(tabs)/index.tsx`):
+     * Replace generic header text with dynamic user welcome: "Welcome, {user.fullName}".
+     * Show a badge displaying their selected role and LGA (e.g., "Nurse • Uyo LGA").
+
+4. EMERGENCY INTERPRETER REQUEST FEATURE (REPLACE GO LIVE):
+   - Completely REMOVE the "Go Live" call feature button across the mobile app.
+   - Replace it with a prominent red/amber "Emergency — Request Live Interpreter" button.
+   - On tap, open a confirmation sheet:
+     * Dispatches an urgent request to `POST /api/emergency/request-interpreter`.
+     * Sends user details, phone number, LGA, and current location to the backend database so an on-ground physical interpreter is dispatched to meet them in person.
+   - Show a live dispatch status modal ("Interpreter Requested — Dispatch team notified for your LGA").
+
+5. RESTART SERVER:
+   - Apply database migrations, seed data, and restart the backend server on port 8080.

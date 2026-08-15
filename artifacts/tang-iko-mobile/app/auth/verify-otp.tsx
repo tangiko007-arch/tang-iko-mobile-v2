@@ -87,20 +87,20 @@ export default function VerifyOtpScreen() {
       try {
         const result = await verifyOtp(phone ?? '', code);
 
-        if (result.isNewUser) {
-          // New user → role selection with tokens in params
+        if (result.isNewUser || !result.isOnboarded) {
+          // New user or incomplete onboarding → role selection with tokens in params
           router.replace(
             `/auth/role-selection?userId=${result.userId}&accessToken=${result.accessToken}&refreshToken=${result.refreshToken}&phone=${encodeURIComponent(phone ?? '')}`
           );
         } else {
-          // Returning user — session is already complete
+          // Returning, fully onboarded user — restore session from server response
           await saveSession({
-            accessToken: result.accessToken,
+            accessToken:  result.accessToken,
             refreshToken: result.refreshToken,
             user: {
-              id: result.userId,
-              phone: phone ?? '',
-              role: 'patient',
+              id:             result.userId,
+              phone:          phone ?? '',
+              role:           'deaf_user',
               approvalStatus: null,
             },
           });

@@ -20,8 +20,8 @@ function NativeTabLayout() {
         <Label>History</Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="golive">
-        <Icon sf={{ default: 'video', selected: 'video.fill' }} />
-        <Label>Go Live</Label>
+        <Icon sf={{ default: 'exclamationmark.triangle', selected: 'exclamationmark.triangle.fill' }} />
+        <Label>Emergency</Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="profile">
         <Icon sf={{ default: 'person', selected: 'person.fill' }} />
@@ -91,13 +91,13 @@ function ClassicTabLayout() {
       <Tabs.Screen
         name="golive"
         options={{
-          title: 'Go Live',
-          tabBarAccessibilityLabel: 'Go live streaming tab',
+          title: 'Emergency',
+          tabBarAccessibilityLabel: 'Emergency interpreter request tab',
           tabBarIcon: ({ color }) =>
             isIOS ? (
-              <SymbolView name="video" tintColor={color} size={22} />
+              <SymbolView name="exclamationmark.triangle" tintColor={color} size={22} />
             ) : (
-              <Feather name="radio" size={22} color={color} />
+              <Feather name="alert-triangle" size={22} color={color} />
             ),
         }}
       />

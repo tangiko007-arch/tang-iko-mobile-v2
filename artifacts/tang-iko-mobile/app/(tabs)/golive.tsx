@@ -1,6 +1,16 @@
+/**
+ * Emergency — Request Live Interpreter
+ *
+ * Replaces the previous "Go Live" streaming screen.
+ * Dispatches an urgent request for an on-ground physical interpreter
+ * to meet the user in person at their location.
+ */
+
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,42 +22,97 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { CategoryChip } from '@/components/CategoryChip';
 import { useAuth } from '@/context/AuthContext';
 import * as Haptics from 'expo-haptics';
-import { CATEGORIES, Category } from '@/types';
+import * as Location from 'expo-location';
+import { requestEmergencyInterpreter } from '@/services/authApi';
 
-const STREAM_CATEGORIES = CATEGORIES.filter((c) => c.id !== 'all');
+// ─── Status steps shown in the dispatch modal ─────────────────────────────────
+const DISPATCH_STEPS = [
+  { icon: 'send'      as const, label: 'Request received'         },
+  { icon: 'users'     as const, label: 'Locating available interpreter' },
+  { icon: 'map-pin'   as const, label: 'Dispatcher notified'      },
+  { icon: 'check-circle' as const, label: 'Interpreter en route'  },
+];
 
-export default function GoLiveScreen() {
-  const colors = useColors();
-  const insets = useSafeAreaInsets();
-  const { user } = useAuth();
-  const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<Category>('tech');
-  const [tags, setTags] = useState('');
-  const [isStarting, setIsStarting] = useState(false);
+export default function EmergencyScreen() {
+  const colors  = useColors();
+  const insets  = useSafeAreaInsets();
+  const { session } = useAuth();
 
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const [addressDetails, setAddressDetails] = useState('');
+  const [loading, setLoading]               = useState(false);
+  const [confirming, setConfirming]         = useState(false);
+  const [dispatched, setDispatched]         = useState(false);
+  const [dispatchMsg, setDispatchMsg]       = useState('');
+  const [requestId, setRequestId]           = useState<string | null>(null);
+  const [activeStep, setActiveStep]         = useState(0);
+
+  const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
-  const handleGoLive = async () => {
-    if (!title.trim()) {
-      Alert.alert('Stream title required', 'Add a title before going live.');
-      return;
-    }
+  const user = session?.user;
+  const lga  = user?.lga ?? 'your LGA';
+
+  // ── Step 1: user taps the big button ──────────────────────────────────────
+  const handleRequest = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    setConfirming(true);
+  };
+
+  // ── Step 2: user confirms in bottom sheet ─────────────────────────────────
+  const handleConfirm = async () => {
+    setConfirming(false);
+    setLoading(true);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setIsStarting(true);
-    // LiveKit room creation would happen here in a dev build.
-    // Requires @livekit/react-native + native build (not Expo Go compatible).
-    setTimeout(() => {
-      setIsStarting(false);
-      Alert.alert(
-        'Dev Build Required',
-        'Live streaming with LiveKit requires a native development build. Your stream settings are saved.',
-        [{ text: 'Got it', style: 'default' }]
+
+    try {
+      // Attempt to get GPS coordinates (best-effort, never blocks the request)
+      let latitude:  number | undefined;
+      let longitude: number | undefined;
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          latitude  = loc.coords.latitude;
+          longitude = loc.coords.longitude;
+        }
+      } catch {
+        // GPS unavailable — proceed without coordinates
+      }
+
+      const result = await requestEmergencyInterpreter(
+        { addressDetails: addressDetails.trim() || undefined, latitude, longitude },
+        session?.accessToken ?? ''
       );
-    }, 1200);
+
+      setRequestId(result.requestId);
+      setDispatchMsg(result.message);
+      setLoading(false);
+      setDispatched(true);
+
+      // Animate through status steps
+      let step = 0;
+      const tick = setInterval(() => {
+        step += 1;
+        setActiveStep(step);
+        if (step >= DISPATCH_STEPS.length - 1) clearInterval(tick);
+      }, 1400);
+    } catch (err) {
+      setLoading(false);
+      Alert.alert(
+        'Request failed',
+        err instanceof Error ? err.message : 'Could not submit emergency request. Please try again.',
+        [{ text: 'Retry', onPress: handleRequest }]
+      );
+    }
+  };
+
+  const handleDismiss = () => {
+    setDispatched(false);
+    setActiveStep(0);
+    setAddressDetails('');
+    setRequestId(null);
   };
 
   return (
@@ -59,232 +124,348 @@ export default function GoLiveScreen() {
     >
       {/* Header */}
       <View style={[styles.header, { paddingTop: topPad + 12 }]}>
-        <Text style={[styles.headerTitle, { color: colors.text }]}>Go Live</Text>
+        <Text style={[styles.headerTitle, { color: colors.text }]}>Emergency</Text>
+        <Text style={[styles.headerSub, { color: colors.textMuted }]}>
+          Request an on-ground sign language interpreter
+        </Text>
       </View>
 
-      {/* Camera preview area */}
-      <View
-        style={[
-          styles.cameraPreview,
-          { backgroundColor: colors.surface, borderColor: colors.border },
-        ]}
-      >
-        <View style={[styles.cameraIcon, { backgroundColor: colors.muted }]}>
-          <Feather name="video" size={36} color={colors.textMuted} />
-        </View>
-        <Text style={[styles.cameraHint, { color: colors.textMuted }]}>
-          Camera preview
+      {/* Info card */}
+      <View style={[styles.infoCard, { backgroundColor: '#E63946' + '18', borderColor: '#E63946' + '44' }]}>
+        <Feather name="alert-triangle" size={18} color="#E63946" />
+        <Text style={[styles.infoText, { color: colors.text }]}>
+          A certified NSL interpreter will be physically dispatched to your location.
+          Use this for medical appointments, legal proceedings, or urgent communication needs.
         </Text>
-        <Text style={[styles.cameraNote, { color: colors.textMuted }]}>
-          Available in native dev build
-        </Text>
+      </View>
 
-        {/* Controls overlay */}
-        <View style={styles.cameraControls}>
-          <Pressable
-            style={[styles.camBtn, { backgroundColor: 'rgba(255,255,255,0.15)' }]}
-          >
-            <Feather name="rotate-cw" size={18} color="#FFFFFF" />
-          </Pressable>
-          <Pressable
-            style={[styles.camBtn, { backgroundColor: 'rgba(255,255,255,0.15)' }]}
-          >
-            <Feather name="mic" size={18} color="#FFFFFF" />
-          </Pressable>
+      {/* User context row */}
+      <View style={[styles.contextCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View style={styles.contextRow}>
+          <Feather name="user" size={14} color={colors.primary} />
+          <Text style={[styles.contextLabel, { color: colors.textMuted }]}>Name</Text>
+          <Text style={[styles.contextValue, { color: colors.text }]}>
+            {user?.fullName ?? user?.phone ?? '—'}
+          </Text>
+        </View>
+        <View style={[styles.contextDivider, { backgroundColor: colors.border }]} />
+        <View style={styles.contextRow}>
+          <Feather name="map-pin" size={14} color={colors.primary} />
+          <Text style={[styles.contextLabel, { color: colors.textMuted }]}>LGA</Text>
+          <Text style={[styles.contextValue, { color: colors.text }]}>{lga}</Text>
+        </View>
+        <View style={[styles.contextDivider, { backgroundColor: colors.border }]} />
+        <View style={styles.contextRow}>
+          <Feather name="phone" size={14} color={colors.primary} />
+          <Text style={[styles.contextLabel, { color: colors.textMuted }]}>Phone</Text>
+          <Text style={[styles.contextValue, { color: colors.text }]}>
+            {user?.phone ?? '—'}
+          </Text>
         </View>
       </View>
 
-      {/* Stream details */}
+      {/* Optional address detail */}
       <View style={styles.form}>
-        <Text style={[styles.label, { color: colors.textMuted }]}>
-          STREAM TITLE
+        <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
+          LOCATION / ADDRESS DETAILS (optional)
         </Text>
         <TextInput
           style={[
             styles.input,
-            {
-              backgroundColor: colors.surface,
-              color: colors.text,
-              borderColor: colors.border,
-            },
+            { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border },
           ]}
-          value={title}
-          onChangeText={setTitle}
-          placeholder="What are you streaming today?"
+          value={addressDetails}
+          onChangeText={setAddressDetails}
+          placeholder="e.g. University of Uyo Teaching Hospital, Block C, Ward 4"
           placeholderTextColor={colors.textMuted}
-          maxLength={80}
-          returnKeyType="done"
+          multiline
+          numberOfLines={3}
+          maxLength={200}
+          textAlignVertical="top"
         />
-        <Text style={[styles.charCount, { color: colors.textMuted }]}>
-          {title.length}/80
-        </Text>
+      </View>
 
-        <Text style={[styles.label, { color: colors.textMuted, marginTop: 20 }]}>
-          CATEGORY
-        </Text>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.catRow}
-        >
-          {STREAM_CATEGORIES.map((cat) => (
-            <CategoryChip
-              key={cat.id}
-              category={cat}
-              selected={category === cat.id}
-              onPress={() => setCategory(cat.id)}
-            />
-          ))}
-        </ScrollView>
-
-        <Text style={[styles.label, { color: colors.textMuted, marginTop: 20 }]}>
-          TAGS (optional)
-        </Text>
-        <TextInput
-          style={[
-            styles.input,
-            {
-              backgroundColor: colors.surface,
-              color: colors.text,
-              borderColor: colors.border,
-            },
-          ]}
-          value={tags}
-          onChangeText={setTags}
-          placeholder="e.g. coding, react, live"
-          placeholderTextColor={colors.textMuted}
-          maxLength={60}
-          returnKeyType="done"
-        />
-
-        {/* Stream info row */}
-        <View
-          style={[styles.infoRow, { backgroundColor: colors.surface, borderColor: colors.border }]}
-        >
-          <View style={styles.infoItem}>
-            <Feather name="user" size={14} color={colors.primary} />
-            <Text style={[styles.infoText, { color: colors.text }]}>
-              {user?.fullName ?? user?.phone ?? 'Guest'}
-            </Text>
-          </View>
-          <View style={[styles.infoDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.infoItem}>
-            <Feather name="globe" size={14} color={colors.primary} />
-            <Text style={[styles.infoText, { color: colors.text }]}>Public</Text>
-          </View>
-          <View style={[styles.infoDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.infoItem}>
-            <Feather name="zap" size={14} color={colors.accent} />
-            <Text style={[styles.infoText, { color: colors.text }]}>HD</Text>
-          </View>
-        </View>
-
-        {/* Go Live button */}
+      {/* Emergency button */}
+      <View style={styles.btnWrap}>
         <Pressable
-          onPress={handleGoLive}
-          disabled={isStarting}
+          onPress={handleRequest}
+          disabled={loading}
           style={({ pressed }) => [
-            styles.goLiveBtn,
+            styles.emergencyBtn,
             {
-              backgroundColor: isStarting
-                ? colors.primary + '88'
-                : colors.primary,
-              opacity: pressed ? 0.85 : 1,
+              backgroundColor: loading ? '#E63946' + '88' : '#E63946',
+              opacity:   pressed ? 0.87 : 1,
               transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
-          {isStarting ? (
-            <Text style={styles.goLiveBtnText}>Starting…</Text>
+          {loading ? (
+            <>
+              <ActivityIndicator color="#FFFFFF" />
+              <Text style={styles.emergencyBtnText}>Submitting request…</Text>
+            </>
           ) : (
             <>
-              <Feather name="radio" size={18} color="#FFFFFF" />
-              <Text style={styles.goLiveBtnText}>Go Live</Text>
+              <Feather name="alert-triangle" size={20} color="#FFFFFF" />
+              <Text style={styles.emergencyBtnText}>Emergency — Request Live Interpreter</Text>
             </>
           )}
         </Pressable>
+        <Text style={[styles.btnNote, { color: colors.textMuted }]}>
+          Your name, phone number, and LGA will be shared with the dispatch team.
+        </Text>
       </View>
+
+      {/* ── Confirmation bottom sheet ── */}
+      <Modal
+        visible={confirming}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setConfirming(false)}
+        statusBarTranslucent
+      >
+        <Pressable style={styles.scrim} onPress={() => setConfirming(false)}>
+          <View style={[styles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={styles.sheetHandle}>
+              <View style={[styles.handleBar, { backgroundColor: colors.border }]} />
+            </View>
+
+            <View style={[styles.confirmIcon, { backgroundColor: '#E63946' + '18' }]}>
+              <Feather name="alert-triangle" size={32} color="#E63946" />
+            </View>
+
+            <Text style={[styles.sheetTitle, { color: colors.text }]}>
+              Confirm Emergency Request
+            </Text>
+            <Text style={[styles.sheetBody, { color: colors.textMuted }]}>
+              A physical interpreter will be dispatched to meet you in{' '}
+              <Text style={{ color: colors.text, fontWeight: '700' }}>{lga}</Text>.
+              {'\n\n'}Your contact details will be shared with the dispatch coordinator.
+            </Text>
+
+            <View style={styles.sheetBtns}>
+              <Pressable
+                onPress={() => setConfirming(false)}
+                style={({ pressed }) => [
+                  styles.cancelBtn,
+                  { backgroundColor: colors.muted, opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
+                <Text style={[styles.cancelBtnText, { color: colors.textMuted }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleConfirm}
+                style={({ pressed }) => [
+                  styles.confirmBtn,
+                  { backgroundColor: '#E63946', opacity: pressed ? 0.85 : 1 },
+                ]}
+              >
+                <Feather name="send" size={15} color="#FFFFFF" />
+                <Text style={styles.confirmBtnText}>Dispatch Now</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* ── Dispatch status modal ── */}
+      <Modal
+        visible={dispatched}
+        transparent
+        animationType="fade"
+        onRequestClose={handleDismiss}
+        statusBarTranslucent
+      >
+        <View style={styles.statusOverlay}>
+          <View style={[styles.statusCard, { backgroundColor: colors.surface, borderColor: '#008A44' + '55' }]}>
+            {/* Success icon */}
+            <View style={[styles.successRing, { borderColor: '#008A44' + '44' }]}>
+              <View style={[styles.successCore, { backgroundColor: '#008A44' }]}>
+                <Feather name="check" size={28} color="#FFFFFF" />
+              </View>
+            </View>
+
+            <Text style={[styles.statusTitle, { color: colors.text }]}>
+              Interpreter Requested
+            </Text>
+            <Text style={[styles.statusMsg, { color: colors.textMuted }]}>
+              {dispatchMsg || `Dispatch team notified for ${lga}`}
+            </Text>
+
+            {requestId && (
+              <Text style={[styles.requestIdText, { color: colors.textMuted }]}>
+                Request ID: {requestId.slice(0, 8).toUpperCase()}
+              </Text>
+            )}
+
+            {/* Animated step list */}
+            <View style={styles.stepList}>
+              {DISPATCH_STEPS.map((step, i) => {
+                const done    = i <= activeStep;
+                const current = i === activeStep;
+                return (
+                  <View key={i} style={styles.stepRow}>
+                    <View
+                      style={[
+                        styles.stepDot,
+                        {
+                          backgroundColor: done ? '#008A44' : colors.muted,
+                          borderColor:     done ? '#008A44' : colors.border,
+                        },
+                      ]}
+                    >
+                      {current ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : done ? (
+                        <Feather name="check" size={11} color="#FFFFFF" />
+                      ) : (
+                        <Feather name={step.icon} size={11} color={colors.textMuted} />
+                      )}
+                    </View>
+                    <Text
+                      style={[
+                        styles.stepLabel,
+                        { color: done ? colors.text : colors.textMuted, fontWeight: done ? '600' : '400' },
+                      ]}
+                    >
+                      {step.label}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+
+            <Pressable
+              onPress={handleDismiss}
+              style={({ pressed }) => [
+                styles.doneBtn,
+                { backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 },
+              ]}
+            >
+              <Text style={styles.doneBtnText}>Done</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: {
-    paddingHorizontal: 16,
-    paddingBottom: 16,
-  },
-  headerTitle: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5 },
-  cameraPreview: {
-    marginHorizontal: 16,
-    borderRadius: 16,
-    borderWidth: 1,
-    height: 220,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  cameraIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  cameraHint: { fontSize: 15, fontWeight: '600' },
-  cameraNote: { fontSize: 12, fontWeight: '400', marginTop: 2 },
-  cameraControls: {
-    position: 'absolute',
-    bottom: 12,
-    right: 12,
+
+  // Header
+  header:      { paddingHorizontal: 16, paddingBottom: 12 },
+  headerTitle: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, marginBottom: 4 },
+  headerSub:   { fontSize: 13, lineHeight: 19 },
+
+  // Info card
+  infoCard: {
     flexDirection: 'row',
-    gap: 8,
+    alignItems: 'flex-start',
+    gap: 10,
+    marginHorizontal: 16,
+    marginBottom: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
   },
-  camBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  infoText: { flex: 1, fontSize: 13, lineHeight: 19 },
+
+  // Context card
+  contextCard: {
+    marginHorizontal: 16,
+    marginBottom: 20,
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  contextRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
-  form: { paddingHorizontal: 16, paddingTop: 24 },
-  label: { fontSize: 11, fontWeight: '700', letterSpacing: 0.8, marginBottom: 8 },
+  contextLabel: { fontSize: 12, fontWeight: '600', width: 44 },
+  contextValue: { fontSize: 14, fontWeight: '500', flex: 1 },
+  contextDivider: { height: 1, marginHorizontal: 16 },
+
+  // Form
+  form:       { paddingHorizontal: 16, marginBottom: 24 },
+  fieldLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.8, marginBottom: 8 },
   input: {
     borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    fontSize: 15,
+    fontSize: 14,
+    minHeight: 80,
   },
-  charCount: { fontSize: 11, textAlign: 'right', marginTop: 4 },
-  catRow: { gap: 8, paddingBottom: 4, flexDirection: 'row' },
-  infoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 12,
-    borderWidth: 1,
-    marginTop: 24,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-  },
-  infoItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-  infoText: { fontSize: 13, fontWeight: '600' },
-  infoDivider: { width: 1, height: 18 },
-  goLiveBtn: {
+
+  // Emergency button
+  btnWrap:      { paddingHorizontal: 16, marginBottom: 8 },
+  emergencyBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    borderRadius: 14,
-    paddingVertical: 16,
-    marginTop: 20,
+    gap: 10,
+    borderRadius: 16,
+    paddingVertical: 18,
+    marginBottom: 10,
+    shadowColor: '#E63946',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 6,
   },
-  goLiveBtnText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: 0.3,
+  emergencyBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', letterSpacing: 0.2 },
+  btnNote:          { fontSize: 11, textAlign: 'center', lineHeight: 16 },
+
+  // Confirmation sheet
+  scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
+  sheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    paddingBottom: 36,
+    alignItems: 'center',
+    paddingHorizontal: 24,
   },
+  sheetHandle:  { alignItems: 'center', paddingTop: 10, paddingBottom: 16, width: '100%' },
+  handleBar:    { width: 38, height: 4, borderRadius: 2 },
+  confirmIcon:  { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
+  sheetTitle:   { fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 10 },
+  sheetBody:    { fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 28 },
+  sheetBtns:    { flexDirection: 'row', gap: 12, width: '100%' },
+  cancelBtn:    { flex: 1, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
+  cancelBtnText:{ fontSize: 15, fontWeight: '700' },
+  confirmBtn:   { flex: 2, flexDirection: 'row', gap: 8, borderRadius: 14, paddingVertical: 15, alignItems: 'center', justifyContent: 'center' },
+  confirmBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+
+  // Dispatch status modal
+  statusOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  statusCard: {
+    width: '100%',
+    borderRadius: 24,
+    borderWidth: 1,
+    padding: 28,
+    alignItems: 'center',
+  },
+  successRing: { width: 88, height: 88, borderRadius: 44, borderWidth: 3, alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
+  successCore: { width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center' },
+  statusTitle: { fontSize: 22, fontWeight: '800', textAlign: 'center', marginBottom: 8 },
+  statusMsg:   { fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 6 },
+  requestIdText: { fontSize: 11, marginBottom: 24 },
+  stepList:    { width: '100%', gap: 12, marginBottom: 28 },
+  stepRow:     { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  stepDot: {
+    width: 28, height: 28, borderRadius: 14,
+    borderWidth: 2, alignItems: 'center', justifyContent: 'center',
+  },
+  stepLabel: { fontSize: 13, flex: 1 },
+  doneBtn:   { width: '100%', borderRadius: 14, paddingVertical: 16, alignItems: 'center' },
+  doneBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
 });

@@ -19,6 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { SessionUser } from '@/services/authStorage';
+import { saveProfile } from '@/services/authApi';
 
 type Role = SessionUser['role'];
 type Gender = 'male' | 'female';
@@ -140,19 +141,35 @@ export default function RoleSelectionScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setSaving(true);
 
+    // Save profile to backend (persists to DB, sets isOnboarded = true)
+    try {
+      await saveProfile(
+        {
+          fullName: fullName.trim(),
+          role,
+          lga: lga!,
+          gender: gender ?? undefined,
+          emergencyContact: emergencyContact.trim() || undefined,
+        },
+        accessToken ?? ''
+      );
+    } catch (err) {
+      console.warn('[role-selection] Profile save failed (continuing locally):', err);
+    }
+
     const user: SessionUser = {
-      id: userId ?? `local_${Date.now()}`,
-      phone: phone ?? '',
+      id:               userId ?? `local_${Date.now()}`,
+      phone:            phone ?? '',
       role,
-      approvalStatus: role === 'interpreter' ? 'pending_approval' : 'approved',
-      fullName: fullName.trim(),
-      gender,
-      emergencyContact: emergencyContact.trim(),
-      lga,
+      approvalStatus:   role === 'interpreter' ? 'pending_approval' : 'approved',
+      fullName:         fullName.trim(),
+      gender:           gender ?? undefined,
+      emergencyContact: emergencyContact.trim() || undefined,
+      lga:              lga!,
     };
 
     await saveSession({
-      accessToken: accessToken ?? '',
+      accessToken:  accessToken ?? '',
       refreshToken: refreshToken ?? '',
       user,
     });

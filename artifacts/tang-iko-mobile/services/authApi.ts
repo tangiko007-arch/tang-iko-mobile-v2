@@ -1,34 +1,76 @@
 /**
- * Auth API service for Tang Ikô.
+ * Auth & profile API service for Tang Ikô.
  *
  * In development (__DEV__), all calls are mocked locally so the UI is
  * fully testable without a running backend.
  *
- * In production builds, EXPO_PUBLIC_DOMAIN must be set (baked in via .env
- * or eas.json build.env) so that BASE_URL resolves to the live Replit backend.
+ * In production builds, EXPO_PUBLIC_DOMAIN must be set (baked in via eas.json
+ * build.env) so that BASE_URL resolves to the live backend.
  */
 
 // EXPO_PUBLIC_DOMAIN is a full origin (e.g. "https://mobiles.tangiko.com").
-// Strip any trailing slash so the /api path appends cleanly.
 const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
 const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
 
-// Warn loudly at startup if the domain wasn't injected — prevents silent
-// "localhost" fallback reaching devices and causing Network request failed.
 if (!__DEV__ && !_origin) {
   console.error(
     '[authApi] EXPO_PUBLIC_DOMAIN is not set — API calls will target ' +
-    '"https://localhost/api" and fail on device. Set it in .env or eas.json build.env.'
+    '"https://localhost/api" and fail on device. Set it in eas.json build.env.'
   );
 }
 
 console.log(`[authApi] BASE_URL = ${BASE_URL}`);
 
-/** Send a 6-digit OTP to the given E.164 phone number. */
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+export interface VerifyOtpResult {
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  isNewUser: boolean;
+  isOnboarded: boolean;
+}
+
+export interface SaveProfileInput {
+  fullName: string;
+  role: string;
+  lga: string;
+  gender?: 'male' | 'female';
+  emergencyContact?: string;
+}
+
+export interface SaveProfileResult {
+  success: boolean;
+  user: {
+    id: string;
+    phone: string;
+    fullName: string | null;
+    occupationRole: string | null;
+    state: string;
+    lga: string | null;
+    role: string;
+    approvalStatus: string | null;
+    isOnboarded: boolean;
+    gender: string | null;
+    emergencyContact: string | null;
+  };
+}
+
+export interface EmergencyRequestResult {
+  success: boolean;
+  requestId: string;
+  status: string;
+  message: string;
+  dispatchedTo: string | null;
+}
+
+// ─── Auth ─────────────────────────────────────────────────────────────────────
+
+/** Send a 6-digit OTP to the given phone number. */
 export async function sendOtp(phone: string): Promise<void> {
   if (__DEV__) {
     await delay(900);
-    return; // Always succeeds in dev — use code "123456" to verify
+    return;
   }
   const url = `${BASE_URL}/auth/send-otp`;
   console.log(`[authApi] POST ${url}  phone=${phone}`);
@@ -48,14 +90,7 @@ export async function sendOtp(phone: string): Promise<void> {
   }
 }
 
-export interface VerifyOtpResult {
-  accessToken: string;
-  refreshToken: string;
-  userId: string;
-  isNewUser: boolean;
-}
-
-/** Verify the 6-digit OTP. Returns tokens + whether the user needs onboarding. */
+/** Verify the 6-digit OTP. Returns tokens + onboarding state. */
 export async function verifyOtp(
   phone: string,
   code: string
@@ -64,10 +99,11 @@ export async function verifyOtp(
     await delay(900);
     if (code !== '123456') throw new Error('Invalid code — use 123456 in dev');
     return {
-      accessToken: `dev_access_${Date.now()}`,
+      accessToken:  `dev_access_${Date.now()}`,
       refreshToken: `dev_refresh_${Date.now()}`,
-      userId: `dev_${phone.replace(/\D/g, '')}`,
-      isNewUser: true,
+      userId:       `dev_${phone.replace(/\D/g, '')}`,
+      isNewUser:    true,
+      isOnboarded:  false,
     };
   }
   const url = `${BASE_URL}/auth/verify-otp`;
@@ -88,6 +124,95 @@ export async function verifyOtp(
     throw err;
   }
 }
+
+// ─── Profile ──────────────────────────────────────────────────────────────────
+
+/** Save onboarding profile. Sets isOnboarded = true on the backend. */
+export async function saveProfile(
+  input: SaveProfileInput,
+  accessToken: string
+): Promise<SaveProfileResult> {
+  if (__DEV__) {
+    await delay(700);
+    return {
+      success: true,
+      user: {
+        id:               `dev_${Date.now()}`,
+        phone:            '',
+        fullName:         input.fullName,
+        occupationRole:   input.role,
+        state:            'Akwa Ibom',
+        lga:              input.lga,
+        role:             input.role,
+        approvalStatus:   input.role === 'interpreter' ? 'pending_approval' : 'approved',
+        isOnboarded:      true,
+        gender:           input.gender ?? null,
+        emergencyContact: input.emergencyContact ?? null,
+      },
+    };
+  }
+  const url = `${BASE_URL}/user/profile`;
+  console.log(`[authApi] POST ${url}`);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error((body as { error?: string }).error ?? 'Failed to save profile');
+    }
+    return res.json() as Promise<SaveProfileResult>;
+  } catch (err) {
+    console.error(`[authApi] saveProfile FAILED — url=${url}  error=${String(err)}`);
+    throw err;
+  }
+}
+
+// ─── Emergency ────────────────────────────────────────────────────────────────
+
+/** Request an emergency on-ground interpreter dispatch. */
+export async function requestEmergencyInterpreter(
+  input: { addressDetails?: string; latitude?: number; longitude?: number },
+  accessToken: string
+): Promise<EmergencyRequestResult> {
+  if (__DEV__) {
+    await delay(1200);
+    return {
+      success:      true,
+      requestId:    `dev_req_${Date.now()}`,
+      status:       'pending',
+      message:      'Interpreter Requested — Dispatch team notified for your LGA',
+      dispatchedTo: 'Uyo',
+    };
+  }
+  const url = `${BASE_URL}/emergency/request-interpreter`;
+  console.log(`[authApi] POST ${url}`);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error((body as { error?: string }).error ?? 'Failed to submit emergency request');
+    }
+    return res.json() as Promise<EmergencyRequestResult>;
+  } catch (err) {
+    console.error(`[authApi] requestEmergencyInterpreter FAILED — url=${url}  error=${String(err)}`);
+    throw err;
+  }
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function delay(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));

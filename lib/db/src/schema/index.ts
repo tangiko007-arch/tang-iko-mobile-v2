@@ -1,14 +1,6 @@
 // Export your models here. Add one export per file.
-//
-// Each model/table should define a Drizzle table, insert schema, and types:
-//
-//   import { pgTable, text, serial } from "drizzle-orm/pg-core";
-//   import { createInsertSchema } from "drizzle-zod";
-//   import { z } from "zod/v4";
-//
-//   export const postsTable = pgTable("posts", { ... });
 
-import { pgEnum } from 'drizzle-orm/pg-core';
+import { pgEnum, pgTable, text, boolean, timestamp, doublePrecision } from 'drizzle-orm/pg-core';
 import { z } from 'zod/v4';
 
 // ---------------------------------------------------------------------------
@@ -44,3 +36,45 @@ export const USER_ROLE_LABELS: Record<UserRole, string> = {
 export const ROLES_REQUIRING_APPROVAL: ReadonlySet<UserRole> = new Set([
   'interpreter',
 ]);
+
+// ---------------------------------------------------------------------------
+// users table
+// ---------------------------------------------------------------------------
+
+export const usersTable = pgTable('users', {
+  id:               text('id').primaryKey(),
+  phone:            text('phone').notNull().unique(),
+  fullName:         text('full_name'),
+  occupationRole:   text('occupation_role'),
+  state:            text('state').notNull().default('Akwa Ibom'),
+  lga:              text('lga'),
+  gender:           text('gender'),
+  emergencyContact: text('emergency_contact'),
+  role:             text('role').notNull().default('deaf_user'),
+  approvalStatus:   text('approval_status'),
+  isOnboarded:      boolean('is_onboarded').notNull().default(false),
+  createdAt:        timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt:        timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type DbUser = typeof usersTable.$inferSelect;
+export type NewDbUser = typeof usersTable.$inferInsert;
+
+// ---------------------------------------------------------------------------
+// emergency_requests table
+// ---------------------------------------------------------------------------
+
+export const emergencyRequestsTable = pgTable('emergency_requests', {
+  id:             text('id').primaryKey(),
+  userId:         text('user_id').notNull().references(() => usersTable.id),
+  userName:       text('user_name'),
+  userPhone:      text('user_phone').notNull(),
+  lga:            text('lga'),
+  addressDetails: text('address_details'),
+  latitude:       doublePrecision('latitude'),
+  longitude:      doublePrecision('longitude'),
+  status:         text('status').notNull().default('pending'),
+  requestedAt:    timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export type DbEmergencyRequest = typeof emergencyRequestsTable.$inferSelect;
