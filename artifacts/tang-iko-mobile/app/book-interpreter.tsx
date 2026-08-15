@@ -44,12 +44,15 @@ const SERVICE_TYPES = [
 ];
 
 const LANGUAGES = [
-  'Nigerian Sign Language (NSL)',
-  'American Sign Language (ASL)',
-  'British Sign Language (BSL)',
-  'Hausa Sign Language',
-  'Yoruba Sign Language',
-  'Igbo Sign Language',
+  'Nigerian Sign Language',
+  'American Sign Language',
+  'Ibibio Language',
+  'Eket Language',
+  'Annang Language',
+  'Oron Language',
+  'Igbo Language',
+  'Hausa Language',
+  'Yoruba Language',
 ];
 
 const PURPOSES = [
@@ -182,55 +185,119 @@ function PickerModal({ visible, title, options, selected, onSelect, onClose, col
   );
 }
 
+// Avatar colour palette — cycles by interpreter index
+const AVATAR_COLORS = [
+  { bg: '#FEF3C7', fg: '#D97706' },
+  { bg: '#DBEAFE', fg: '#2563EB' },
+  { bg: '#FCE7F3', fg: '#DB2777' },
+  { bg: '#D1FAE5', fg: '#059669' },
+  { bg: '#EDE9FE', fg: '#7C3AED' },
+];
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
 interface InterpreterCardProps {
   interpreter: Interpreter;
-  onBook: (id: string) => void;
+  index: number;
+  onBook: (id: string, mode: 'audio' | 'video') => void;
   booking: boolean;
   colors: any;
 }
 
-function InterpreterCard({ interpreter, onBook, booking, colors }: InterpreterCardProps) {
-  const initial = interpreter.name.charAt(0).toUpperCase();
-  const stars = '★'.repeat(Math.round(interpreter.rating)) + '☆'.repeat(5 - Math.round(interpreter.rating));
+function InterpreterCard({ interpreter, index, onBook, booking, colors }: InterpreterCardProps) {
+  const palette = AVATAR_COLORS[index % AVATAR_COLORS.length];
+  const initials = getInitials(interpreter.name);
 
   return (
     <View style={[styles.interpCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-      <View style={[styles.interpAvatar, { backgroundColor: '#3B82F6' + '22' }]}>
-        <Text style={[styles.interpAvatarText, { color: '#3B82F6' }]}>{initial}</Text>
-      </View>
-      <View style={styles.interpInfo}>
-        <Text style={[styles.interpName, { color: colors.text }]}>{interpreter.name}</Text>
-        <View style={styles.interpRatingRow}>
-          <Text style={styles.interpStars}>{stars.slice(0, 5)}</Text>
-          <Text style={[styles.interpRatingText, { color: colors.textMuted }]}>
-            {interpreter.rating.toFixed(1)} ({interpreter.totalReviews} reviews)
+      {/* Top row: avatar + name block + rating */}
+      <View style={styles.interpTopRow}>
+        {/* Avatar */}
+        <View style={[styles.interpAvatar, { backgroundColor: palette.bg }]}>
+          <Text style={[styles.interpAvatarText, { color: palette.fg }]}>{initials}</Text>
+        </View>
+
+        {/* Name + badge */}
+        <View style={styles.interpNameBlock}>
+          <Text style={[styles.interpName, { color: colors.text }]} numberOfLines={1}>
+            {interpreter.name}
           </Text>
+          <Text style={[styles.interpBadge, { color: colors.textMuted }]}>Interpreter</Text>
         </View>
-        <Text style={[styles.interpLanguages, { color: colors.textMuted }]} numberOfLines={1}>
-          {interpreter.languages.join(' · ')}
-        </Text>
-        <View style={[styles.availBadge, { backgroundColor: '#008A44' + '18' }]}>
-          <View style={styles.availDot} />
-          <Text style={styles.availText}>Available</Text>
+
+        {/* Rating pill */}
+        <View style={styles.ratingPill}>
+          <Text style={styles.ratingStar}>★</Text>
+          <Text style={styles.ratingValue}>{interpreter.rating.toFixed(1)}</Text>
         </View>
       </View>
-      <Pressable
-        onPress={() => onBook(interpreter.id)}
-        disabled={booking}
-        style={({ pressed }) => [
-          styles.bookBtn,
-          {
-            backgroundColor: booking ? colors.muted : '#3B82F6',
-            opacity: pressed ? 0.85 : 1,
-          },
-        ]}
-      >
-        {booking ? (
-          <ActivityIndicator size="small" color="#FFFFFF" />
-        ) : (
-          <Text style={styles.bookBtnText}>Book</Text>
-        )}
-      </Pressable>
+
+      {/* Availability */}
+      <View style={styles.availRow}>
+        <View style={styles.availDot} />
+        <Text style={styles.availText}>Available</Text>
+      </View>
+
+      {/* Bio */}
+      {!!interpreter.bio && (
+        <Text style={[styles.interpBio, { color: colors.textMuted }]} numberOfLines={2}>
+          {interpreter.bio}
+        </Text>
+      )}
+
+      {/* Action buttons */}
+      <View style={styles.interpActions}>
+        <Pressable
+          onPress={() => onBook(interpreter.id, 'audio')}
+          disabled={booking}
+          style={({ pressed }) => [
+            styles.audioBtn,
+            { opacity: pressed ? 0.8 : 1 },
+          ]}
+        >
+          {booking ? (
+            <ActivityIndicator size="small" color="#059669" />
+          ) : (
+            <>
+              <Feather name="phone" size={14} color="#059669" />
+              <Text style={styles.audioBtnText}>Audio</Text>
+            </>
+          )}
+        </Pressable>
+
+        <Pressable
+          onPress={() => onBook(interpreter.id, 'video')}
+          disabled={booking}
+          style={({ pressed }) => [
+            styles.videoBtn,
+            { opacity: pressed ? 0.8 : 1 },
+          ]}
+        >
+          {booking ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <>
+              <Feather name="video" size={14} color="#FFFFFF" />
+              <Text style={styles.videoBtnText}>Video</Text>
+            </>
+          )}
+        </Pressable>
+
+        <Pressable
+          onPress={() => onBook(interpreter.id, 'video')}
+          disabled={booking}
+          style={({ pressed }) => [
+            styles.iconBtn,
+            { borderColor: colors.border, opacity: pressed ? 0.7 : 1 },
+          ]}
+        >
+          <Feather name="activity" size={16} color={colors.textMuted} />
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -373,7 +440,7 @@ export default function BookInterpreterScreen() {
   }, [bookingDate, startTime, duration]);
 
   const handleBook = useCallback(
-    async (interpreterId: string) => {
+    async (interpreterId: string, _mode: 'audio' | 'video' = 'video') => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       const token = session?.accessToken;
       if (!token) {
@@ -614,10 +681,11 @@ export default function BookInterpreterScreen() {
               </View>
             ) : (
               <View style={styles.interpList}>
-                {interpreters.map((interp) => (
+                {interpreters.map((interp, idx) => (
                   <InterpreterCard
                     key={interp.id}
                     interpreter={interp}
+                    index={idx}
                     onBook={handleBook}
                     booking={bookingId === interp.id}
                     colors={colors}
@@ -764,51 +832,86 @@ const styles = StyleSheet.create({
   resultsHeader: { marginTop: 28, marginBottom: 14 },
   resultsTitle: { fontSize: 17, fontWeight: '800' },
   resultsSubtitle: { fontSize: 12, marginTop: 2 },
-  interpList: { gap: 12 },
+  interpList: { gap: 14 },
+  // Card
   interpCard: {
+    borderWidth: 1,
+    borderRadius: 18,
+    padding: 16,
+    gap: 10,
+  },
+  interpTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    borderWidth: 1,
-    borderRadius: 16,
-    padding: 14,
   },
   interpAvatar: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  interpAvatarText: { fontSize: 18, fontWeight: '800' },
-  interpInfo: { flex: 1, gap: 2 },
-  interpName: { fontSize: 15, fontWeight: '800' },
-  interpRatingRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  interpStars: { color: '#F59E0B', fontSize: 11 },
-  interpRatingText: { fontSize: 11 },
-  interpLanguages: { fontSize: 11, marginTop: 1 },
-  availBadge: {
+  interpAvatarText: { fontSize: 17, fontWeight: '900' },
+  interpNameBlock: { flex: 1 },
+  interpName: { fontSize: 15, fontWeight: '800', lineHeight: 20 },
+  interpBadge: { fontSize: 12, fontWeight: '500', marginTop: 1 },
+  ratingPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    alignSelf: 'flex-start',
-    borderRadius: 8,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    marginTop: 3,
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 20,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
   },
-  availDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: '#008A44' },
-  availText: { fontSize: 10, fontWeight: '700', color: '#008A44' },
-  bookBtn: {
-    borderRadius: 10,
-    paddingHorizontal: 14,
+  ratingStar: { color: '#D97706', fontSize: 12 },
+  ratingValue: { color: '#92400E', fontSize: 12, fontWeight: '800' },
+  availRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  availDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#16A34A' },
+  availText: { fontSize: 12, fontWeight: '600', color: '#16A34A' },
+  interpBio: { fontSize: 12, lineHeight: 17 },
+  // Action buttons
+  interpActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  audioBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 24,
+    paddingHorizontal: 18,
     paddingVertical: 9,
+    backgroundColor: '#DCFCE7',
+  },
+  audioBtnText: { color: '#059669', fontSize: 13, fontWeight: '700' },
+  videoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    backgroundColor: '#F97316',
+  },
+  videoBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  iconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: 60,
+    marginLeft: 'auto',
   },
-  bookBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
   emptyResults: {
     alignItems: 'center',
     justifyContent: 'center',

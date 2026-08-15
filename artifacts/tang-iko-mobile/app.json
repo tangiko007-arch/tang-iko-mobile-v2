@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tang Ikô",
     "slug": "tang-iko-mobile",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "tang-iko-mobile",
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.tangiko007.tangiko",
-      "versionCode": 8,
+      "versionCode": 9,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0F172A"

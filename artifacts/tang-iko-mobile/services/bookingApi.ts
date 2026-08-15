@@ -18,6 +18,8 @@ export interface Interpreter {
   rating: number;
   totalReviews: number;
   languages: string[];
+  specialty: string;
+  bio: string;
   availableSlots: string[];
 }
 
@@ -69,38 +71,57 @@ export interface MyBooking {
 const MOCK_INTERPRETERS: Interpreter[] = [
   {
     id: '11111111-1111-1111-1111-000000000001',
-    name: 'Emeka I.',
+    name: 'Dorcas Yinka Idiong',
     avatarUrl: null,
     rating: 4.9,
-    totalReviews: 48,
-    languages: ['Nigerian Sign Language', 'American Sign Language'],
+    totalReviews: 87,
+    languages: ['Nigerian Sign Language', 'Ibibio Language', 'Oron Language'],
+    specialty: 'Medical & Legal Sign Language',
+    bio: 'Certified NSL interpreter with 12 years of medical and courtroom experience across Akwa Ibom State.',
     availableSlots: [],
   },
   {
     id: '11111111-1111-1111-1111-000000000002',
-    name: 'Blessing A.',
+    name: 'Emeka Chukwuemeka',
     avatarUrl: null,
     rating: 4.8,
-    totalReviews: 35,
-    languages: ['Nigerian Sign Language', 'British Sign Language'],
+    totalReviews: 64,
+    languages: ['Nigerian Sign Language', 'American Sign Language', 'Igbo Language'],
+    specialty: 'Educational & Community Interpreter',
+    bio: 'Specialist in academic and community interpreting; trained at the Lagos Centre for Sign Language Studies.',
     availableSlots: [],
   },
   {
     id: '11111111-1111-1111-1111-000000000003',
-    name: 'John E.',
+    name: 'Blessing Akpan',
     avatarUrl: null,
-    rating: 4.7,
-    totalReviews: 62,
-    languages: ['Nigerian Sign Language', 'American Sign Language', 'Hausa Sign Language'],
+    rating: 4.9,
+    totalReviews: 52,
+    languages: ['Nigerian Sign Language', 'Ibibio Language', 'Annang Language'],
+    specialty: 'Healthcare & Mental Health Interpreter',
+    bio: 'Bilingual NSL/Ibibio interpreter with deep expertise in psychiatric and maternal health settings.',
     availableSlots: [],
   },
   {
     id: '11111111-1111-1111-1111-000000000004',
-    name: 'Anita U.',
+    name: 'Anita Umoren',
     avatarUrl: null,
     rating: 5.0,
-    totalReviews: 21,
-    languages: ['Nigerian Sign Language', 'Yoruba Sign Language'],
+    totalReviews: 38,
+    languages: ['Nigerian Sign Language', 'Oron Language', 'American Sign Language'],
+    specialty: 'Government & Conference Interpreter',
+    bio: 'Premier conference interpreter with experience at NIMASA, NCC, and federal ministry briefings.',
+    availableSlots: [],
+  },
+  {
+    id: '11111111-1111-1111-1111-000000000005',
+    name: 'John Etuk',
+    avatarUrl: null,
+    rating: 4.7,
+    totalReviews: 73,
+    languages: ['Nigerian Sign Language', 'Hausa Language', 'Yoruba Language'],
+    specialty: 'Legal & Business Interpreter',
+    bio: 'Trilingual interpreter covering Northern and South-West Nigeria; NAPTIP and NJC accredited.',
     availableSlots: [],
   },
 ];

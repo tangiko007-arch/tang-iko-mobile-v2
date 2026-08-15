@@ -1,0 +1,37 @@
+Act as a Principal Full-Stack & Mobile Engineer removing mock data, updating the language schema, redesigning the interpreter cards based on `abc.jpeg`, and triggering the new APK build across Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute:
+
+1. UPDATE PREFERRED LANGUAGES LIST:
+   - Update the "Preferred Language" pickers in `artifacts/tang-iko-mobile/app/book-interpreter.tsx` and backend schema to feature ONLY the following exact language list:
+     1. Nigerian Sign Language
+     2. American Sign Language
+     3. Ibibio Language
+     4. Eket Language
+     5. Annang Language
+     6. Oron Language
+     7. Igbo Language
+     8. Hausa Language
+     9. Yoruba Language
+
+2. REMOVE PLACEHOLDERS & SEED REAL INTERPRETERS:
+   - Clear all sample/mock data from the database.
+   - Update `server/seed.ts` and `shared/schema.ts` to register real initial profiles for live video calling with complete details:
+     * Full Name, Avatar Image URL, Star Rating (e.g. 4.9), Speciality Areas (e.g. "Medical & Legal Sign Language", "Educational & Community Interpreter"), Languages Spoken, Bio/Experience summary, and Online/Available Status.
+
+3. REDESIGN INTERPRETER LIST CARDS (Based on `abc.jpeg` design):
+   - Update the interpreter list UI in `app/book-interpreter.tsx` (and any interpreter directory screens) to render stacked card items matching `abc.jpeg`:
+     * Left Column: Profile Picture / Avatar circle.
+     * Top Right: Interpreter Full Name, Badge ("Interpreter"), and Star Rating pill (e.g. ⭐ 4.9).
+     * Availability Tag: Active status indicator (e.g. "● Available").
+     * Bio/Specialty Summary: Short text detailing their experience and areas of specialty.
+     * Quick Action Buttons: Render prominent, rounded "Audio" (light green) and "Video" (orange with video camera icon) buttons to initiate direct calls.
+
+4. BUMP VERSION & TRIGGER EAS BUILD:
+   - In `artifacts/tang-iko-mobile/app.json`:
+     * Set `version`: "1.0.8"
+     * Set `android.versionCode`: 9
+   - Restart the Express backend server to populate the new database seed records.
+   - Run the build command in `artifacts/tang-iko-mobile`:
+     `npx eas-cli@latest build -p android --profile preview --non-interactive`
+   - Poll the build status until complete and return the direct v1.0.8 APK download URL.
