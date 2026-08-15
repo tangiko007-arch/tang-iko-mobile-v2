@@ -2,12 +2,24 @@
  * Auth API service for Tang Ikô.
  *
  * In development (__DEV__), all calls are mocked locally so the UI is
- * fully testable without a running backend. Replace the mock blocks with
- * real fetch calls once POST /api/auth/send-otp and /api/auth/verify-otp
- * are implemented on the Express server.
+ * fully testable without a running backend.
+ *
+ * In production builds, EXPO_PUBLIC_DOMAIN must be set (baked in via .env
+ * or eas.json build.env) so that BASE_URL resolves to the live Replit backend.
  */
 
 const BASE_URL = `https://${process.env.EXPO_PUBLIC_DOMAIN ?? 'localhost'}/api`;
+
+// Warn loudly at startup if the domain wasn't injected — prevents silent
+// "localhost" fallback reaching devices and causing Network request failed.
+if (!__DEV__ && !process.env.EXPO_PUBLIC_DOMAIN) {
+  console.error(
+    '[authApi] EXPO_PUBLIC_DOMAIN is not set — API calls will target ' +
+    '"https://localhost/api" and fail on device. Set it in .env or eas.json build.env.'
+  );
+}
+
+console.log(`[authApi] BASE_URL = ${BASE_URL}`);
 
 /** Send a 6-digit OTP to the given E.164 phone number. */
 export async function sendOtp(phone: string): Promise<void> {
@@ -15,14 +27,21 @@ export async function sendOtp(phone: string): Promise<void> {
     await delay(900);
     return; // Always succeeds in dev — use code "123456" to verify
   }
-  const res = await fetch(`${BASE_URL}/auth/send-otp`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone }),
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error((body as { message?: string }).message ?? 'Failed to send OTP');
+  const url = `${BASE_URL}/auth/send-otp`;
+  console.log(`[authApi] POST ${url}  phone=${phone}`);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error((body as { message?: string }).message ?? 'Failed to send OTP');
+    }
+  } catch (err) {
+    console.error(`[authApi] sendOtp FAILED — url=${url}  error=${String(err)}`);
+    throw err;
   }
 }
 
@@ -48,16 +67,23 @@ export async function verifyOtp(
       isNewUser: true,
     };
   }
-  const res = await fetch(`${BASE_URL}/auth/verify-otp`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone, code }),
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error((body as { message?: string }).message ?? 'Invalid code');
+  const url = `${BASE_URL}/auth/verify-otp`;
+  console.log(`[authApi] POST ${url}  phone=${phone}`);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, code }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error((body as { message?: string }).message ?? 'Invalid code');
+    }
+    return res.json() as Promise<VerifyOtpResult>;
+  } catch (err) {
+    console.error(`[authApi] verifyOtp FAILED — url=${url}  error=${String(err)}`);
+    throw err;
   }
-  return res.json() as Promise<VerifyOtpResult>;
 }
 
 function delay(ms: number) {

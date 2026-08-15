@@ -27,6 +27,7 @@ const TABS: { id: ApprovalStatus; label: string }[] = [
 ];
 
 const BASE_URL = `https://${process.env.EXPO_PUBLIC_DOMAIN ?? 'localhost'}/api`;
+// EXPO_PUBLIC_DOMAIN is baked in via .env / eas.json — see services/authApi.ts
 
 async function approveInterpreter(id: string): Promise<void> {
   if (__DEV__) {

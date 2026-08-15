@@ -6,8 +6,15 @@
     "preview": {
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_DOMAIN": "5c9a5f40-a401-4d66-966b-76c795e19d80-00-29cep6t5mk0lc.spock.replit.dev"
       }
     },
-    "production": {}
+    "production": {
+      "env": {
+        "EXPO_PUBLIC_DOMAIN": "5c9a5f40-a401-4d66-966b-76c795e19d80-00-29cep6t5mk0lc.spock.replit.dev"
+      }
+    }
   }
 }
