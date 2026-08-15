@@ -26,8 +26,9 @@ const TABS: { id: ApprovalStatus; label: string }[] = [
   { id: 'rejected',         label: 'Rejected' },
 ];
 
-const BASE_URL = `https://${process.env.EXPO_PUBLIC_DOMAIN ?? 'localhost'}/api`;
-// EXPO_PUBLIC_DOMAIN is baked in via .env / eas.json — see services/authApi.ts
+// EXPO_PUBLIC_DOMAIN is a full origin (e.g. "https://mobiles.tangiko.com").
+const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
+const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
 
 async function approveInterpreter(id: string): Promise<void> {
   if (__DEV__) {

@@ -8,11 +8,14 @@
  * or eas.json build.env) so that BASE_URL resolves to the live Replit backend.
  */
 
-const BASE_URL = `https://${process.env.EXPO_PUBLIC_DOMAIN ?? 'localhost'}/api`;
+// EXPO_PUBLIC_DOMAIN is a full origin (e.g. "https://mobiles.tangiko.com").
+// Strip any trailing slash so the /api path appends cleanly.
+const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
+const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
 
 // Warn loudly at startup if the domain wasn't injected — prevents silent
 // "localhost" fallback reaching devices and causing Network request failed.
-if (!__DEV__ && !process.env.EXPO_PUBLIC_DOMAIN) {
+if (!__DEV__ && !_origin) {
   console.error(
     '[authApi] EXPO_PUBLIC_DOMAIN is not set — API calls will target ' +
     '"https://localhost/api" and fail on device. Set it in .env or eas.json build.env.'

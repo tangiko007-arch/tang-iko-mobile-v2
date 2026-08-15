@@ -8,12 +8,12 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_DOMAIN": "5c9a5f40-a401-4d66-966b-76c795e19d80-00-29cep6t5mk0lc.spock.replit.dev"
+        "EXPO_PUBLIC_DOMAIN": "https://mobiles.tangiko.com"
       }
     },
     "production": {
       "env": {
-        "EXPO_PUBLIC_DOMAIN": "5c9a5f40-a401-4d66-966b-76c795e19d80-00-29cep6t5mk0lc.spock.replit.dev"
+        "EXPO_PUBLIC_DOMAIN": "https://mobiles.tangiko.com"
       }
     }
   }
