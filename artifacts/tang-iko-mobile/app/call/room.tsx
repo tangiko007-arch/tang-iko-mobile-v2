@@ -47,11 +47,14 @@ import {
 } from '@/services/liveKitClient';
 import { getCall, endCall as apiEndCall, leaveCall as apiLeaveCall } from '@/services/callApi';
 
-// LiveKit imports — only resolved/used in native builds
-// Imported at top level so TypeScript type-checks; guarded by isLiveKitAvailable() at runtime
+// livekit-client is a pure JS SDK — safe to import statically on all platforms.
 import { Room, RoomEvent, Track } from 'livekit-client';
 import type { RemoteParticipant, LocalParticipant, VideoTrack as LKVideoTrack } from 'livekit-client';
-import { VideoView, AudioSession } from '@livekit/react-native';
+// VideoView and AudioSession are native-only components.
+// Platform-split module resolution: Metro picks liveKitComponents.native.ts on
+// Android/iOS (real @livekit/react-native exports) and liveKitComponents.web.ts
+// on Expo Web (no-op stubs) — @livekit/react-native never enters the web bundle.
+import { VideoView, AudioSession } from '@/services/liveKitComponents';
 
 const { width: SW, height: SH } = Dimensions.get('window');
 

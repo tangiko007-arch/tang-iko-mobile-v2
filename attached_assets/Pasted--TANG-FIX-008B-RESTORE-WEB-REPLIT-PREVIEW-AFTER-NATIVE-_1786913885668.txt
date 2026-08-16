@@ -1,0 +1,409 @@
+# TANG FIX-008B — RESTORE WEB/REPLIT PREVIEW AFTER NATIVE LIVEKIT INSTALL
+
+## PROBLEM
+
+After FIX-008 added:
+
+```text
+@livekit/react-native
+@livekit/react-native-webrtc
+livekit-client
+```
+
+the Replit/Expo web preview now crashes immediately with:
+
+```text
+Uncaught Error
+_reactNativeWebDistIndex.requireNativeComponent is not a function
+```
+
+The stack points to:
+
+```text
+app/_layout.tsx
+registerGlobals()
+```
+
+This happens because LiveKit React Native/WebRTC is a NATIVE module and must not be statically imported/executed in the web runtime.
+
+---
+
+# OBJECTIVE
+
+Restore the Replit/Expo Web preview WITHOUT disabling LiveKit in native Android builds.
+
+Required behaviour:
+
+```text
+WEB / REPLIT PREVIEW
+→ does not import native LiveKit/WebRTC
+→ does not call registerGlobals()
+→ app boots normally
+```
+
+while:
+
+```text
+ANDROID / IOS NATIVE BUILD
+→ LiveKit native module loads
+→ registerGlobals() executes
+→ real LiveKit remains available
+```
+
+---
+
+# CRITICAL RULE
+
+Do NOT uninstall LiveKit.
+
+Do NOT downgrade dependencies.
+
+Do NOT remove the real native calling implementation.
+
+Do NOT revert FIX-008.
+
+Do NOT replace LiveKit with mocks globally.
+
+We only need proper platform isolation.
+
+---
+
+# PART 1 — INSPECT app/_layout.tsx
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/_layout.tsx
+```
+
+Find the LiveKit initialization added during FIX-008.
+
+The current pattern appears to statically import:
+
+```ts
+import { registerGlobals } from '@livekit/react-native';
+```
+
+and then call:
+
+```ts
+registerGlobals();
+```
+
+or require the package from code executed on every platform.
+
+This must NOT execute on web.
+
+---
+
+# PART 2 — REMOVE STATIC WEB IMPORT OF NATIVE LIVEKIT
+
+Do not statically import:
+
+```ts
+@livekit/react-native
+```
+
+from a file executed by Expo Web if that causes Metro/Webpack to load the native package.
+
+Use a platform-specific initialization architecture.
+
+Preferred Expo/React Native pattern:
+
+Create:
+
+```text
+services/liveKitGlobals.native.ts
+services/liveKitGlobals.web.ts
+```
+
+Native file:
+
+```ts
+import { registerGlobals } from '@livekit/react-native';
+
+let registered = false;
+
+export function initializeLiveKitGlobals() {
+  if (registered) return;
+  registerGlobals();
+  registered = true;
+}
+```
+
+Web file:
+
+```ts
+export function initializeLiveKitGlobals() {
+  // Native LiveKit WebRTC is intentionally unavailable on web preview.
+}
+```
+
+Then `_layout.tsx` should import only:
+
+```ts
+import { initializeLiveKitGlobals } from '../services/liveKitGlobals';
+```
+
+and call:
+
+```ts
+initializeLiveKitGlobals();
+```
+
+Allow Metro/platform resolution to choose:
+
+```text
+liveKitGlobals.native.ts → Android/iOS
+liveKitGlobals.web.ts    → Web/Replit
+```
+
+Adapt paths to the actual project structure.
+
+If Expo Router/Metro requires a slightly different platform-file pattern, use the canonical project-compatible equivalent.
+
+---
+
+# IMPORTANT
+
+Do NOT solve this using:
+
+```ts
+try {
+  require('@livekit/react-native')
+}
+```
+
+if Metro still evaluates/bundles the native module for web.
+
+The problem must be solved at MODULE RESOLUTION / PLATFORM FILE level so the web bundle never imports the native LiveKit React Native package.
+
+---
+
+# PART 3 — CHECK liveKitClient.ts
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/services/liveKitClient.ts
+```
+
+Ensure it also does not statically import native-only LiveKit modules into the web bundle.
+
+If it currently imports:
+
+```ts
+@livekit/react-native
+@livekit/react-native-webrtc
+```
+
+directly, isolate native-only functionality similarly.
+
+Possible architecture:
+
+```text
+liveKitClient.native.ts
+liveKitClient.web.ts
+```
+
+or keep shared API/token functions in:
+
+```text
+liveKitClient.ts
+```
+
+and native media operations in a platform-specific module.
+
+Choose the SMALLEST safe change.
+
+Do not rewrite the calling architecture unnecessarily.
+
+---
+
+# PART 4 — CHECK room.tsx
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/call/room.tsx
+```
+
+If this file statically imports native components such as:
+
+```text
+VideoView
+Room
+AudioSession
+```
+
+from native LiveKit packages, Expo Web may still crash when that route/module is bundled.
+
+Make the call screen platform-safe.
+
+Native Android/iOS should use real LiveKit.
+
+Web/Replit preview may display an informational fallback such as:
+
+```text
+Live calling requires the Android/iOS app.
+```
+
+or retain the existing preview mock mode if that is already part of the architecture.
+
+But DO NOT allow native LiveKit modules to enter the web bundle.
+
+---
+
+# PART 5 — VERIFY WEB PREVIEW
+
+Run the existing Replit/Expo web preview.
+
+PASS requires:
+
+```text
+No requireNativeComponent error
+No red error screen
+Tang Ikô boot screen renders
+Authentication screens render
+Tabs/screens remain navigable
+```
+
+Do not require LiveKit calls to work on web.
+
+---
+
+# PART 6 — VERIFY NATIVE CODE REMAINS ENABLED
+
+Do not delete:
+
+```text
+registerGlobals()
+```
+
+from the native implementation.
+
+Confirm that Android native resolution still executes it.
+
+The upcoming EAS APK must retain:
+
+```text
+@livekit/react-native
+@livekit/react-native-webrtc
+```
+
+and real call support.
+
+---
+
+# PART 7 — TYPESCRIPT
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+---
+
+# PART 8 — EXPO DOCTOR
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+or equivalent clean result.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+PASS only if:
+
+1. Replit web preview boots again.
+2. `requireNativeComponent is not a function` is gone.
+3. Web does not import native LiveKit/WebRTC.
+4. Android native path still initializes `registerGlobals()`.
+5. LiveKit packages remain installed.
+6. Real native call implementation is preserved.
+7. No dependency downgrade.
+8. TypeScript = 0 errors.
+9. Expo Doctor passes.
+10. No unrelated UI or backend changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-008B RESULT
+
+### Status
+
+PASS / FAIL
+
+### Root Cause
+
+Explain exactly which static/native import entered the web bundle.
+
+### Files Changed
+
+Exact list.
+
+### Web Architecture
+
+Explain how native LiveKit is excluded from web.
+
+### Native Architecture
+
+Confirm Android/iOS still execute registerGlobals.
+
+### Replit Preview
+
+PASS / FAIL
+
+### Error
+
+Confirm whether `requireNativeComponent is not a function` is gone.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependencies
+
+None changed.
+
+### Backend Changes
+
+None.
+
+### New APK Required
+
+YES — because FIX-008 introduced native LiveKit packages.
+
+### EAS Update
+
+Not sufficient for devices still running the old APK.
+
+STOP.
+
+Do not proceed to FIX-008A until this preview crash is resolved.
