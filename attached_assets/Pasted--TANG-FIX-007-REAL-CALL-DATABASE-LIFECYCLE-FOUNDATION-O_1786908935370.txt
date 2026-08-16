@@ -1,0 +1,1003 @@
+# TANG FIX-007 — REAL CALL DATABASE + LIFECYCLE FOUNDATION
+
+## OBJECTIVE
+
+Build the real backend/database foundation for WhatsApp-style one-to-one and group calls BEFORE enabling the native LiveKit SDK.
+
+This task does NOT enable audio/video yet.
+
+It creates the authoritative call lifecycle required for:
+
+* 2-person calls
+* 3-person calls
+* 4-person calls
+* larger group calls
+* audio calls
+* video calls
+* ringing
+* accept
+* decline
+* cancel
+* connected
+* participant join/leave
+* call end
+* missed calls
+* failed calls
+* call history
+
+The system must stop relying on mock call history and fake call state.
+
+---
+
+# IMPORTANT
+
+Do NOT install LiveKit mobile packages in this task.
+
+Do NOT modify native Android configuration.
+
+Do NOT build a new APK.
+
+LiveKit will be FIX-008 or later.
+
+FIX-007 is:
+
+```text
+Database
++
+Backend API
++
+Mobile API service layer
+```
+
+for real call state.
+
+---
+
+# PART 1 — INSPECT CURRENT CALL CODE
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/services/liveKitClient.ts
+artifacts/tang-iko-mobile/data/mockCallHistory.ts
+
+artifacts/api-server/src/routes/calls.ts
+```
+
+Also inspect the current PostgreSQL database and any existing call-related tables.
+
+Do not change anything until you know what already exists.
+
+Report internally whether there are existing:
+
+```text
+calls
+call_participants
+call_events
+```
+
+tables.
+
+Reuse them if they exist and are suitable.
+
+Do not create duplicate tables.
+
+---
+
+# PART 2 — CALL MODEL
+
+The backend must support an authoritative call object.
+
+Minimum required fields:
+
+```text
+id
+callType
+status
+createdBy
+createdAt
+ringingAt
+connectedAt
+endedAt
+endedBy
+```
+
+Use existing naming conventions.
+
+Call type must support:
+
+```text
+audio
+video
+```
+
+Call status must support the real lifecycle.
+
+Recommended states:
+
+```text
+calling
+ringing
+connected
+completed
+missed
+declined
+cancelled
+failed
+```
+
+Use existing project values if they already exist.
+
+Do not invent redundant duplicate statuses.
+
+---
+
+# PART 3 — PARTICIPANTS
+
+Every call must support multiple participants.
+
+Each participant record should associate:
+
+```text
+callId
+userId
+participantStatus
+joinedAt
+leftAt
+invitedAt
+```
+
+Use existing schema if available.
+
+Participant states should support the application's needs, such as:
+
+```text
+invited
+ringing
+accepted
+declined
+joined
+left
+removed
+```
+
+Use existing project terminology if already defined.
+
+---
+
+# PART 4 — NO ARTIFICIAL GROUP LIMIT
+
+The backend must NOT contain business logic like:
+
+```text
+maximum 2 participants
+maximum 3 participants
+maximum 4 participants
+```
+
+The architecture should support group calls generally.
+
+2-person, 3-person, and 4-person calls must all use the same participant model.
+
+Actual LiveKit/media limits will be handled separately.
+
+---
+
+# PART 5 — CALL CREATION ENDPOINT
+
+Create or repair:
+
+```text
+POST /api/calls
+```
+
+or the project's existing canonical equivalent.
+
+Authenticated request should specify:
+
+```text
+callType
+participant user IDs
+```
+
+Do NOT trust the client to provide the caller user ID.
+
+Caller comes from:
+
+```text
+req.user.userId
+```
+
+Backend must:
+
+1. validate call type
+2. verify invited users exist
+3. block duplicate participant IDs
+4. prevent caller duplication
+5. create call row
+6. create caller participant row
+7. create invited participant rows
+8. record initial event
+9. return authoritative call object
+
+Use a DB transaction.
+
+If any participant insert fails, the entire call creation should roll back.
+
+---
+
+# PART 6 — CALL DETAIL ENDPOINT
+
+Implement/use:
+
+```text
+GET /api/calls/:id
+```
+
+Return:
+
+```text
+call metadata
+participants
+current participant states
+timestamps
+```
+
+Only participants in the call or authorized admin should be allowed to read it.
+
+A random authenticated user must not be able to inspect another user's call.
+
+---
+
+# PART 7 — RINGING
+
+Implement:
+
+```text
+POST /api/calls/:id/ringing
+```
+
+or existing equivalent.
+
+This records that an invited participant has been notified/ringing.
+
+Do NOT implement FCM notification delivery yet if it is not already present.
+
+This task records real backend state.
+
+---
+
+# PART 8 — ACCEPT
+
+Implement:
+
+```text
+POST /api/calls/:id/accept
+```
+
+Rules:
+
+* authenticated user must be an invited participant
+* participant becomes accepted/joined as appropriate
+* call may transition to connected when required
+* timestamps recorded
+* call event written
+
+Do not allow a random user to accept another call.
+
+---
+
+# PART 9 — DECLINE
+
+Implement:
+
+```text
+POST /api/calls/:id/decline
+```
+
+Rules:
+
+* only invited participant may decline
+* participant status updated
+* event persisted
+
+For a 1-to-1 call, if the only recipient declines:
+
+```text
+call status = declined
+```
+
+For a group call:
+
+one participant declining must NOT necessarily terminate the entire call.
+
+Other participants may still accept.
+
+---
+
+# PART 10 — CALLER CANCELLATION
+
+Implement:
+
+```text
+POST /api/calls/:id/cancel
+```
+
+Caller can cancel before connection.
+
+Persist:
+
+```text
+status = cancelled
+endedAt
+endedBy
+```
+
+and event record.
+
+---
+
+# PART 11 — END CALL
+
+Implement:
+
+```text
+POST /api/calls/:id/end
+```
+
+When appropriate:
+
+```text
+status = completed
+endedAt
+endedBy
+```
+
+Do not delete the call record.
+
+Completed calls must remain available for history.
+
+---
+
+# PART 12 — PARTICIPANT LEAVE
+
+For group calls, a participant leaving must not automatically terminate the call for everyone.
+
+Implement or preserve a participant-level leave mechanism.
+
+Example:
+
+```text
+POST /api/calls/:id/leave
+```
+
+Participant becomes:
+
+```text
+left
+```
+
+Call stays active if other participants remain.
+
+If no active participants remain, backend may close the call according to existing rules.
+
+---
+
+# PART 13 — ADD PARTICIPANT
+
+Implement:
+
+```text
+POST /api/calls/:id/participants
+```
+
+Caller/authorized host can add another real user during an active call.
+
+Backend must:
+
+1. verify caller has permission
+2. verify added user exists
+3. prevent duplicate participant
+4. add participant to DB
+5. record event
+6. return updated participant state
+
+This is essential for:
+
+```text
+2 people
+→ Add Participant
+→ 3 people
+→ Add Participant
+→ 4 people
+→ etc.
+```
+
+No fixed 4-person cap.
+
+---
+
+# PART 14 — REMOVE PARTICIPANT
+
+Implement:
+
+```text
+DELETE /api/calls/:id/participants/:userId
+```
+
+or existing canonical equivalent.
+
+Only authorized host/call creator should be able to remove another participant.
+
+A participant should still be able to leave themselves without host permission.
+
+---
+
+# PART 15 — CALL EVENTS
+
+Create/use persistent call events.
+
+Each important transition should create an event, such as:
+
+```text
+call_created
+participant_invited
+ringing
+participant_accepted
+participant_declined
+connected
+participant_joined
+participant_left
+participant_added
+participant_removed
+call_cancelled
+call_completed
+call_failed
+```
+
+Use existing terminology if already available.
+
+Events must be associated with:
+
+```text
+callId
+actorUserId
+eventType
+createdAt
+```
+
+Additional metadata may be JSON if existing architecture supports it.
+
+Do not store secrets or LiveKit tokens.
+
+---
+
+# PART 16 — CALL HISTORY ENDPOINT
+
+Implement:
+
+```text
+GET /api/calls/history
+```
+
+Return calls where authenticated user was a participant.
+
+Include at minimum:
+
+```text
+callId
+callType
+finalStatus
+participants
+startedAt
+connectedAt
+endedAt
+duration where calculable
+```
+
+Newest first.
+
+This endpoint will later replace:
+
+```text
+MOCK_CALL_HISTORY = []
+```
+
+Do not wire the history screen in FIX-007 unless required for basic API verification.
+
+That can be FIX-009/010.
+
+---
+
+# PART 17 — MISSED CALLS
+
+Define missed-call logic carefully.
+
+For a 1-to-1 call, if caller ends/call times out before recipient accepts, the recipient history should be able to represent:
+
+```text
+missed
+```
+
+Do not implement arbitrary timeout timers in this task unless an existing mechanism exists.
+
+Ensure the data model supports missed calls.
+
+---
+
+# PART 18 — FAILURE STATE
+
+Provide/use backend ability to mark a call:
+
+```text
+failed
+```
+
+for unrecoverable setup/signaling failures.
+
+Do not misuse `completed` for failed calls.
+
+---
+
+# PART 19 — DATABASE REALITY
+
+Production call data must be stored in PostgreSQL.
+
+No production call state may depend on:
+
+```text
+MOCK_PARTICIPANTS
+MOCK_CALL_HISTORY
+SEED_REQUESTS
+```
+
+after the relevant future UI wiring tasks.
+
+For FIX-007, create the real backend foundation.
+
+Do not remove UI mocks yet if the native calling UI still depends on them.
+
+---
+
+# PART 20 — DATABASE MIGRATION SAFETY
+
+The project currently uses runtime/lazy SQL table creation rather than a proper migration system.
+
+For this task:
+
+* inspect existing call tables first
+* do not casually drop or rename tables
+* do not destroy existing production data
+* use additive schema changes only if necessary
+* use `CREATE TABLE IF NOT EXISTS` only if consistent with the existing backend architecture
+
+Report every table/schema change.
+
+Do not start a full database migration-system redesign in FIX-007.
+
+---
+
+# PART 21 — SECURITY
+
+Every protected call endpoint must use:
+
+```text
+requireAuth
+```
+
+Caller/user identity must come from JWT.
+
+Verify:
+
+* user cannot create call as another user
+* non-participant cannot inspect call
+* non-participant cannot accept/decline
+* non-participant cannot end another call
+* ordinary participant cannot remove others unless host
+* client cannot alter call ownership
+
+Use parameterized SQL.
+
+---
+
+# PART 22 — MOBILE CALL API SERVICE
+
+Create or extend a dedicated service such as:
+
+```text
+services/callApi.ts
+```
+
+Use the existing:
+
+```text
+authedFetch
+```
+
+from FIX-006.
+
+Expose functions for existing call operations, for example:
+
+```text
+createCall()
+getCall()
+markRinging()
+acceptCall()
+declineCall()
+cancelCall()
+endCall()
+leaveCall()
+addParticipant()
+removeParticipant()
+getCallHistory()
+```
+
+Do not put raw fetch logic directly into multiple screens.
+
+Do not modify `apiClient.ts` architecture unnecessarily.
+
+---
+
+# PART 23 — TEST 1-TO-1 CALL LIFECYCLE
+
+Using two safe test users:
+
+```text
+User A creates audio call with User B
+→ calling
+→ ringing
+→ B accepts
+→ connected
+→ A ends
+→ completed
+```
+
+Verify PostgreSQL after every stage.
+
+PASS requires persistent state.
+
+---
+
+# PART 24 — TEST 3-PERSON CALL
+
+Use three safe users:
+
+```text
+A creates call with B
+B accepts
+A adds C
+C accepts
+```
+
+Verify:
+
+```text
+3 participant rows
+```
+
+and correct event history.
+
+---
+
+# PART 25 — TEST 4-PERSON CALL
+
+Add a fourth safe user.
+
+Verify:
+
+```text
+A
+B
+C
+D
+```
+
+can all exist as participants in the same call record.
+
+No business-rule rejection due to participant count.
+
+---
+
+# PART 26 — GROUP DECLINE TEST
+
+Example:
+
+```text
+A invites B + C
+B accepts
+C declines
+```
+
+Expected:
+
+```text
+B remains connected/accepted
+C = declined
+call is NOT incorrectly terminated
+```
+
+---
+
+# PART 27 — GROUP LEAVE TEST
+
+Example:
+
+```text
+A + B + C connected
+C leaves
+```
+
+Expected:
+
+```text
+C = left
+A + B remain active
+call remains connected
+```
+
+---
+
+# PART 28 — CALL HISTORY TEST
+
+After finishing calls, test:
+
+```text
+GET /api/calls/history
+```
+
+for each participating user.
+
+Verify the call appears.
+
+Verify unrelated users do not receive the call in their history.
+
+---
+
+# PART 29 — DO NOT ENABLE LIVEKIT
+
+The backend may continue to expose:
+
+```text
+POST /api/calls/token
+```
+
+Do not remove it.
+
+Do not change LiveKit credentials.
+
+Do not install:
+
+```text
+@livekit/react-native
+```
+
+yet.
+
+Do not change `isLiveKitAvailable()` yet.
+
+---
+
+# ALLOWED FILES
+
+Likely backend:
+
+```text
+artifacts/api-server/src/routes/calls.ts
+```
+
+Possibly additive DB helper/table initialization code if current architecture requires it.
+
+Mobile:
+
+```text
+artifacts/tang-iko-mobile/services/callApi.ts
+```
+
+Avoid touching call UI during this task.
+
+---
+
+# DO NOT TOUCH
+
+Do not modify:
+
+* `app/call/room.tsx` UI
+* LiveKit mobile SDK
+* native Android configuration
+* captions
+* speech-to-text
+* transcripts
+* FCM
+* incoming-call native UI
+* emergency dispatch
+* bookings
+* admin
+* profile
+* auth architecture
+* token refresh
+* app.json
+* eas.json
+* package.json unless absolutely required — no new package should be needed
+* Expo SDK
+* React Native
+
+---
+
+# VALIDATION
+
+Run backend tests if available.
+
+Run mobile:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-007 passes only if:
+
+1. Calls persist in PostgreSQL.
+2. Participant membership persists.
+3. Call events persist.
+4. 1-to-1 call lifecycle works.
+5. 3-person call membership works.
+6. 4-person call membership works.
+7. Architecture supports more participants without fixed business limit.
+8. Group decline does not incorrectly kill entire call.
+9. Participant leave does not incorrectly kill group call.
+10. Caller cancellation works.
+11. Completed calls remain stored.
+12. Call history endpoint returns real calls.
+13. Non-participants cannot access call details.
+14. Host controls are enforced.
+15. Mobile call API uses `authedFetch`.
+16. No native packages are installed.
+17. TypeScript remains zero-error.
+18. Expo Doctor passes.
+19. No unrelated feature changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-007 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+Exact list.
+
+### Existing Call Architecture Found
+
+Explain what existed before this task.
+
+### Database Tables
+
+List real call-related tables and important columns.
+
+### Call Status Model
+
+List statuses.
+
+### Participant Status Model
+
+List statuses.
+
+### Call Event Model
+
+List event types.
+
+### API Endpoints
+
+Provide method + route.
+
+### 1-to-1 Test
+
+Detailed result.
+
+### 3-Person Test
+
+Detailed result.
+
+### 4-Person Test
+
+Detailed result.
+
+### Group Decline Test
+
+Result.
+
+### Group Leave Test
+
+Result.
+
+### Add Participant Test
+
+Result.
+
+### Remove Participant Test
+
+Result.
+
+### Call History Test
+
+Result.
+
+### Security Tests
+
+Report 401/403/404 where appropriate.
+
+### Mobile API Service
+
+Explain functions created and use of `authedFetch`.
+
+### Mock Data
+
+State clearly which existing UI mocks remain temporarily and why.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependencies
+
+None.
+
+### Backend Changes
+
+Exact list.
+
+### Database Changes
+
+Exact list.
+
+### New APK Required
+
+NO.
+
+### EAS Update Required
+
+YES only if mobile `callApi.ts` or other shipped JS changed.
+
+### Backend Republish Required
+
+YES if backend changed.
+
+### Remaining Issues
+
+Report only.
+
+STOP.
+
+Do not enable LiveKit.

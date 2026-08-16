@@ -5,20 +5,25 @@
  *
  * Runtime behaviour
  * ─────────────────
- * • Expo Go / web  → full UI preview with mock participants and live captions.
- * • Native build   → TODO: swap the mock connection block for real LiveKit code.
- *                          Search for "TODO (native build)" comments below.
+ * • Expo Go / web  → UI preview with mock participants (isLiveKitAvailable() false).
+ * • Native build   → real LiveKit connection; mocks never shown (isLiveKitAvailable() true).
  *
- * Params (from the dashboard):
- *   roomName · category · participantName
+ * Params:
+ *   callId          — database call ID (required for real calls)
+ *   participantName — display name override (optional; session fallback used)
+ *
+ * Connection flow (native):
+ *   callId → getCall() → requestPermissions → fetchCallToken(callId)
+ *          → Room.connect(wsUrl, token) → publish local tracks → subscribe to remote
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Animated,
   Dimensions,
   PanResponder,
+  PermissionsAndroid,
   Platform,
   Pressable,
   SafeAreaView,
@@ -40,6 +45,13 @@ import {
   fetchCallToken,
   isLiveKitAvailable,
 } from '@/services/liveKitClient';
+import { getCall, endCall as apiEndCall, leaveCall as apiLeaveCall } from '@/services/callApi';
+
+// LiveKit imports — only resolved/used in native builds
+// Imported at top level so TypeScript type-checks; guarded by isLiveKitAvailable() at runtime
+import { Room, RoomEvent, Track } from 'livekit-client';
+import type { RemoteParticipant, LocalParticipant, VideoTrack as LKVideoTrack } from 'livekit-client';
+import { VideoView, AudioSession } from '@livekit/react-native';
 
 const { width: SW, height: SH } = Dimensions.get('window');
 
@@ -51,6 +63,7 @@ const ROLE_COLORS: Record<string, string> = {
   doctor_nurse: '#3B82F6',
   family_member:'#8B5CF6',
   hearing_user: '#14B8A6',
+  participant:  '#64748B',
 };
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -63,6 +76,53 @@ interface Participant {
   isSpeaking:      boolean;
   isCameraEnabled: boolean;
   isMicEnabled:    boolean;
+  /** Present in native builds; null in Expo Go mock mode. */
+  lkParticipant:   RemoteParticipant | null;
+}
+
+// ─── Permission helper (Android) ──────────────────────────────────────────────
+
+async function requestCallPermissions(callType: 'audio' | 'video'): Promise<{ audioOnly: boolean }> {
+  if (Platform.OS !== 'android') return { audioOnly: false };
+
+  if (callType === 'video') {
+    const results = await PermissionsAndroid.requestMultiple([
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+      PermissionsAndroid.PERMISSIONS.CAMERA,
+    ]);
+    if (results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] !== PermissionsAndroid.RESULTS.GRANTED) {
+      throw new Error('Microphone access is required for calls.');
+    }
+    const cameraGranted = results[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
+    return { audioOnly: !cameraGranted };
+  }
+
+  // Audio-only call: just microphone
+  const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+  if (result !== PermissionsAndroid.RESULTS.GRANTED) {
+    throw new Error('Microphone access is required for calls.');
+  }
+  return { audioOnly: false };
+}
+
+// ─── Map LiveKit remote participant → display Participant ─────────────────────
+
+function mapRemoteParticipant(
+  lkP:              RemoteParticipant,
+  activeSpeakerIds: Set<string>,
+): Participant {
+  const camPub = lkP.getTrackPublication(Track.Source.Camera);
+  const micPub = lkP.getTrackPublication(Track.Source.Microphone);
+  return {
+    sid:             lkP.sid,
+    identity:        lkP.identity,
+    name:            lkP.name ?? lkP.identity,
+    role:            'participant',
+    isSpeaking:      activeSpeakerIds.has(lkP.identity),
+    isCameraEnabled: !!(camPub && !camPub.isMuted && camPub.track),
+    isMicEnabled:    !!(micPub && !micPub.isMuted && micPub.track),
+    lkParticipant:   lkP,
+  };
 }
 
 // ─── Participant tile ─────────────────────────────────────────────────────────
@@ -77,6 +137,13 @@ function ParticipantTile({
   const accent  = ROLE_COLORS[participant.role] ?? '#64748B';
   const initial = participant.name.charAt(0).toUpperCase();
 
+  // Attempt to render video if available (native only)
+  const lkP   = participant.lkParticipant;
+  const camPub = lkP?.getTrackPublication(Track.Source.Camera) ?? null;
+  const videoTrack = (camPub && !camPub.isMuted && camPub.track && isLiveKitAvailable())
+    ? (camPub.videoTrack as LKVideoTrack | undefined)
+    : undefined;
+
   return (
     <View
       style={[
@@ -88,10 +155,17 @@ function ParticipantTile({
         style,
       ]}
     >
-      {/* TODO (native build): render <VideoTrack trackRef={…} /> here */}
-      <View style={[styles.tileAvatar, { backgroundColor: accent }]}>
-        <Text style={styles.tileAvatarText}>{initial}</Text>
-      </View>
+      {videoTrack ? (
+        <VideoView
+          videoTrack={videoTrack}
+          style={StyleSheet.absoluteFillObject}
+          objectFit="cover"
+        />
+      ) : (
+        <View style={[styles.tileAvatar, { backgroundColor: accent }]}>
+          <Text style={styles.tileAvatarText}>{initial}</Text>
+        </View>
+      )}
 
       <View style={styles.tileMeta}>
         <Text style={styles.tileName} numberOfLines={1}>{participant.name}</Text>
@@ -107,14 +181,22 @@ function ParticipantTile({
 
 // ─── Draggable PiP self-view ──────────────────────────────────────────────────
 
-function PipSelfView({ name }: { name: string }) {
+function PipSelfView({
+  name,
+  localParticipant,
+  videoOff,
+}: {
+  name:             string;
+  localParticipant: LocalParticipant | null;
+  videoOff:         boolean;
+}) {
   const pan = useRef(new Animated.ValueXY({ x: SW - 110, y: 60 })).current;
 
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onPanResponderGrant: () => {
-        pan.setOffset({ x: (pan.x as any)._value, y: (pan.y as any)._value });
+        pan.setOffset({ x: (pan.x as unknown as { _value: number })._value, y: (pan.y as unknown as { _value: number })._value });
         pan.setValue({ x: 0, y: 0 });
       },
       onPanResponderMove:   Animated.event([null, { dx: pan.x, dy: pan.y }], { useNativeDriver: false }),
@@ -122,15 +204,28 @@ function PipSelfView({ name }: { name: string }) {
     })
   ).current;
 
+  const localCamPub   = localParticipant?.getTrackPublication(Track.Source.Camera) ?? null;
+  const localVideoTrack = (!videoOff && localCamPub && !localCamPub.isMuted && localCamPub.track && isLiveKitAvailable())
+    ? (localCamPub.videoTrack as LKVideoTrack | undefined)
+    : undefined;
+
   return (
     <Animated.View
       style={[styles.pip, { transform: [{ translateX: pan.x }, { translateY: pan.y }] }]}
       {...panResponder.panHandlers}
     >
-      {/* TODO (native build): render local camera track inside pipAvatar */}
-      <View style={[styles.pipAvatar, { backgroundColor: '#008A44' }]}>
-        <Text style={styles.pipAvatarText}>{name.charAt(0).toUpperCase()}</Text>
-      </View>
+      {localVideoTrack ? (
+        <VideoView
+          videoTrack={localVideoTrack}
+          style={styles.pipAvatar}
+          objectFit="cover"
+          mirror
+        />
+      ) : (
+        <View style={[styles.pipAvatar, { backgroundColor: '#008A44' }]}>
+          <Text style={styles.pipAvatarText}>{name.charAt(0).toUpperCase()}</Text>
+        </View>
+      )}
       <View style={styles.pipLabel}>
         <Text style={styles.pipName}>You</Text>
         <Feather name="move" size={9} color="rgba(255,255,255,0.5)" />
@@ -170,7 +265,7 @@ function ParticipantGrid({ participants }: { participants: Participant[] }) {
       </View>
     );
   }
-  // 4 +: 2 × 2 grid
+  // 4+: 2×2 grid (group-ready; unlimited participants supported, first 4 shown)
   return (
     <View style={styles.gridFour}>
       {participants.slice(0, 4).map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileQuarter} />)}
@@ -215,29 +310,40 @@ function CallBarBtn({
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
 export default function CallRoomScreen() {
-  const router     = useRouter();
+  const router      = useRouter();
   const { session } = useAuth();
   const safeInsets  = useSafeAreaInsets();
 
   const params = useLocalSearchParams<{
-    roomName:        string;
-    category:        string;
+    callId:          string;
     participantName: string;
   }>();
 
-  const roomName        = params.roomName        ?? 'tangiko_room';
+  const callId          = params.callId ?? '';
   const participantName = params.participantName ?? session?.user.fullName ?? 'You';
 
   const topPad    = Platform.OS === 'web' ? 24 : safeInsets.top;
   const bottomPad = Platform.OS === 'web' ? 16 : safeInsets.bottom;
 
-  const [connected,   setConnected]   = useState(false);
-  const [muted,       setMuted]       = useState(false);
-  const [videoOff,    setVideoOff]    = useState(false);
-  const [captions,    setCaptions]    = useState(true);
-  const [notepadOpen, setNotepadOpen] = useState(false);
-  const [duration,    setDuration]    = useState(0);
-  const [participants, setParticipants] = useState<Participant[]>([]);
+  // ── LiveKit room (ref — mutating it does not cause re-renders) ──
+  const roomRef = useRef<Room | null>(null);
+
+  // ── UI state ──
+  const [connected,        setConnected]        = useState(false);
+  const [muted,            setMuted]            = useState(false);
+  const [videoOff,         setVideoOff]         = useState(false);
+  const [cameraFacingFront, setCameraFacingFront] = useState(true);
+  const [captions,         setCaptions]         = useState(true);
+  const [notepadOpen,      setNotepadOpen]      = useState(false);
+  const [duration,         setDuration]         = useState(0);
+  const [isHost,           setIsHost]           = useState(false);
+
+  // ── LiveKit participant state ──
+  const [remoteParticipants, setRemoteParticipants] = useState<RemoteParticipant[]>([]);
+  const [localParticipant,   setLocalParticipant]   = useState<LocalParticipant | null>(null);
+  const [activeSpeakerIds,   setActiveSpeakerIds]   = useState<Set<string>>(new Set());
+  // Bump to force re-render when local tracks change
+  const [localTrackVersion,  setLocalTrackVersion]  = useState(0);
 
   // Duration timer
   useEffect(() => {
@@ -245,86 +351,223 @@ export default function CallRoomScreen() {
     return () => clearInterval(id);
   }, []);
 
-  // Connect / mock connection
+  // ── Sync remote participants from room ──
+  const syncRemoteParticipants = useCallback(() => {
+    const room = roomRef.current;
+    if (!room) return;
+    setRemoteParticipants(Array.from(room.remoteParticipants.values()));
+  }, []);
+
+  // ── Connect / mock connection ──
   useEffect(() => {
     let cancelled = false;
+
     (async () => {
       try {
-        // Fetches a real token when LIVEKIT_API_KEY is set; returns a dev stub otherwise.
-        await fetchCallToken({
-          roomName,
-          participantIdentity: session?.user.id ?? 'user',
-          participantName,
-        });
-
-        if (cancelled) return;
-
-        if (isLiveKitAvailable()) {
-          // ── TODO (native build) ────────────────────────────────────────────
-          // import { Room, RoomEvent } from '@livekit/react-native';
-          //
-          // const room = new Room({
-          //   adaptiveStream: true,
-          //   dynacast: true,
-          //   videoCaptureDefaults: {
-          //     facingMode: 'user',
-          //     resolution: {
-          //       width:     SL_VIDEO_CONFIG.width,
-          //       height:    SL_VIDEO_CONFIG.height,
-          //       frameRate: SL_VIDEO_CONFIG.frameRate,
-          //     },
-          //   },
-          // });
-          // room.on(RoomEvent.ParticipantConnected, syncParticipants);
-          // room.on(RoomEvent.ParticipantDisconnected, syncParticipants);
-          // await room.connect(wsUrl, token, { autoSubscribe: true });
-          // setConnected(true);
-          // ──────────────────────────────────────────────────────────────────
-        } else {
-          // Expo Go / web: use mock participants
+        if (!isLiveKitAvailable()) {
+          // ── Expo Go / web: show mock participants for UI preview ────────────
           await new Promise((r) => setTimeout(r, 800));
           if (!cancelled) {
-            setParticipants(MOCK_PARTICIPANTS.map((p) => ({ ...p })));
+            setRemoteParticipants([]); // real participants list (empty — mocks rendered below)
             setConnected(true);
           }
+          return;
         }
+
+        // ── NATIVE BUILD: real LiveKit connection ────────────────────────────
+
+        // 1. Fetch call detail from DB to get callType and host status
+        const callData = await getCall(callId);
+        if (cancelled) return;
+
+        const resolvedCallType = callData.callType as 'audio' | 'video';
+        const isCallHost       = callData.createdBy === session?.user.id;
+        setIsHost(isCallHost);
+
+        // 2. Request device permissions
+        let audioOnly = false;
+        try {
+          const permResult = await requestCallPermissions(resolvedCallType);
+          audioOnly = permResult.audioOnly;
+        } catch (permErr) {
+          if (!cancelled) {
+            Alert.alert(
+              'Microphone Required',
+              'Microphone access is required for calls. Please enable it in Settings.',
+              [{ text: 'Leave', onPress: () => router.back() }]
+            );
+          }
+          return;
+        }
+        if (cancelled) return;
+
+        // 3. Fetch LiveKit token (authenticated, participant-verified)
+        const { token, wsUrl } = await fetchCallToken(callId);
+        if (cancelled) return;
+
+        // 4. Create and configure the LiveKit room
+        const room = new Room({
+          adaptiveStream: true,
+          dynacast:       true,
+          videoCaptureDefaults: {
+            facingMode:  'user',
+            resolution:  {
+              width:     SL_VIDEO_CONFIG.width,
+              height:    SL_VIDEO_CONFIG.height,
+              frameRate: SL_VIDEO_CONFIG.frameRate,
+            },
+          },
+        });
+        roomRef.current = room;
+
+        // 5. Attach room event listeners
+        room
+          .on(RoomEvent.ParticipantConnected,    syncRemoteParticipants)
+          .on(RoomEvent.ParticipantDisconnected, syncRemoteParticipants)
+          .on(RoomEvent.TrackSubscribed,         syncRemoteParticipants)
+          .on(RoomEvent.TrackUnsubscribed,       syncRemoteParticipants)
+          .on(RoomEvent.TrackMuted,              syncRemoteParticipants)
+          .on(RoomEvent.TrackUnmuted,            syncRemoteParticipants)
+          .on(RoomEvent.LocalTrackPublished,     () => { if (!cancelled) setLocalTrackVersion((v) => v + 1); })
+          .on(RoomEvent.LocalTrackUnpublished,   () => { if (!cancelled) setLocalTrackVersion((v) => v + 1); })
+          .on(RoomEvent.ActiveSpeakersChanged,   (speakers) => {
+            if (!cancelled) setActiveSpeakerIds(new Set(speakers.map((s) => s.identity)));
+          })
+          .on(RoomEvent.Disconnected, () => {
+            if (!cancelled) {
+              console.log('[room] LiveKit room disconnected');
+              router.back();
+            }
+          });
+
+        // 6. Start audio session (earpiece / speaker routing)
+        await AudioSession.startAudioSession();
+
+        // 7. Connect to LiveKit
+        await room.connect(wsUrl, token, { autoSubscribe: true });
+        if (cancelled) { room.disconnect(); return; }
+
+        // 8. Publish local media tracks
+        if (resolvedCallType === 'video' && !audioOnly) {
+          await room.localParticipant.enableCameraAndMicrophone();
+        } else {
+          await room.localParticipant.setMicrophoneEnabled(true);
+        }
+        if (cancelled) { room.disconnect(); return; }
+
+        // 9. Update state
+        setLocalParticipant(room.localParticipant);
+        setConnected(true);
+        syncRemoteParticipants();
+
       } catch (err) {
         if (!cancelled) {
+          console.error('[room] Connection error:', err);
           Alert.alert('Connection failed', String(err), [
             { text: 'Leave', onPress: () => router.back() },
           ]);
         }
       }
     })();
-    return () => { cancelled = true; };
-  }, []);
+
+    return () => {
+      cancelled = true;
+      const room = roomRef.current;
+      if (room) {
+        room.disconnect();
+        roomRef.current = null;
+      }
+      AudioSession.stopAudioSession().catch(() => {});
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callId]);
 
   // ── Control handlers ──────────────────────────────────────────────────────
-  const toggleMute  = () => setMuted((m) => !m);
-  const toggleVideo = () => setVideoOff((v) => !v);
 
-  const switchCamera = () => {
-    // TODO (native build): room.localParticipant.switchActiveDevice('videoinput');
+  const toggleMute = useCallback(async () => {
+    const newMuted = !muted;
+    setMuted(newMuted);
+    if (roomRef.current && isLiveKitAvailable()) {
+      await roomRef.current.localParticipant.setMicrophoneEnabled(!newMuted).catch(
+        (e) => console.warn('[room] setMicrophoneEnabled error:', e)
+      );
+    }
+  }, [muted]);
+
+  const toggleVideo = useCallback(async () => {
+    const newOff = !videoOff;
+    setVideoOff(newOff);
+    if (roomRef.current && isLiveKitAvailable()) {
+      await roomRef.current.localParticipant.setCameraEnabled(!newOff).catch(
+        (e) => console.warn('[room] setCameraEnabled error:', e)
+      );
+      setLocalTrackVersion((v) => v + 1);
+    }
+  }, [videoOff]);
+
+  const switchCamera = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-  };
+    if (!roomRef.current || !isLiveKitAvailable()) return;
+    const newFront = !cameraFacingFront;
+    setCameraFacingFront(newFront);
+    try {
+      // Disable then re-enable with new facing mode
+      await roomRef.current.localParticipant.setCameraEnabled(false);
+      await roomRef.current.localParticipant.setCameraEnabled(true, {
+        facingMode: newFront ? 'user' : 'environment',
+      });
+      setLocalTrackVersion((v) => v + 1);
+    } catch (e) {
+      console.warn('[room] Camera flip error:', e);
+    }
+  }, [cameraFacingFront]);
 
-  const endCall = () => {
-    Alert.alert('End call', 'Leave this call?', [
-      { text: 'Stay', style: 'cancel' },
-      {
-        text: 'End call',
-        style: 'destructive',
-        onPress: () => {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-          // TODO (native build): room.disconnect();
-          router.back();
+  const handleEndOrLeave = useCallback(() => {
+    const isHostCall = isHost;
+    Alert.alert(
+      isHostCall ? 'End call' : 'Leave call',
+      isHostCall
+        ? 'End this call for everyone?'
+        : 'Leave this call?',
+      [
+        { text: 'Stay', style: 'cancel' },
+        {
+          text: isHostCall ? 'End call' : 'Leave',
+          style: 'destructive',
+          onPress: async () => {
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            try {
+              if (isLiveKitAvailable() && callId) {
+                if (isHostCall) {
+                  await apiEndCall(callId);
+                } else {
+                  await apiLeaveCall(callId);
+                }
+              }
+            } catch (e) {
+              console.warn('[room] end/leave API error:', e);
+            } finally {
+              roomRef.current?.disconnect();
+              router.back();
+            }
+          },
         },
-      },
-    ]);
-  };
+      ]
+    );
+  }, [callId, isHost, router]);
 
   const mm = String(Math.floor(duration / 60)).padStart(2, '0');
   const ss = String(duration % 60).padStart(2, '0');
+
+  // ── Build participant list for the grid ──
+  // In native builds: map real LiveKit remote participants
+  // In Expo Go:       map mock participants for UI preview
+  const displayParticipants: Participant[] = isLiveKitAvailable()
+    ? remoteParticipants.map((p) => mapRemoteParticipant(p, activeSpeakerIds))
+    : MOCK_PARTICIPANTS.map((p) => ({ ...p, lkParticipant: null }));
+
+  // localTrackVersion referenced to trigger re-renders when local tracks change
+  void localTrackVersion;
 
   return (
     <View style={styles.root}>
@@ -332,11 +575,15 @@ export default function CallRoomScreen() {
 
       {/* Video grid */}
       <View style={StyleSheet.absoluteFill}>
-        <ParticipantGrid participants={participants} />
+        <ParticipantGrid participants={displayParticipants} />
       </View>
 
-      {/* Draggable PiP */}
-      <PipSelfView name={participantName} />
+      {/* Draggable PiP (self-view) */}
+      <PipSelfView
+        name={participantName}
+        localParticipant={localParticipant}
+        videoOff={videoOff}
+      />
 
       {/* Live captions */}
       <LiveCaptionsOverlay visible={captions && connected} />
@@ -354,7 +601,9 @@ export default function CallRoomScreen() {
             <Text style={styles.timer}>{mm}:{ss}</Text>
           </View>
           <View style={styles.hudRight}>
-            <Text style={styles.participantCount}>{participants.length + 1} participants</Text>
+            <Text style={styles.participantCount}>
+              {displayParticipants.length + 1} participants
+            </Text>
             <Pressable
               onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setCaptions((c) => !c); }}
               style={[styles.captionsToggle, { backgroundColor: captions ? '#008A4433' : '#1E293B' }]}
@@ -365,12 +614,12 @@ export default function CallRoomScreen() {
           </View>
         </View>
 
-        {/* Dev preview notice */}
+        {/* Expo Go notice — NOT shown in native builds */}
         {!isLiveKitAvailable() && (
           <View style={styles.devBanner}>
             <Feather name="info" size={12} color="#F59E0B" />
             <Text style={styles.devBannerText}>
-              Preview mode — native dev-client build required for live video
+              Preview mode — native APK build required for live video
             </Text>
           </View>
         )}
@@ -414,11 +663,11 @@ export default function CallRoomScreen() {
         />
         <CallBarBtn
           icon="phone-off"
-          label="End"
+          label={isHost ? 'End' : 'Leave'}
           danger
-          onPress={endCall}
-          accessibilityLabel="End call"
-          accessibilityHint="Leave this video call"
+          onPress={handleEndOrLeave}
+          accessibilityLabel={isHost ? 'End call' : 'Leave call'}
+          accessibilityHint={isHost ? 'End this call for everyone' : 'Leave this video call'}
         />
       </View>
 
@@ -434,7 +683,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#0F172A' },
 
   // Tiles
-  tile: { backgroundColor: '#1E293B', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  tile:           { backgroundColor: '#1E293B', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   tileAvatar:     { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center' },
   tileAvatarText: { color: '#FFFFFF', fontSize: 30, fontWeight: '800' },
   tileMeta: {
@@ -461,26 +710,26 @@ const styles = StyleSheet.create({
   emptyGridText:   { color: '#475569', fontSize: 14 },
 
   // PiP
-  pip:          { position: 'absolute', width: 90, zIndex: 30, gap: 4 },
-  pipAvatar:    { width: 90, height: 120, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#008A44' },
-  pipAvatarText:{ color: '#FFFFFF', fontSize: 28, fontWeight: '800' },
-  pipLabel:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3, backgroundColor: 'rgba(15,23,42,0.75)', borderRadius: 6, paddingVertical: 3 },
-  pipName:      { color: '#FFFFFF', fontSize: 11, fontWeight: '600' },
+  pip:           { position: 'absolute', width: 90, zIndex: 30, gap: 4 },
+  pipAvatar:     { width: 90, height: 120, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#008A44', overflow: 'hidden' },
+  pipAvatarText: { color: '#FFFFFF', fontSize: 28, fontWeight: '800' },
+  pipLabel:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3, backgroundColor: 'rgba(15,23,42,0.75)', borderRadius: 6, paddingVertical: 3 },
+  pipName:       { color: '#FFFFFF', fontSize: 11, fontWeight: '600' },
 
   // Top HUD
-  topHud:        { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10, paddingHorizontal: 12, gap: 6 },
-  topHudInner:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  roomInfo:      { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  connBadge:     { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4 },
-  connDot:       { width: 6, height: 6, borderRadius: 3 },
-  connText:      { fontSize: 11, fontWeight: '700' },
-  timer:         { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-  hudRight:      { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  topHud:           { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10, paddingHorizontal: 12, gap: 6 },
+  topHudInner:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  roomInfo:         { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  connBadge:        { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4 },
+  connDot:          { width: 6, height: 6, borderRadius: 3 },
+  connText:         { fontSize: 11, fontWeight: '700' },
+  timer:            { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  hudRight:         { flexDirection: 'row', alignItems: 'center', gap: 8 },
   participantCount: { color: '#94A3B8', fontSize: 11 },
-  captionsToggle:{ flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4 },
-  captionsLabel: { fontSize: 11, fontWeight: '700' },
-  devBanner:     { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#F59E0B22', borderRadius: 8, padding: 8 },
-  devBannerText: { color: '#F59E0B', fontSize: 11, flex: 1 },
+  captionsToggle:   { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4 },
+  captionsLabel:    { fontSize: 11, fontWeight: '700' },
+  devBanner:        { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#F59E0B22', borderRadius: 8, padding: 8 },
+  devBannerText:    { color: '#F59E0B', fontSize: 11, flex: 1 },
 
   // Call bar
   callBar:     { position: 'absolute', bottom: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-around', paddingHorizontal: 8, paddingTop: 12, backgroundColor: 'rgba(15,23,42,0.9)', zIndex: 10 },

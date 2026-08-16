@@ -5,27 +5,35 @@
  *
  * Runtime behaviour
  * ─────────────────
- * • Expo Go / web (current Replit preview)
+ * • Expo Go / web (Replit preview)
  *     isLiveKitAvailable() → false
- *     All call screens render with mock participants, captions & notepad.
+ *     Call screens render with mock participants / captions for UI preview.
  *
- * • Native dev-client or standalone build
- *     Install: pnpm add @livekit/react-native @livekit/react-native-webrtc
- *     Run:     npx expo run:ios  /  eas build
- *     Flip:    set LIVEKIT_READY = true and swap the stubs for real LiveKit calls
- *              where the TODO comments indicate below.
+ * • Native dev-client or standalone APK build
+ *     isLiveKitAvailable() → true
+ *     fetchCallToken() calls the authenticated backend endpoint.
+ *     Room connection is handled directly in app/call/room.tsx.
  */
 
+import Constants, { ExecutionEnvironment } from 'expo-constants';
+import { Platform } from 'react-native';
+import { authedFetch, BASE_URL } from '@/services/apiClient';
+
 // ─── Availability flag ────────────────────────────────────────────────────────
-// Always false until @livekit/react-native is installed in a native build.
+//
+// Returns true in any native dev-client or standalone build.
+// Returns false in Expo Go (storeClient) and web — native WebRTC is not linked
+// in those environments.
 export function isLiveKitAvailable(): boolean {
-  return false;
+  if (Platform.OS === 'web') return false;
+  // ExecutionEnvironment.StoreClient = Expo Go
+  return Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
 }
 
 // ─── Sign-language-optimised video config ─────────────────────────────────────
 //
 // High frame rate (30 fps) keeps hand shapes crisp; 1.5 Mbps fits 3G.
-// Pass these values to VideoPreset / LocalVideoTrack options in the native path.
+// Pass these values to Room videoCaptureDefaults in room.tsx.
 export const SL_VIDEO_CONFIG = {
   width:      960,
   height:     540,
@@ -34,40 +42,49 @@ export const SL_VIDEO_CONFIG = {
   simulcast:   true,
 };
 
-// ─── Token fetcher ────────────────────────────────────────────────────────────
-
-export interface TokenRequest {
-  roomName:            string;
-  participantIdentity: string;
-  participantName:     string;
-}
+// ─── Token types ──────────────────────────────────────────────────────────────
 
 export interface TokenResponse {
-  token: string;
-  wsUrl: string;
+  token:    string;
+  wsUrl:    string;
+  roomName: string;
 }
 
-const API_BASE =
-  typeof process !== 'undefined'
-    ? (process.env.EXPO_PUBLIC_API_URL ?? '')
-    : '';
+// ─── Token fetcher ────────────────────────────────────────────────────────────
+//
+// FIX-008: fetchCallToken now takes a callId (not arbitrary room/identity) and
+// routes through authedFetch so the JWT is attached automatically.
+// The backend verifies participant membership and derives identity from the JWT.
 
-export async function fetchCallToken(req: TokenRequest): Promise<TokenResponse> {
-  // Dev stub — no real API call while LiveKit is not installed
-  if (__DEV__ || !isLiveKitAvailable()) {
-    await new Promise((r) => setTimeout(r, 500));
-    return { token: 'dev_mock_token', wsUrl: 'wss://dev.livekit.example' };
+export async function fetchCallToken(callId: string): Promise<TokenResponse> {
+  if (!isLiveKitAvailable()) {
+    // Expo Go / web: return a stub so the UI can render without native LiveKit
+    await new Promise((r) => setTimeout(r, 300));
+    return {
+      token:    'dev_mock_token',
+      wsUrl:    'wss://dev.livekit.example',
+      roomName: `tangiko-call-${callId}`,
+    };
   }
-  const res = await fetch(`${API_BASE}/api/calls/token`, {
+
+  const res = await authedFetch(`${BASE_URL}/calls/token`, {
     method:  'POST',
     headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify(req),
+    body:    JSON.stringify({ callId }),
   });
-  if (!res.ok) throw new Error(`Token request failed: ${res.status}`);
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({})) as { error?: string };
+    throw new Error(body.error ?? `Token request failed: ${res.status}`);
+  }
+
   return res.json() as Promise<TokenResponse>;
 }
 
-// ─── Mock participants (used when LiveKit is unavailable) ─────────────────────
+// ─── Mock data (Expo Go / UI preview only) ────────────────────────────────────
+//
+// NOT used in the real production call path (isLiveKitAvailable() === true).
+// Present only so the call screen can show a UI preview in Expo Go.
 
 export const MOCK_PARTICIPANTS = [
   {
@@ -88,26 +105,13 @@ export const MOCK_PARTICIPANTS = [
     isCameraEnabled: true,
     isMicEnabled:    true,
   },
-  {
-    sid:             'p_family',
-    identity:        'family_1',
-    name:            'Obonguko Bassey',
-    role:            'family_member',
-    isSpeaking:      false,
-    isCameraEnabled: false,
-    isMicEnabled:    true,
-  },
 ] as const;
 
 export type MockParticipant = (typeof MOCK_PARTICIPANTS)[number];
-
-// ─── Mock captions cycled in dev preview ──────────────────────────────────────
 
 export const MOCK_CAPTIONS = [
   { speaker: 'Dr. Ekemini Ekanem', text: 'Your echocardiogram results show normal sinus rhythm.' },
   { speaker: 'Indifreke Imeh',     text: 'The doctor says your heart rhythm is normal.' },
   { speaker: 'Dr. Ekemini Ekanem', text: 'I am prescribing a low-dose beta blocker for the palpitations.' },
   { speaker: 'Indifreke Imeh',     text: 'He is giving you a low-dose medication for the heart flutters.' },
-  { speaker: 'Obonguko Bassey',    text: 'Should she avoid any strenuous activities?' },
-  { speaker: 'Dr. Ekemini Ekanem', text: 'Moderate exercise is fine — avoid caffeine and stress triggers.' },
 ];

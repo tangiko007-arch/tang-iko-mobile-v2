@@ -1,0 +1,237 @@
+/**
+ * callApi.ts
+ *
+ * Mobile API service for the Tang Ikô call lifecycle.
+ *
+ * All authenticated requests route through authedFetch (FIX-006) so that
+ * token refresh and sign-out on 401 happen transparently.
+ *
+ * Functions mirror the backend endpoints 1-to-1:
+ *   createCall        → POST   /api/calls
+ *   getCall           → GET    /api/calls/:id
+ *   markRinging       → POST   /api/calls/:id/ringing
+ *   acceptCall        → POST   /api/calls/:id/accept
+ *   declineCall       → POST   /api/calls/:id/decline
+ *   cancelCall        → POST   /api/calls/:id/cancel
+ *   endCall           → POST   /api/calls/:id/end
+ *   leaveCall         → POST   /api/calls/:id/leave
+ *   addParticipant    → POST   /api/calls/:id/participants
+ *   removeParticipant → DELETE /api/calls/:id/participants/:userId
+ *   getCallHistory    → GET    /api/calls/history
+ */
+
+import { authedFetch, BASE_URL } from '@/services/apiClient';
+
+// ─── Domain types ─────────────────────────────────────────────────────────────
+
+export type CallType   = 'audio' | 'video';
+
+export type CallStatus =
+  | 'calling'
+  | 'ringing'
+  | 'connected'
+  | 'completed'
+  | 'missed'
+  | 'declined'
+  | 'cancelled'
+  | 'failed';
+
+export type ParticipantStatus =
+  | 'invited'
+  | 'ringing'
+  | 'accepted'
+  | 'declined'
+  | 'joined'
+  | 'left'
+  | 'removed';
+
+export interface CallParticipant {
+  userId:            string;
+  fullName:          string | null;
+  phone:             string;
+  participantStatus: ParticipantStatus;
+  invitedAt:         string;
+  joinedAt:          string | null;
+  leftAt:            string | null;
+}
+
+export interface CallRecord {
+  id:           string;
+  callType:     CallType;
+  status:       CallStatus;
+  createdBy:    string;
+  createdAt:    string;
+  ringingAt:    string | null;
+  connectedAt:  string | null;
+  endedAt:      string | null;
+  endedBy:      string | null;
+  participants: CallParticipant[];
+}
+
+export interface CallHistoryItem {
+  callId:          string;
+  callType:        CallType;
+  status:          CallStatus;
+  effectiveStatus: CallStatus | 'missed';
+  direction:       'incoming' | 'outgoing';
+  myStatus:        ParticipantStatus;
+  createdAt:       string;
+  connectedAt:     string | null;
+  endedAt:         string | null;
+  durationSeconds: number | null;
+  participants:    CallParticipant[];
+}
+
+// ─── Internal helper ──────────────────────────────────────────────────────────
+
+async function throwOnError(res: Response, context: string): Promise<void> {
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({})) as { error?: string };
+    throw new Error(body.error ?? `${context} failed (HTTP ${res.status})`);
+  }
+}
+
+// ─── Call lifecycle functions ─────────────────────────────────────────────────
+
+/**
+ * Create a new call.
+ * @param callType   'audio' or 'video'
+ * @param participantIds  Array of user IDs to invite (min 1, excludes caller)
+ */
+export async function createCall(
+  callType: CallType,
+  participantIds: string[]
+): Promise<CallRecord> {
+  const res = await authedFetch(`${BASE_URL}/calls`, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify({ callType, participantIds }),
+  });
+  await throwOnError(res, 'createCall');
+  const data = await res.json() as { call: CallRecord };
+  return data.call;
+}
+
+/**
+ * Fetch full call detail with all participants.
+ * Requires the caller to be a participant.
+ */
+export async function getCall(callId: string): Promise<CallRecord> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}`);
+  await throwOnError(res, 'getCall');
+  const data = await res.json() as { call: CallRecord };
+  return data.call;
+}
+
+/**
+ * Record that the current user's device is ringing.
+ * Transitions participant status from invited → ringing.
+ */
+export async function markRinging(callId: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/ringing`, {
+    method: 'POST',
+  });
+  await throwOnError(res, 'markRinging');
+}
+
+/**
+ * Accept an incoming call.
+ * Transitions participant status to joined and call status to connected.
+ */
+export async function acceptCall(callId: string): Promise<CallRecord> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/accept`, {
+    method: 'POST',
+  });
+  await throwOnError(res, 'acceptCall');
+  const data = await res.json() as { call: CallRecord };
+  return data.call;
+}
+
+/**
+ * Decline an incoming call.
+ * For 1-to-1 calls this closes the call; for group calls others may still accept.
+ */
+export async function declineCall(callId: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/decline`, {
+    method: 'POST',
+  });
+  await throwOnError(res, 'declineCall');
+}
+
+/**
+ * Cancel an outgoing call before it connects.
+ * Only the call creator can cancel.
+ */
+export async function cancelCall(callId: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/cancel`, {
+    method: 'POST',
+  });
+  await throwOnError(res, 'cancelCall');
+}
+
+/**
+ * End a connected call (usable by any active participant).
+ * Sets call status to completed and marks all remaining participants as left.
+ */
+export async function endCall(callId: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/end`, {
+    method: 'POST',
+  });
+  await throwOnError(res, 'endCall');
+}
+
+/**
+ * Leave a group call without ending it for others.
+ * If only one active participant remains after the leave, the call is auto-completed.
+ */
+export async function leaveCall(callId: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/leave`, {
+    method: 'POST',
+  });
+  await throwOnError(res, 'leaveCall');
+}
+
+/**
+ * Add a new participant to a connected call.
+ * Only the call host (creator) can add participants. No fixed participant cap.
+ */
+export async function addParticipant(
+  callId: string,
+  userId: string
+): Promise<CallParticipant> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/participants`, {
+    method:  'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body:    JSON.stringify({ userId }),
+  });
+  await throwOnError(res, 'addParticipant');
+  const data = await res.json() as { participant: CallParticipant };
+  return data.participant;
+}
+
+/**
+ * Remove a participant from a call.
+ * Only the call host (creator) can remove others.
+ * Use leaveCall() to leave yourself.
+ */
+export async function removeParticipant(
+  callId: string,
+  userId: string
+): Promise<void> {
+  const res = await authedFetch(
+    `${BASE_URL}/calls/${callId}/participants/${userId}`,
+    { method: 'DELETE' }
+  );
+  await throwOnError(res, 'removeParticipant');
+}
+
+/**
+ * Fetch the authenticated user's call history (newest first, max 100).
+ * Includes computed direction (incoming/outgoing) and effectiveStatus (missed etc.).
+ */
+export async function getCallHistory(): Promise<CallHistoryItem[]> {
+  const res = await authedFetch(`${BASE_URL}/calls/history`);
+  await throwOnError(res, 'getCallHistory');
+  const data = await res.json() as { calls: CallHistoryItem[] };
+  return data.calls;
+}

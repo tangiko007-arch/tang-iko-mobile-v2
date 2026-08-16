@@ -1,0 +1,734 @@
+# TANG FIX-008 — REAL LIVEKIT NATIVE CALLING FOUNDATION
+
+## OBJECTIVE
+
+Replace the current mock call experience with a real LiveKit-powered React Native call connection.
+
+This is the first task that intentionally changes the native runtime.
+
+The goal of FIX-008 is NOT yet the complete WhatsApp call experience.
+
+The goal is to establish a stable real-media foundation:
+
+```text
+Real call exists in PostgreSQL
+→ authenticated participant requests LiveKit token
+→ mobile connects to LiveKit room
+→ microphone/camera publish
+→ remote participant appears
+→ real audio/video flows between devices
+→ disconnect cleanly
+```
+
+This must work between **two real Android devices/accounts** before we expand into group controls, incoming-call notifications, speech-to-text, or transcripts.
+
+---
+
+# IMPORTANT BUILD CLASSIFICATION
+
+This task introduces native LiveKit packages.
+
+Therefore:
+
+```text
+🔴 NEW APK REQUIRED
+```
+
+EAS Update alone CANNOT deliver this task to the existing APK.
+
+Do not attempt to test real native LiveKit functionality only through Expo Go if the required native module is unavailable there.
+
+Use an EAS development/preview/native build appropriate for the existing project.
+
+---
+
+# PART 1 — INSPECT BEFORE INSTALLING
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/package.json
+artifacts/tang-iko-mobile/app.json
+artifacts/tang-iko-mobile/eas.json
+
+artifacts/tang-iko-mobile/services/liveKitClient.ts
+artifacts/tang-iko-mobile/services/callApi.ts
+artifacts/tang-iko-mobile/app/call/room.tsx
+
+artifacts/api-server/src/routes/calls.ts
+```
+
+Also inspect the installed Expo SDK 54 / React Native 0.81.5 compatibility requirements for the LiveKit React Native SDK.
+
+Use versions compatible with the current Expo/native runtime.
+
+Do NOT upgrade Expo SDK or React Native.
+
+---
+
+# PART 2 — INSTALL LIVEKIT NATIVE DEPENDENCIES
+
+Install the minimum supported LiveKit React Native packages required for:
+
+* room connection
+* microphone publishing
+* camera publishing
+* remote audio
+* remote video
+
+Use the official LiveKit React Native integration appropriate for this Expo version.
+
+Avoid unnecessary packages.
+
+Record every dependency added.
+
+Do not install another competing RTC SDK.
+
+---
+
+# PART 3 — EXPO/NATIVE CONFIGURATION
+
+Apply only the native configuration required by LiveKit.
+
+Verify Android permissions for:
+
+```text
+RECORD_AUDIO
+CAMERA
+INTERNET
+BLUETOOTH / Bluetooth audio permissions where required by Android version
+```
+
+Do not add location, contacts, storage, or unrelated permissions.
+
+Preserve the existing app identity/package configuration.
+
+---
+
+# PART 4 — FIX API URL CONSISTENCY
+
+The earlier audit found:
+
+```text
+liveKitClient.ts → EXPO_PUBLIC_API_URL
+rest of application → EXPO_PUBLIC_DOMAIN
+```
+
+and `EXPO_PUBLIC_API_URL` is not configured.
+
+Do not create another environment variable unless genuinely needed.
+
+Prefer making the LiveKit client use the already-correct:
+
+```text
+EXPO_PUBLIC_DOMAIN=https://mobiles.tangiko.com
+```
+
+and canonical API base:
+
+```text
+https://mobiles.tangiko.com/api
+```
+
+Use the same shared API architecture introduced during FIX-006 where practical.
+
+---
+
+# PART 5 — SECURE LIVEKIT TOKEN ENDPOINT
+
+Current report says:
+
+```text
+POST /api/calls/token → no auth
+```
+
+This must be repaired.
+
+Require:
+
+```text
+requireAuth
+```
+
+Token request must identify a real call:
+
+```text
+callId
+```
+
+Do NOT allow the client to freely select an arbitrary LiveKit identity or impersonate another user.
+
+Backend flow:
+
+```text
+JWT user
+→ callId
+→ verify user belongs to call_participants
+→ verify call is in a valid active/ringing state
+→ backend chooses LiveKit identity from authenticated user
+→ backend chooses room name from authoritative call ID
+→ generate LiveKit token
+```
+
+A non-participant must receive 403.
+
+An unauthenticated caller must receive 401.
+
+---
+
+# PART 6 — LIVEKIT ROOM NAMING
+
+Use one deterministic LiveKit room per database call.
+
+Recommended:
+
+```text
+room name = call.id
+```
+
+or a safe prefixed equivalent such as:
+
+```text
+tangiko-call-<call-id>
+```
+
+Do not accept arbitrary room names from mobile.
+
+The database call is the authority.
+
+---
+
+# PART 7 — MOBILE TOKEN FETCH
+
+Update:
+
+```text
+services/liveKitClient.ts
+```
+
+to request the LiveKit token through the authenticated API client.
+
+Flow:
+
+```text
+fetchCallToken(callId)
+→ authedFetch(...)
+→ POST /api/calls/token
+→ { token, url, roomName ... }
+```
+
+Do not pass JWT access token manually if `authedFetch` already handles it.
+
+---
+
+# PART 8 — REMOVE HARD-CODED DISABLE
+
+Current:
+
+```text
+isLiveKitAvailable() → false
+```
+
+must no longer force production into mock mode.
+
+Replace this stub with real SDK availability logic or remove the unnecessary abstraction if safe.
+
+Do not silently fall back to fake participants in production when LiveKit fails.
+
+If LiveKit cannot connect:
+
+```text
+show real connection error
+→ mark call failed where appropriate
+```
+
+not:
+
+```text
+show fake successful call
+```
+
+---
+
+# PART 9 — REAL ROOM CONNECTION
+
+Update:
+
+```text
+app/call/room.tsx
+```
+
+with the smallest safe integration needed for real media.
+
+Required lifecycle:
+
+```text
+screen receives callId
+→ fetch authoritative call detail
+→ request LiveKit token
+→ connect to LiveKit URL
+→ join room
+→ publish appropriate local tracks
+→ subscribe to remote tracks
+```
+
+Do not redesign the whole call UI.
+
+Preserve current visual design wherever possible.
+
+---
+
+# PART 10 — AUDIO CALL
+
+For:
+
+```text
+callType = audio
+```
+
+the app must:
+
+* request microphone permission
+* publish microphone audio
+* NOT publish camera by default
+* play remote participant audio
+* provide existing mute control if present
+
+Verify two real devices can hear each other.
+
+---
+
+# PART 11 — VIDEO CALL
+
+For:
+
+```text
+callType = video
+```
+
+the app must:
+
+* request microphone permission
+* request camera permission
+* publish microphone audio
+* publish camera video
+* render local preview
+* render remote participant video
+* support existing mute/camera buttons if present
+
+Verify two real devices can see and hear each other.
+
+---
+
+# PART 12 — PERMISSION FAILURE
+
+If microphone permission is denied:
+
+* explain that microphone access is required for calling
+* do not fake connection
+
+If video call camera permission is denied:
+
+* handle gracefully
+* if current product design permits, continue audio-only
+* otherwise clearly explain camera requirement
+
+Do not crash.
+
+---
+
+# PART 13 — LINK TO REAL DATABASE CALL
+
+The LiveKit connection must use the call created in FIX-007.
+
+Do not create a parallel standalone LiveKit-only calling system.
+
+Correct architecture:
+
+```text
+PostgreSQL call
+     ↓
+call_participants
+     ↓
+LiveKit media room
+```
+
+The database owns application state.
+
+LiveKit owns media transport.
+
+---
+
+# PART 14 — ACCEPTED PARTICIPANTS ONLY
+
+A user should not join the media room simply because they know a call ID.
+
+Backend token authorization must verify participant membership.
+
+Prefer additionally enforcing an appropriate participant status such as:
+
+```text
+joined / accepted
+```
+
+for media access.
+
+The caller may join immediately according to existing FIX-007 lifecycle.
+
+Adapt to the actual status model safely.
+
+---
+
+# PART 15 — DISCONNECT / END
+
+When call ends:
+
+```text
+POST /api/calls/:id/end
+→ disconnect LiveKit room
+→ stop local tracks
+→ release camera/microphone
+→ navigate away
+```
+
+If a non-host participant leaves:
+
+```text
+POST /api/calls/:id/leave
+→ disconnect only that participant
+```
+
+Do not automatically terminate a group call for all users just because one person leaves.
+
+---
+
+# PART 16 — APP BACKGROUND / SCREEN EXIT BASICS
+
+For this task, ensure:
+
+* leaving the call screen intentionally disconnects tracks
+* screen unmount cleans up LiveKit room
+* microphone/camera are released
+* duplicate room connections are not created on re-render
+
+Do NOT implement full background incoming-call service yet.
+
+That is a later fix.
+
+---
+
+# PART 17 — NO MOCK PARTICIPANTS IN REAL MODE
+
+The production LiveKit path must not display:
+
+```text
+MOCK_PARTICIPANTS
+MOCK_CAPTIONS
+```
+
+as though they are real attendees.
+
+Mocks may remain in files temporarily if still needed for isolated preview/testing, but they must not be used in the actual production call path.
+
+---
+
+# PART 18 — TWO-DEVICE AUDIO TEST
+
+Using two real accounts/devices:
+
+```text
+A creates audio call with B
+→ B accepts
+→ both obtain authorized LiveKit tokens
+→ both join same room
+→ A hears B
+→ B hears A
+→ mute A
+→ B no longer hears A
+→ unmute
+→ audio resumes
+→ end call
+```
+
+Must be tested with real network transport.
+
+---
+
+# PART 19 — TWO-DEVICE VIDEO TEST
+
+Using two real devices:
+
+```text
+A creates video call with B
+→ B accepts
+→ both join same room
+→ A sees B
+→ B sees A
+→ both hear each other
+→ camera off/on works
+→ mute/unmute works
+→ end call
+```
+
+---
+
+# PART 20 — TOKEN SECURITY TESTS
+
+Verify:
+
+### No authentication
+
+```text
+POST /api/calls/token
+```
+
+Expected:
+
+```text
+401
+```
+
+### Authenticated non-participant
+
+Expected:
+
+```text
+403
+```
+
+### Valid participant
+
+Expected:
+
+```text
+200
+```
+
+### Invalid/nonexistent call
+
+Expected:
+
+```text
+404
+```
+
+No LiveKit secret may ever be exposed to mobile.
+
+---
+
+# PART 21 — GROUP-READY ARCHITECTURE
+
+Although FIX-008 only requires a successful real 2-device call test, the implementation must use LiveKit's participant model generally.
+
+Do NOT hardcode:
+
+```text
+remoteParticipant
+```
+
+as if there can only ever be one remote user.
+
+Use a participant collection/list architecture so FIX-009 can support:
+
+```text
+2
+3
+4
+5+
+```
+
+without rewriting the media layer.
+
+---
+
+# PART 22 — DO NOT IMPLEMENT YET
+
+Do NOT implement in FIX-008:
+
+* FCM incoming call notifications
+* native lock-screen ringing
+* call waiting
+* add participant UI
+* group-grid polish
+* speaker/Bluetooth selector unless required for basic LiveKit operation
+* speech-to-text
+* captions
+* transcript saving
+* transcript deletion
+* call history screen wiring
+* emergency dispatch
+* screen sharing
+
+Those are later controlled fixes.
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+all checks passed
+```
+
+Then create a native Android preview/development build.
+
+Do not claim PASS solely from TypeScript.
+
+Real-device LiveKit media must be tested.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-008 passes only if:
+
+1. Official compatible LiveKit native SDK installed.
+2. Native Android build succeeds.
+3. `/api/calls/token` requires authentication.
+4. Only real call participants obtain tokens.
+5. LiveKit room is derived from authoritative call ID.
+6. `isLiveKitAvailable()` no longer hardcodes false.
+7. Audio call works between two real Android devices.
+8. Video call works between two real Android devices.
+9. Microphone mute/unmute works.
+10. Camera on/off works.
+11. Local/remote tracks clean up after leaving.
+12. Non-participant cannot join.
+13. Real production path no longer shows fake participants/captions.
+14. Architecture supports multiple remote participants.
+15. TypeScript remains zero-error.
+16. Expo Doctor passes.
+17. No unrelated feature modifications.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-008 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Native Dependencies Added
+
+Exact packages and versions.
+
+### Files Changed
+
+Exact list.
+
+### Android/Expo Configuration
+
+Exact native config changes.
+
+### Previous LiveKit Behaviour
+
+Explain mock-only state.
+
+### LiveKit Token Security
+
+Explain authentication and participant authorization.
+
+### Room Naming
+
+Explain mapping between database call and LiveKit room.
+
+### Mobile Connection Flow
+
+Describe:
+
+```text
+callId → token → connect → publish → subscribe
+```
+
+### Two-Device Audio Test
+
+Result.
+
+### Two-Device Video Test
+
+Result.
+
+### Mute Test
+
+Result.
+
+### Camera Test
+
+Result.
+
+### Disconnect Cleanup Test
+
+Result.
+
+### Non-Participant Security Test
+
+Result.
+
+### Mock Data
+
+Confirm fake participants/captions are no longer used in real production call mode.
+
+### Group Readiness
+
+Explain how multiple remote participants are represented.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Backend Changes
+
+Exact list.
+
+### Database Changes
+
+None unless a genuine blocker was discovered.
+
+### NEW APK REQUIRED
+
+YES
+
+State why.
+
+### EAS Update
+
+State whether an OTA update is also useful after the native APK is installed.
+
+### Backend Republish
+
+YES if calls token route changed.
+
+### Remaining Issues
+
+Report only.
+
+STOP.
+
+Do not begin group UI, incoming ringing, captions, or transcripts.

@@ -1,3 +1,14 @@
+// ─── LiveKit globals ──────────────────────────────────────────────────────────
+// Must be called before any LiveKit APIs are used.
+// Wrapped in try/catch so Expo Go and web builds are unaffected.
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { registerGlobals } = require('@livekit/react-native') as typeof import('@livekit/react-native');
+  registerGlobals();
+} catch {
+  // Non-fatal: native LiveKit modules not linked (Expo Go / web).
+}
+
 import React, { Component, useEffect, useState } from 'react';
 import {
   ActivityIndicator,

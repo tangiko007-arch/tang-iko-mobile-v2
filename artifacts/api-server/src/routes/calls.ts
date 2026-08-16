@@ -1,44 +1,834 @@
 /**
  * routes/calls.ts
  *
- * POST /api/calls/token
- * Generates a LiveKit room access token for a participant.
+ * Call lifecycle management + LiveKit token endpoint.
  *
- * Body: { roomName, participantIdentity, participantName }
- *
- * In dev mode (LIVEKIT_API_KEY not set) returns a stub token so the
- * mobile app's mock path can be tested end-to-end.
+ * POST   /api/calls                              — create call
+ * GET    /api/calls/history                      — call history (participant only)
+ * GET    /api/calls/:id                          — call detail  (participant only)
+ * POST   /api/calls/:id/ringing                  — record participant ringing
+ * POST   /api/calls/:id/accept                   — accept call
+ * POST   /api/calls/:id/decline                  — decline call
+ * POST   /api/calls/:id/cancel                   — cancel (creator only, pre-connect)
+ * POST   /api/calls/:id/end                      — end call (any active participant)
+ * POST   /api/calls/:id/leave                    — leave group call
+ * POST   /api/calls/:id/participants             — add participant (host only)
+ * DELETE /api/calls/:id/participants/:targetId   — remove participant (host only)
+ * POST   /api/calls/token                        — LiveKit room token (unchanged)
  */
 
 import { Router, type IRouter } from 'express';
-import { AccessToken, type VideoGrant } from 'livekit-server-sdk';
+import { pool } from '@workspace/db';
+import { randomUUID } from 'crypto';
 import { z } from 'zod/v4';
+import { AccessToken, type VideoGrant } from 'livekit-server-sdk';
+import { requireAuth } from '../middleware/requireAuth.js';
 
 const router: IRouter = Router();
 
-const TokenRequestSchema = z.object({
-  roomName:            z.string().min(1).max(120),
-  participantIdentity: z.string().min(1).max(120),
-  participantName:     z.string().min(1).max(120),
+// ─── Table initialisation (lazy / idempotent) ─────────────────────────────────
+//
+// Consistent with the existing project convention of CREATE TABLE IF NOT EXISTS
+// run once on module load.
+
+async function ensureCallTables(): Promise<void> {
+  // calls — the authoritative call record
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS calls (
+      id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      call_type     TEXT        NOT NULL CHECK (call_type IN ('audio', 'video')),
+      status        TEXT        NOT NULL DEFAULT 'calling',
+      created_by    UUID        NOT NULL REFERENCES users(id),
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ringing_at    TIMESTAMPTZ,
+      connected_at  TIMESTAMPTZ,
+      ended_at      TIMESTAMPTZ,
+      ended_by      UUID        REFERENCES users(id)
+    )
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_calls_created_by ON calls(created_by)`
+  );
+
+  // call_participants — one row per user per call
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS call_participants (
+      id                 UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      call_id            UUID        NOT NULL REFERENCES calls(id),
+      user_id            UUID        NOT NULL REFERENCES users(id),
+      participant_status TEXT        NOT NULL DEFAULT 'invited',
+      invited_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      joined_at          TIMESTAMPTZ,
+      left_at            TIMESTAMPTZ
+    )
+  `);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_call_participant
+    ON call_participants (call_id, user_id)
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_cp_call_id ON call_participants(call_id)`
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_cp_user_id ON call_participants(user_id)`
+  );
+
+  // call_events — immutable audit trail for every state transition
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS call_events (
+      id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      call_id        UUID        NOT NULL REFERENCES calls(id),
+      actor_user_id  UUID        REFERENCES users(id),
+      event_type     TEXT        NOT NULL,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      metadata       JSONB
+    )
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_ce_call_id ON call_events(call_id)`
+  );
+}
+
+ensureCallTables().catch((err) => {
+  console.error('[calls] Failed to ensure call tables:', err);
 });
 
-router.post('/token', async (req, res) => {
+// ─── Minimal queryable interface (works for both Pool and PoolClient) ─────────
+
+interface Queryable {
+  query(text: string, values?: unknown[]): Promise<{ rows: any[] }>;
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+async function insertEvent(
+  db: Queryable,
+  callId: string,
+  actorUserId: string | null,
+  eventType: string,
+  metadata?: object
+): Promise<void> {
+  await db.query(
+    `INSERT INTO call_events (id, call_id, actor_user_id, event_type, metadata)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [randomUUID(), callId, actorUserId, eventType, metadata ? JSON.stringify(metadata) : null]
+  );
+}
+
+async function fetchCallWithParticipants(callId: string) {
+  const { rows: callRows } = await pool.query(
+    `SELECT * FROM calls WHERE id = $1`, [callId]
+  );
+  if (!callRows.length) return null;
+  const { rows: participants } = await pool.query(
+    `SELECT cp.*, u.full_name, u.phone
+     FROM call_participants cp
+     JOIN users u ON u.id = cp.user_id
+     WHERE cp.call_id = $1
+     ORDER BY cp.invited_at`,
+    [callId]
+  );
+  return { ...callRows[0], participants };
+}
+
+function formatParticipant(p: any) {
+  return {
+    userId:            p.user_id,
+    fullName:          p.full_name ?? null,
+    phone:             p.phone,
+    participantStatus: p.participant_status,
+    invitedAt:         p.invited_at,
+    joinedAt:          p.joined_at  ?? null,
+    leftAt:            p.left_at    ?? null,
+  };
+}
+
+function formatCall(c: any) {
+  if (!c) return null;
+  return {
+    id:           c.id,
+    callType:     c.call_type,
+    status:       c.status,
+    createdBy:    c.created_by,
+    createdAt:    c.created_at,
+    ringingAt:    c.ringing_at   ?? null,
+    connectedAt:  c.connected_at ?? null,
+    endedAt:      c.ended_at     ?? null,
+    endedBy:      c.ended_by     ?? null,
+    participants: (c.participants ?? []).map(formatParticipant),
+  };
+}
+
+// ─── Validation schemas ───────────────────────────────────────────────────────
+
+const CreateCallSchema = z.object({
+  callType:       z.enum(['audio', 'video']),
+  participantIds: z.array(z.string().uuid()).min(1).max(50),
+});
+
+const AddParticipantSchema = z.object({
+  userId: z.string().uuid(),
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls  —  create a new call
+//
+// IMPORTANT: history and token routes are registered below BEFORE /:id so that
+// the string literals "history" and "token" are not matched as call IDs.
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/', requireAuth, async (req, res) => {
+  const parsed = CreateCallSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request', issues: parsed.error.issues });
+    return;
+  }
+
+  const { callType, participantIds } = parsed.data;
+  const callerId = req.user!.userId;
+
+  // Deduplicate and remove caller from the invited list
+  const uniqueInvitees = [...new Set(participantIds)].filter((id) => id !== callerId);
+  if (uniqueInvitees.length === 0) {
+    res.status(400).json({ error: 'At least one other participant is required' });
+    return;
+  }
+
+  // Verify all invited users exist
+  const { rows: foundUsers } = await pool.query(
+    'SELECT id FROM users WHERE id = ANY($1::uuid[])',
+    [uniqueInvitees]
+  );
+  if (foundUsers.length !== uniqueInvitees.length) {
+    res.status(404).json({ error: 'One or more invited users not found' });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const callId = randomUUID();
+
+    await client.query(
+      `INSERT INTO calls (id, call_type, status, created_by)
+       VALUES ($1, $2, 'calling', $3)`,
+      [callId, callType, callerId]
+    );
+
+    // Caller is immediately joined
+    await client.query(
+      `INSERT INTO call_participants (id, call_id, user_id, participant_status, joined_at)
+       VALUES ($1, $2, $3, 'joined', NOW())`,
+      [randomUUID(), callId, callerId]
+    );
+
+    // Invitees start as invited
+    for (const inviteeId of uniqueInvitees) {
+      await client.query(
+        `INSERT INTO call_participants (id, call_id, user_id, participant_status)
+         VALUES ($1, $2, $3, 'invited')`,
+        [randomUUID(), callId, inviteeId]
+      );
+    }
+
+    await insertEvent(client, callId, callerId, 'call_created');
+    for (const inviteeId of uniqueInvitees) {
+      await insertEvent(client, callId, callerId, 'participant_invited', { invitedUserId: inviteeId });
+    }
+
+    await client.query('COMMIT');
+
+    const callData = await fetchCallWithParticipants(callId);
+    res.status(201).json({ call: formatCall(callData) });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[POST /api/calls]', err);
+    res.status(500).json({ error: 'Failed to create call' });
+  } finally {
+    client.release();
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /api/calls/history  — MUST be registered before /:id
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.get('/history', requireAuth, async (req, res) => {
+  const userId = req.user!.userId;
+
+  const { rows } = await pool.query(
+    `SELECT
+       c.id AS call_id,
+       c.call_type,
+       c.status,
+       c.created_by,
+       c.created_at,
+       c.ringing_at,
+       c.connected_at,
+       c.ended_at,
+       my_p.participant_status AS my_status,
+       EXTRACT(EPOCH FROM (c.ended_at - c.connected_at))::int AS duration_seconds
+     FROM calls c
+     JOIN call_participants my_p ON my_p.call_id = c.id AND my_p.user_id = $1
+     ORDER BY c.created_at DESC
+     LIMIT 100`,
+    [userId]
+  );
+
+  // Bulk-fetch participants for all returned calls
+  const callIds = rows.map((r) => r.call_id);
+  let participantsByCall: Record<string, any[]> = {};
+  if (callIds.length > 0) {
+    const { rows: allParts } = await pool.query(
+      `SELECT cp.call_id, cp.user_id, cp.participant_status,
+              cp.invited_at, cp.joined_at, cp.left_at,
+              u.full_name, u.phone
+       FROM call_participants cp
+       JOIN users u ON u.id = cp.user_id
+       WHERE cp.call_id = ANY($1::uuid[])`,
+      [callIds]
+    );
+    for (const p of allParts) {
+      (participantsByCall[p.call_id] ??= []).push(p);
+    }
+  }
+
+  const calls = rows.map((row) => {
+    const direction = row.created_by === userId ? 'outgoing' : 'incoming';
+    // Missed: I was still ringing/invited when the caller cancelled
+    const effectiveStatus =
+      direction === 'incoming' &&
+      row.status === 'cancelled' &&
+      ['invited', 'ringing'].includes(row.my_status)
+        ? 'missed'
+        : row.status;
+
+    return {
+      callId:          row.call_id,
+      callType:        row.call_type,
+      status:          row.status,
+      effectiveStatus,
+      direction,
+      myStatus:        row.my_status,
+      createdAt:       row.created_at,
+      connectedAt:     row.connected_at ?? null,
+      endedAt:         row.ended_at     ?? null,
+      durationSeconds: row.duration_seconds ?? null,
+      participants:    (participantsByCall[row.call_id] ?? []).map(formatParticipant),
+    };
+  });
+
+  res.json({ calls });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /api/calls/:id  —  call detail (participant-gated)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.get('/:id', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const callData = await fetchCallWithParticipants(callId);
+  if (!callData) {
+    res.status(404).json({ error: 'Call not found' });
+    return;
+  }
+
+  const isParticipant = callData.participants.some((p: any) => p.user_id === userId);
+  if (!isParticipant) {
+    res.status(403).json({ error: 'Forbidden — you are not a participant in this call' });
+    return;
+  }
+
+  res.json({ call: formatCall(callData) });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/ringing  —  record that an invited participant is ringing
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/ringing', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status, ringing_at FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  if (!['calling', 'ringing'].includes(call.status)) {
+    res.status(409).json({ error: 'Call is not in a ringable state' });
+    return;
+  }
+
+  const { rows: partRows } = await pool.query(
+    `SELECT participant_status FROM call_participants
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, userId]
+  );
+  if (!partRows.length || !['invited', 'ringing'].includes(partRows[0].participant_status)) {
+    res.status(403).json({ error: 'Forbidden — not an invited participant' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE call_participants SET participant_status = 'ringing'
+     WHERE call_id = $1 AND user_id = $2 AND participant_status = 'invited'`,
+    [callId, userId]
+  );
+
+  if (!call.ringing_at) {
+    await pool.query(
+      `UPDATE calls SET status = 'ringing', ringing_at = NOW()
+       WHERE id = $1 AND ringing_at IS NULL`,
+      [callId]
+    );
+  }
+
+  await insertEvent(pool, callId, userId, 'participant_ringing');
+  res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/accept
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/accept', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  // Allow accepting while calling, ringing, or already connected.
+  // In a group call the call transitions to 'connected' as soon as the first
+  // invitee accepts; remaining invited participants must still be able to join.
+  if (!['calling', 'ringing', 'connected'].includes(call.status)) {
+    res.status(409).json({ error: 'Call cannot be accepted in its current state' });
+    return;
+  }
+
+  const { rows: partRows } = await pool.query(
+    `SELECT participant_status FROM call_participants
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, userId]
+  );
+  if (!partRows.length || !['invited', 'ringing'].includes(partRows[0].participant_status)) {
+    res.status(403).json({ error: 'Forbidden — not an invited participant' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE call_participants SET participant_status = 'joined', joined_at = NOW()
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, userId]
+  );
+
+  // Transition to connected — use COALESCE so we never overwrite an existing timestamp
+  await pool.query(
+    `UPDATE calls SET status = 'connected', connected_at = COALESCE(connected_at, NOW())
+     WHERE id = $1`,
+    [callId]
+  );
+
+  await insertEvent(pool, callId, userId, 'participant_accepted');
+  await insertEvent(pool, callId, userId, 'call_connected');
+
+  const callData = await fetchCallWithParticipants(callId);
+  res.json({ call: formatCall(callData) });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/decline
+// Group calls: one decline does NOT kill the whole call unless everyone declines.
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/decline', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status, created_by FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  // Allow declining while calling, ringing, or already connected.
+  // In a group call the call becomes 'connected' as soon as one invitee accepts;
+  // others who have not yet responded must still be able to decline.
+  if (!['calling', 'ringing', 'connected'].includes(call.status)) {
+    res.status(409).json({ error: 'Call cannot be declined in its current state' });
+    return;
+  }
+
+  const { rows: partRows } = await pool.query(
+    `SELECT participant_status FROM call_participants
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, userId]
+  );
+  if (!partRows.length || !['invited', 'ringing'].includes(partRows[0].participant_status)) {
+    res.status(403).json({ error: 'Forbidden — not an invited participant or already responded' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE call_participants SET participant_status = 'declined'
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, userId]
+  );
+  await insertEvent(pool, callId, userId, 'participant_declined');
+
+  // Close the call only if no non-creator participant is still active or pending
+  const { rows: activeRows } = await pool.query(
+    `SELECT COUNT(*)::int AS cnt FROM call_participants
+     WHERE call_id = $1
+       AND user_id  != $2
+       AND participant_status IN ('invited', 'ringing', 'joined', 'accepted')`,
+    [callId, call.created_by]
+  );
+  if (activeRows[0].cnt === 0 && ['calling', 'ringing'].includes(call.status)) {
+    await pool.query(
+      `UPDATE calls SET status = 'declined', ended_at = NOW() WHERE id = $1`, [callId]
+    );
+    await insertEvent(pool, callId, userId, 'call_declined');
+  }
+
+  res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/cancel  —  creator cancels before first acceptance
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/cancel', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status, created_by FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  if (call.created_by !== userId) {
+    res.status(403).json({ error: 'Forbidden — only the call creator can cancel' });
+    return;
+  }
+  if (!['calling', 'ringing'].includes(call.status)) {
+    res.status(409).json({ error: 'Can only cancel a call that has not yet connected' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE calls SET status = 'cancelled', ended_at = NOW(), ended_by = $2
+     WHERE id = $1`,
+    [callId, userId]
+  );
+  await insertEvent(pool, callId, userId, 'call_cancelled');
+  res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/end  —  end call (any active participant)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/end', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  if (!['calling', 'ringing', 'connected'].includes(call.status)) {
+    res.status(409).json({ error: 'Call is already ended' });
+    return;
+  }
+
+  const { rows: partRows } = await pool.query(
+    'SELECT id FROM call_participants WHERE call_id = $1 AND user_id = $2',
+    [callId, userId]
+  );
+  if (!partRows.length) {
+    res.status(403).json({ error: 'Forbidden — not a participant in this call' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE calls SET status = 'completed', ended_at = NOW(), ended_by = $2
+     WHERE id = $1`,
+    [callId, userId]
+  );
+  // Mark all still-active participants as left
+  await pool.query(
+    `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
+     WHERE call_id = $1 AND participant_status IN ('joined', 'accepted', 'invited', 'ringing')`,
+    [callId]
+  );
+  await insertEvent(pool, callId, userId, 'call_completed');
+  res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/leave  —  leave a group call (others continue)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/leave', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  if (!['calling', 'ringing', 'connected'].includes(call.status)) {
+    res.status(409).json({ error: 'Call is already ended' });
+    return;
+  }
+
+  const { rows: partRows } = await pool.query(
+    `SELECT participant_status FROM call_participants
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, userId]
+  );
+  if (!partRows.length || ['left', 'declined', 'removed'].includes(partRows[0].participant_status)) {
+    res.status(409).json({ error: 'Not an active participant' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, userId]
+  );
+  await insertEvent(pool, callId, userId, 'participant_left');
+
+  // If ≤1 active participant remains (joined or accepted), auto-complete the call
+  const { rows: activeRows } = await pool.query(
+    `SELECT COUNT(*)::int AS cnt FROM call_participants
+     WHERE call_id = $1 AND participant_status IN ('joined', 'accepted')`,
+    [callId]
+  );
+  if (activeRows[0].cnt <= 1) {
+    await pool.query(
+      `UPDATE calls SET status = 'completed', ended_at = NOW(), ended_by = $2
+       WHERE id = $1`,
+      [callId, userId]
+    );
+    await pool.query(
+      `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
+       WHERE call_id = $1 AND participant_status IN ('joined', 'accepted', 'invited', 'ringing')`,
+      [callId]
+    );
+    await insertEvent(pool, callId, userId, 'call_completed');
+  }
+
+  res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/participants  —  add participant during call (host only)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/participants', requireAuth, async (req, res) => {
+  const { id: callId } = req.params;
+  const userId = req.user!.userId;
+
+  const parsed = AddParticipantSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request', issues: parsed.error.issues });
+    return;
+  }
+  const { userId: newUserId } = parsed.data;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status, created_by FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  if (call.created_by !== userId) {
+    res.status(403).json({ error: 'Forbidden — only the call host can add participants' });
+    return;
+  }
+  if (call.status !== 'connected') {
+    res.status(409).json({ error: 'Can only add participants to a connected call' });
+    return;
+  }
+
+  const { rows: userRows } = await pool.query(
+    'SELECT id FROM users WHERE id = $1', [newUserId]
+  );
+  if (!userRows.length) { res.status(404).json({ error: 'User not found' }); return; }
+
+  const { rows: existingPart } = await pool.query(
+    `SELECT participant_status FROM call_participants
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, newUserId]
+  );
+
+  if (existingPart.length && existingPart[0].participant_status !== 'removed') {
+    res.status(409).json({ error: 'User is already a participant in this call' });
+    return;
+  }
+
+  // Re-invite if previously removed, otherwise insert fresh
+  if (existingPart.length) {
+    await pool.query(
+      `UPDATE call_participants
+       SET participant_status = 'invited', invited_at = NOW(), left_at = NULL
+       WHERE call_id = $1 AND user_id = $2`,
+      [callId, newUserId]
+    );
+  } else {
+    await pool.query(
+      `INSERT INTO call_participants (id, call_id, user_id, participant_status)
+       VALUES ($1, $2, $3, 'invited')`,
+      [randomUUID(), callId, newUserId]
+    );
+  }
+
+  await insertEvent(pool, callId, userId, 'participant_added', { addedUserId: newUserId });
+
+  const { rows: newPart } = await pool.query(
+    `SELECT cp.*, u.full_name, u.phone
+     FROM call_participants cp
+     JOIN users u ON u.id = cp.user_id
+     WHERE cp.call_id = $1 AND cp.user_id = $2`,
+    [callId, newUserId]
+  );
+
+  res.status(201).json({ participant: formatParticipant(newPart[0]) });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DELETE /api/calls/:id/participants/:targetId  —  remove participant (host only)
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.delete('/:id/participants/:targetId', requireAuth, async (req, res) => {
+  const { id: callId, targetId } = req.params;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status, created_by FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  if (call.created_by !== userId) {
+    res.status(403).json({ error: 'Forbidden — only the call host can remove participants' });
+    return;
+  }
+  if (targetId === userId) {
+    res.status(400).json({ error: 'Use POST /:id/leave to leave the call yourself' });
+    return;
+  }
+
+  const { rows: partRows } = await pool.query(
+    `SELECT participant_status FROM call_participants
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, targetId]
+  );
+  if (!partRows.length || ['left', 'declined', 'removed'].includes(partRows[0].participant_status)) {
+    res.status(404).json({ error: 'Participant not found or already inactive' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE call_participants SET participant_status = 'removed', left_at = NOW()
+     WHERE call_id = $1 AND user_id = $2`,
+    [callId, targetId]
+  );
+  await insertEvent(pool, callId, userId, 'participant_removed', { removedUserId: targetId });
+  res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/token  —  LiveKit room token  (FIX-008: secured)
+//
+// Now requires authentication. Accepts { callId } and derives identity +
+// room name server-side. Mobile can never choose its own identity or room.
+//
+// Auth flow:
+//   JWT user → callId → verify call_participants membership → issue token
+//
+// Room name: tangiko-call-<callId>  (deterministic, one room per DB call)
+// Identity:  userId  (backend-controlled, never supplied by client)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const TokenRequestSchema = z.object({
+  callId: z.string().uuid(),
+});
+
+router.post('/token', requireAuth, async (req, res) => {
   const parsed = TokenRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid request', issues: parsed.error.issues });
     return;
   }
 
-  const { roomName, participantIdentity, participantName } = parsed.data;
+  const { callId } = parsed.data;
+  const userId = req.user!.userId;
 
-  // ── Dev stub (no credentials configured) ──────────────────────────────────
+  // Verify the call exists and is in an active state
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status FROM calls WHERE id = $1',
+    [callId]
+  );
+  if (!callRows.length) {
+    res.status(404).json({ error: 'Call not found' });
+    return;
+  }
+  const call = callRows[0];
+
+  if (!['calling', 'ringing', 'connected'].includes(call.status)) {
+    res.status(409).json({ error: 'Call is no longer active' });
+    return;
+  }
+
+  // Verify the authenticated user is a participant with a status that permits
+  // media room access (joined = caller, invited/ringing = callee not yet answered).
+  const { rows: partRows } = await pool.query(
+    `SELECT cp.participant_status, u.full_name, u.phone
+     FROM call_participants cp
+     JOIN users u ON u.id = cp.user_id
+     WHERE cp.call_id = $1 AND cp.user_id = $2`,
+    [callId, userId]
+  );
+  if (!partRows.length) {
+    res.status(403).json({ error: 'Forbidden — you are not a participant in this call' });
+    return;
+  }
+  const part = partRows[0];
+  const allowedStatuses = ['joined', 'invited', 'ringing', 'accepted'];
+  if (!allowedStatuses.includes(part.participant_status)) {
+    res.status(403).json({ error: 'Forbidden — your participant status does not permit media access' });
+    return;
+  }
+
+  // Backend derives identity and room name — mobile supplies neither
+  const identity = userId;
+  const participantName = (part.full_name as string | null) ?? (part.phone as string);
+  // Deterministic room name: one LiveKit room per database call
+  const roomName = `tangiko-call-${callId}`;
+
   if (!process.env.LIVEKIT_API_KEY || !process.env.LIVEKIT_API_SECRET) {
     if (process.env.NODE_ENV !== 'production') {
-      // Return a clearly-marked stub token in non-production envs.
       res.json({
-        token:  'dev_stub_token_no_livekit_credentials',
-        wsUrl:  process.env.LIVEKIT_URL ?? 'wss://dev.livekit.example',
-        _stub:  true,
+        token:    'dev_stub_token_no_livekit_credentials',
+        wsUrl:    process.env.LIVEKIT_URL ?? 'wss://dev.livekit.example',
+        roomName,
+        _stub:    true,
       });
       return;
     }
@@ -46,42 +836,33 @@ router.post('/token', async (req, res) => {
     return;
   }
 
-  // ── Real token generation ──────────────────────────────────────────────────
   const grant: VideoGrant = {
     room:           roomName,
     roomJoin:       true,
     canPublish:     true,
     canSubscribe:   true,
-    canPublishData: true,          // needed for DataChannel / notepad sync
+    canPublishData: true,
   };
 
-  const token = new AccessToken(
+  const lkToken = new AccessToken(
     process.env.LIVEKIT_API_KEY,
     process.env.LIVEKIT_API_SECRET,
-    {
-      identity: participantIdentity,
-      name:     participantName,
-      ttl:      '2h',
-    }
+    { identity, name: participantName, ttl: '2h' }
   );
-  token.addGrant(grant);
+  lkToken.addGrant(grant);
 
   const wsUrl = process.env.LIVEKIT_URL;
-
-  // Validate wsUrl: must be set and must use ws: or wss: scheme.
   const wsUrlValid = (() => {
     if (!wsUrl) return false;
     try {
       const { protocol } = new URL(wsUrl);
       return protocol === 'ws:' || protocol === 'wss:';
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   })();
 
   if (!wsUrlValid) {
     console.error(
-      `[calls/token] LIVEKIT_URL is ${wsUrl ? `invalid or unsupported protocol ("${wsUrl}")` : 'not set'} — cannot return a usable wsUrl to the client`,
+      `[calls/token] LIVEKIT_URL is ${wsUrl ? `invalid ("${wsUrl}")` : 'not set'}`
     );
     if (process.env.NODE_ENV === 'production') {
       res.status(503).json({ error: 'LiveKit server URL not configured or is invalid' });
@@ -90,8 +871,9 @@ router.post('/token', async (req, res) => {
   }
 
   res.json({
-    token:  await token.toJwt(),
-    wsUrl:  wsUrlValid ? wsUrl! : 'wss://your-livekit-server.example',
+    token:    await lkToken.toJwt(),
+    wsUrl:    wsUrlValid ? wsUrl! : 'wss://your-livekit-server.example',
+    roomName,
   });
 });
 

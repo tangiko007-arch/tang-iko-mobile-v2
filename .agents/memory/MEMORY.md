@@ -3,3 +3,4 @@
 - [TangIKO DB column types](tangiko-db-types.md) — users.id and emergency_requests.id are UUID (not text); FK columns must use UUID type
 - [TangIKO booking feature](tangiko-booking-feature.md) — interpreters + bookings tables, seeded interpreters, booking API routes, mobile screen
 - [TangIKO backend config](tangiko-backend-config.md) — Express body limit 10mb (for base64 avatars); GET /api/user/me endpoint in user.ts; isAdminPhone helper in both auth.ts and user.ts
+- [TangIKO call lifecycle](tangiko-call-lifecycle.md) — DB schema, status model, and correctness rules for calls/participants/events
