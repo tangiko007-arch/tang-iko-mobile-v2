@@ -1,0 +1,759 @@
+# FULL PROJECT AUDIT — READ ONLY — DO NOT MODIFY ANYTHING
+
+I need you to perform a **complete technical audit of this existing React Native + Expo project** so another senior developer can fully understand the project before we make any further changes.
+
+## CRITICAL RULE
+
+**DO NOT modify, create, delete, rename, move, format, refactor, install, uninstall, upgrade, downgrade, or regenerate ANY file, dependency, database table, configuration, secret, or code.**
+
+This task is **READ-ONLY ANALYSIS**.
+
+Do not attempt to fix any problem you discover.
+
+Your only job is to inspect the project and produce a detailed report.
+
+---
+
+# 1. PROJECT OVERVIEW
+
+Determine and report:
+
+* App/project name
+* What the application appears to do
+* React Native version
+* Expo SDK version
+* Node.js version
+* TypeScript or JavaScript
+* Package manager being used
+* Development/build commands
+* Whether this is Expo Managed, Development Build, Prebuild, or Bare workflow
+* Whether Expo Router or React Navigation is being used
+* Android configuration
+* iOS configuration if present
+* Web/PWA configuration if present
+* EAS configuration if present
+* Replit-specific configuration
+
+Explain the overall architecture in simple language.
+
+---
+
+# 2. COMPLETE FILE/FOLDER MAP
+
+Print the important project structure.
+
+Example:
+
+```text
+/
+├── app/
+├── src/
+│   ├── components/
+│   ├── screens/
+│   ├── services/
+│   ├── hooks/
+│   ├── store/
+│   └── ...
+├── assets/
+├── package.json
+├── app.json
+├── eas.json
+└── ...
+```
+
+Do not dump irrelevant generated folders such as:
+
+* node_modules
+* .git
+* build
+* dist
+* .expo
+
+For every important directory, briefly explain its purpose.
+
+---
+
+# 3. PACKAGE AND DEPENDENCY AUDIT
+
+Inspect `package.json` and report ALL important dependencies grouped into:
+
+* Expo
+* React / React Native
+* Navigation
+* State management
+* Authentication
+* Database
+* API/networking
+* Storage
+* Notifications
+* Camera/media
+* Audio/video
+* Calling/WebRTC
+* UI libraries
+* Animation
+* Forms
+* Validation
+* Native modules
+* Testing
+* Development/build tools
+* Other important packages
+
+For each important dependency, report its installed version.
+
+Identify:
+
+* Possible incompatible versions
+* Duplicate libraries serving the same purpose
+* Deprecated packages
+* Packages that may conflict with the installed Expo SDK
+* Native packages requiring special Expo configuration
+
+**Do not fix or upgrade anything.**
+
+---
+
+# 4. NAVIGATION MAP
+
+Determine exactly how navigation works.
+
+Report every discovered route/screen.
+
+Show the navigation hierarchy, for example:
+
+```text
+Root
+├── Splash
+├── Welcome
+├── Authentication
+│   ├── Register
+│   ├── OTP
+│   └── Login
+└── Main App
+    ├── Home
+    ├── Profile
+    └── Settings
+```
+
+For every screen include:
+
+* Route/path
+* Source file
+* How the user gets there
+* Where the screen can navigate next
+* Authentication requirements
+* Route parameters
+* Any obvious navigation problem
+
+Also identify:
+
+* Dead routes
+* Duplicate routes
+* Missing screens
+* Broken imports
+* Incorrect redirects
+* Navigation loops
+
+Do not repair them.
+
+---
+
+# 5. SCREEN INVENTORY
+
+Find every user-facing screen.
+
+Create a table:
+
+| Screen | File | Purpose | Status |
+| ------ | ---- | ------- | ------ |
+
+Use statuses such as:
+
+* Implemented
+* Partial
+* Placeholder
+* Possibly Broken
+* Unused
+
+Then describe the intended user journey from opening the app through the major features.
+
+---
+
+# 6. COMPONENT SYSTEM
+
+Identify reusable components including:
+
+* Buttons
+* Inputs
+* Cards
+* Modals
+* Headers
+* Navigation components
+* Forms
+* Lists
+* Loading indicators
+* Error states
+* Media components
+* Call components
+
+Explain whether screens reuse components consistently or whether there is substantial duplicated UI code.
+
+---
+
+# 7. DESIGN SYSTEM
+
+Identify:
+
+* Brand colors
+* Fonts
+* Typography
+* Spacing
+* Border radius
+* Shadows
+* Icons
+* Images
+* Logos
+* Theme implementation
+* Light/dark mode support
+
+Tell me where these values are defined.
+
+Do not redesign anything.
+
+---
+
+# 8. STATE MANAGEMENT
+
+Determine how application state is handled.
+
+Look for:
+
+* Context
+* Redux
+* Zustand
+* MobX
+* React Query/TanStack Query
+* Local component state
+* AsyncStorage
+* SecureStore
+* Other mechanisms
+
+Explain what information is stored globally and locally.
+
+Identify potentially conflicting or duplicated state systems.
+
+---
+
+# 9. AUTHENTICATION
+
+Trace authentication from beginning to end.
+
+Report:
+
+* Registration flow
+* Login flow
+* OTP flow if present
+* Password handling
+* Session/token storage
+* Refresh mechanism
+* Logout
+* Forgot password
+* Reset password
+* Route protection
+* Authentication persistence after app restart
+
+Show the complete authentication flow as:
+
+```text
+User Action
+→ Screen
+→ Function
+→ API Request
+→ Response
+→ State Update
+→ Storage
+→ Navigation
+```
+
+Identify incomplete or suspicious areas.
+
+Do not fix them.
+
+---
+
+# 10. BACKEND/API MAP
+
+Find every API request made by the mobile application.
+
+Create a table:
+
+| Method | Endpoint | Called From | Purpose | Auth Required |
+| ------ | -------- | ----------- | ------- | ------------- |
+
+Identify:
+
+* API base URL
+* Environment configuration
+* API client
+* Interceptors
+* Authorization headers
+* Token refresh
+* Error handling
+* Retry behavior
+
+If backend code exists inside this Replit project, audit it separately.
+
+---
+
+# 11. BACKEND ARCHITECTURE
+
+If a backend exists, report:
+
+* Backend language/framework
+* Entry point
+* Routes
+* Controllers
+* Services
+* Middleware
+* Repositories
+* Authentication
+* Validation
+* Database connection
+* Error handling
+* Background jobs
+* WebSockets/realtime functionality
+
+Show the backend folder architecture.
+
+---
+
+# 12. DATABASE
+
+Determine what database is being used.
+
+Examples:
+
+* PostgreSQL
+* Supabase
+* Firebase
+* Replit PostgreSQL
+* SQLite
+* Other
+
+If database schema/migrations exist, list all discovered tables.
+
+For each table report:
+
+* Table name
+* Purpose
+* Important columns
+* Primary key
+* Foreign keys
+* Relationships
+
+Do not run migrations.
+
+Do not modify the database.
+
+---
+
+# 13. EXTERNAL SERVICES
+
+Identify all external services/integrations.
+
+Examples:
+
+* Firebase
+* Supabase
+* Twilio
+* Resend
+* LiveKit
+* Agora
+* Stripe
+* Paystack
+* Cloudinary
+* S3
+* Google APIs
+* Expo Push Notifications
+
+For each service explain:
+
+* What it is being used for
+* Where integration code exists
+* Whether configuration appears complete
+* Any obvious missing integration
+
+Never print secret values.
+
+---
+
+# 14. ENVIRONMENT VARIABLES & SECRETS
+
+List ONLY the **names** of environment variables the project expects.
+
+Example:
+
+```text
+EXPO_PUBLIC_API_URL
+FIREBASE_PROJECT_ID
+...
+```
+
+NEVER output:
+
+* API keys
+* passwords
+* tokens
+* private keys
+* secret values
+
+Report whether each expected variable appears configured or missing, without revealing its value.
+
+---
+
+# 15. NOTIFICATIONS
+
+If notifications exist, trace:
+
+```text
+Permission
+→ Device token
+→ Backend registration
+→ Notification creation
+→ Push delivery
+→ App handling
+→ Navigation
+```
+
+Identify whether notifications work in:
+
+* Foreground
+* Background
+* Terminated state
+
+Do not modify configuration.
+
+---
+
+# 16. NATIVE DEVICE FEATURES
+
+Identify every native capability used or planned:
+
+* Camera
+* Microphone
+* Contacts
+* Notifications
+* Location
+* Bluetooth
+* Background execution
+* File access
+* Screen capture
+* Screen sharing
+* Audio
+* Video
+* Calling
+* Biometrics
+
+Report the related Expo/native packages and permissions.
+
+---
+
+# 17. REALTIME / CALLING ARCHITECTURE
+
+If the app contains messaging, calling, WebRTC, LiveKit, sockets, or other realtime functionality, inspect it thoroughly.
+
+Explain:
+
+```text
+Caller
+→ Backend
+→ Signaling
+→ Receiver
+→ Incoming call
+→ Accept/Decline
+→ Media connection
+→ End call
+```
+
+Identify implemented versus placeholder functionality.
+
+---
+
+# 18. ERROR HANDLING
+
+Find how the project handles:
+
+* API failures
+* Network loss
+* Authentication expiry
+* Validation errors
+* Loading states
+* Empty states
+* Permission denial
+* Unexpected crashes
+
+Identify inconsistencies.
+
+---
+
+# 19. CURRENT PROBLEMS
+
+Based strictly on the code, produce three categories.
+
+### CRITICAL
+
+Problems likely to prevent the application from functioning or building.
+
+### IMPORTANT
+
+Problems that can cause incorrect behavior.
+
+### IMPROVEMENTS
+
+Non-critical architecture/code-quality issues.
+
+For every problem provide:
+
+* Problem
+* File(s)
+* Why it is a problem
+* Feature affected
+* Recommended future solution
+
+Again:
+
+**DO NOT IMPLEMENT THE SOLUTION.**
+
+---
+
+# 20. WORKING FEATURES
+
+This section is extremely important.
+
+Identify features that appear correctly implemented and should **NOT be unnecessarily changed**.
+
+Create:
+
+```text
+PROTECTED / WORKING AREAS
+1.
+2.
+3.
+...
+```
+
+We want future agents to avoid breaking working functionality.
+
+---
+
+# 21. INCOMPLETE FEATURES
+
+Identify:
+
+* TODO comments
+* FIXME comments
+* Placeholder screens
+* Mock data
+* Simulated API calls
+* Hard-coded test data
+* Temporary authentication
+* Fake OTPs
+* Disabled functionality
+* Unfinished backend endpoints
+* Missing UI connections
+
+Report the exact relevant files.
+
+---
+
+# 22. CODE QUALITY / TECHNICAL DEBT
+
+Look for:
+
+* Very large files
+* Duplicate logic
+* Duplicate components
+* Circular dependencies
+* Dead code
+* Unused dependencies
+* Hard-coded URLs
+* Hard-coded credentials
+* Excessive `any`
+* Missing TypeScript types
+* Race conditions
+* State synchronization problems
+* Navigation inconsistencies
+* Poor error handling
+
+Do not refactor.
+
+---
+
+# 23. BUILD HEALTH
+
+Without changing the project, run only safe diagnostic commands that are appropriate for the existing setup.
+
+Examples may include:
+
+```bash
+npx expo-doctor
+npx tsc --noEmit
+```
+
+and the project's existing lint/test commands if configured.
+
+Do not automatically install missing dependencies.
+
+Do not upgrade Expo.
+
+Do not modify configuration to make tests pass.
+
+Report the exact results.
+
+---
+
+# 24. GIT / CURRENT CHANGE STATUS
+
+If Git is available, report:
+
+* Current branch
+* Modified files
+* Untracked important files
+
+Do not commit.
+
+Do not checkout another branch.
+
+Do not reset anything.
+
+---
+
+# 25. FINAL ARCHITECTURE SUMMARY
+
+Produce a concise architecture diagram such as:
+
+```text
+React Native / Expo App
+        ↓
+Navigation
+        ↓
+Screens
+        ↓
+State / Services
+        ↓
+API Client
+        ↓
+Backend
+        ↓
+Database
+
+External:
+├── Authentication
+├── Notifications
+├── Realtime
+└── Other Services
+```
+
+Adapt this to the actual project.
+
+---
+
+# 26. FINAL HEALTH SCORE
+
+Score each area from 0–10:
+
+| Area                 | Score | Reason |
+| -------------------- | ----: | ------ |
+| Project Structure    |   /10 |        |
+| Expo Configuration   |   /10 |        |
+| Navigation           |   /10 |        |
+| UI                   |   /10 |        |
+| Authentication       |   /10 |        |
+| API Integration      |   /10 |        |
+| Backend              |   /10 |        |
+| Database             |   /10 |        |
+| State Management     |   /10 |        |
+| Native Features      |   /10 |        |
+| Build Stability      |   /10 |        |
+| Production Readiness |   /10 |        |
+
+Then give an overall score out of 100.
+
+---
+
+# 27. RECOMMENDED REPAIR ORDER
+
+Without changing anything, tell me the safest order in which another developer should repair the project.
+
+Use:
+
+```text
+PHASE 1 — Critical foundation
+PHASE 2 — Authentication
+PHASE 3 — Navigation
+PHASE 4 — Backend/API
+PHASE 5 — Core features
+PHASE 6 — Native functionality
+PHASE 7 — UI polish
+PHASE 8 — Production/build verification
+```
+
+Change the phases if the actual project requires a different order.
+
+For each phase identify the specific problems that belong there.
+
+---
+
+# 28. MOST IMPORTANT: HANDOFF REPORT
+
+Finish with a section titled:
+
+# HANDOFF TO CHATGPT
+
+This section must contain everything another developer needs to continue helping me without having direct knowledge of previous development conversations.
+
+Include:
+
+1. What the app does
+2. Technology stack
+3. Expo version
+4. Architecture
+5. Folder structure
+6. Navigation architecture
+7. Screen inventory
+8. Authentication architecture
+9. Backend architecture
+10. Database architecture
+11. API architecture
+12. External services
+13. Native functionality
+14. What currently works
+15. What is currently broken
+16. What is incomplete
+17. Top 10 technical problems
+18. Files most likely involved in those problems
+19. Recommended repair sequence
+20. Anything dangerous another coding agent must NOT change
+
+Make this section detailed enough that I can **copy the entire HANDOFF TO CHATGPT section and give it to ChatGPT for the next stage.**
+
+---
+
+## ABSOLUTE STOP CONDITION
+
+Once the audit and HANDOFF TO CHATGPT report are complete:
+
+**STOP.**
+
+Do not:
+
+* implement fixes
+* modify code
+* install packages
+* upgrade packages
+* create migrations
+* change environment variables
+* redesign screens
+* refactor
+* continue into another task
+
+This is a **READ-ONLY PROJECT DISCOVERY TASK ONLY**.

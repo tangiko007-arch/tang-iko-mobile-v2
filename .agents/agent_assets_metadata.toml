@@ -1,0 +1,9 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "JxOcuawJ7iNHWA8ccaPX0"
+uri = "file://TANG_IKO_AUDIT_2026-08-16.md"
+type = "text"
+title = "Tang Ikô — Full Project Audit (2026-08-16)"
+description = "28-section read-only audit covering every screen, API route, mock/real data source, TypeScript errors, build health, security issues, and a full developer handoff brief."
