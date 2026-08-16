@@ -1,0 +1,501 @@
+# TANG FIX-008A — WIRE CALL INITIATION TO REAL CALL ID
+
+## OBJECTIVE
+
+Complete the missing connection between the existing call buttons and the FIX-007/FIX-008 real calling architecture.
+
+The new call screen expects:
+
+```text
+callId
+```
+
+but existing navigation may still use legacy parameters such as:
+
+```text
+roomName
+participantName
+participantIdentity
+```
+
+Fix every real call entry point so that:
+
+```text
+User taps Audio/Video
+→ POST /api/calls
+→ PostgreSQL creates real call
+→ backend returns callId
+→ app navigates to /call/room with callId
+→ room.tsx loads that database call
+→ fetches authorized LiveKit token
+→ connects to tangiko-call-<callId>
+```
+
+Do NOT generate a LiveKit room name on the mobile client.
+
+---
+
+# PART 1 — FIND EVERY CALL ENTRY POINT
+
+Search the entire mobile project for:
+
+```text
+/call/room
+```
+
+and for references to:
+
+```text
+roomName
+participantName
+participantIdentity
+callType
+Audio Call
+Video Call
+```
+
+Identify every UI that can initiate a call.
+
+Likely areas include:
+
+```text
+app/(tabs)/contacts.tsx
+app/(tabs)/index.tsx
+```
+
+but inspect the complete project.
+
+Do not fix unrelated navigation.
+
+---
+
+# PART 2 — USE THE REAL CALL API
+
+Use:
+
+```text
+artifacts/tang-iko-mobile/services/callApi.ts
+```
+
+created in FIX-007.
+
+Audio:
+
+```ts
+createCall({
+  callType: 'audio',
+  participantIds: [targetUserId]
+})
+```
+
+Video:
+
+```ts
+createCall({
+  callType: 'video',
+  participantIds: [targetUserId]
+})
+```
+
+Caller identity must NOT be supplied by the mobile client.
+
+The backend derives caller from the authenticated JWT.
+
+---
+
+# PART 3 — USE REAL USER UUID
+
+The recipient passed to `participantIds` must be:
+
+```text
+users.id
+```
+
+not:
+
+* contacts.id
+* phone number
+* display name
+* mock identifier
+
+Inspect the contacts API response.
+
+If a contact currently does not expose the associated real `users.id`, make the smallest backend/mobile correction required.
+
+Do not redesign contacts.
+
+---
+
+# PART 4 — AUDIO CALL FLOW
+
+Required:
+
+```text
+Tap Audio
+→ disable repeat taps
+→ createCall(audio, real recipient user UUID)
+→ backend returns authoritative call
+→ read returned call.id
+→ navigate to /call/room
+→ params: { callId }
+```
+
+If call creation fails:
+
+* do not navigate
+* restore button state
+* show a clear user-facing error
+
+---
+
+# PART 5 — VIDEO CALL FLOW
+
+Same process:
+
+```text
+Tap Video
+→ createCall(video, real recipient user UUID)
+→ call.id
+→ /call/room?callId=<uuid>
+```
+
+Do not pass a client-generated roomName.
+
+---
+
+# PART 6 — DOUBLE-TAP PROTECTION
+
+While `createCall()` is in progress:
+
+* disable Audio/Video call actions for that target
+* prevent multiple simultaneous `POST /api/calls` requests from one tap sequence
+
+A rapid double tap must not create duplicate calls.
+
+---
+
+# PART 7 — SELF-CALL PROTECTION
+
+Verify the backend already prevents caller from being included in `participantIds`.
+
+If the UI can somehow target the current user, block it gracefully.
+
+Backend protection remains authoritative.
+
+---
+
+# PART 8 — ROOM SCREEN PARAMETER
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/call/room.tsx
+```
+
+Confirm the real native path reads:
+
+```text
+callId
+```
+
+from Expo Router.
+
+It must then:
+
+```text
+getCall(callId)
+→ obtain callType from database
+→ fetchCallToken(callId)
+```
+
+Do not trust route-supplied call type over the database record.
+
+---
+
+# PART 9 — LIVEKIT ROOM NAME
+
+Confirm mobile does NOT create:
+
+```text
+tangiko-call-...
+```
+
+itself.
+
+The authoritative path remains:
+
+```text
+callId
+→ POST /api/calls/token
+→ backend derives roomName
+→ response returns roomName + token + wsUrl
+```
+
+---
+
+# PART 10 — LEGACY ROUTES
+
+Inspect:
+
+```text
+app/room/[id].tsx
+```
+
+and any other old call route.
+
+Determine whether anything still navigates there.
+
+Do NOT delete it automatically.
+
+Report whether it is still used.
+
+---
+
+# PART 11 — DATABASE PROOF
+
+Using two real/dev users A and B:
+
+### Audio
+
+```text
+A taps Audio on B
+```
+
+Verify:
+
+```text
+calls:
+call_type = audio
+created_by = A
+status = calling
+```
+
+and:
+
+```text
+call_participants:
+A = joined
+B = invited
+```
+
+Confirm the returned `call.id` is exactly the value passed to `/call/room`.
+
+### Video
+
+Repeat with:
+
+```text
+call_type = video
+```
+
+---
+
+# PART 12 — INVALID RECIPIENT
+
+Attempt to create a call with a nonexistent UUID.
+
+Expected:
+
+```text
+backend rejects
+→ UI does not navigate
+→ user sees failure message
+```
+
+---
+
+# PART 13 — DO NOT FAKE RINGING
+
+Do not mark the recipient as ringing merely because the caller entered the room.
+
+Actual incoming-call delivery/ringing will be handled in a later FCM task.
+
+For now:
+
+```text
+recipient = invited
+```
+
+until a real ringing/accept event occurs.
+
+---
+
+# ALLOWED FILES
+
+Likely:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/contacts.tsx
+artifacts/tang-iko-mobile/app/(tabs)/index.tsx
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/services/callApi.ts
+```
+
+Possibly:
+
+```text
+artifacts/api-server/src/routes/contacts.ts
+```
+
+only if the contact payload lacks the linked `users.id`.
+
+Do not touch unrelated files.
+
+---
+
+# DO NOT TOUCH
+
+Do NOT modify:
+
+* LiveKit package versions
+* native WebRTC packages
+* app.json permissions
+* EAS config
+* FCM
+* incoming-call UI
+* call history UI
+* captions
+* transcripts
+* profile
+* admin
+* emergency dispatch
+* token refresh
+* theme
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-008A passes only if:
+
+1. Audio button creates real PostgreSQL call.
+2. Video button creates real PostgreSQL call.
+3. Recipient is real `users.id`.
+4. Caller comes from JWT.
+5. Returned real `callId` is passed to `/call/room`.
+6. No client-generated LiveKit room name is used.
+7. Call type comes from database.
+8. Double taps do not create duplicate calls.
+9. Failed creation does not navigate.
+10. Legacy route usage is reported.
+11. TypeScript remains zero-error.
+12. Expo Doctor passes.
+13. No native dependencies change.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-008A RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+Exact list.
+
+### Call Entry Points Found
+
+List all.
+
+### Previous Call Navigation
+
+Explain old parameters.
+
+### New Audio Flow
+
+Full sequence.
+
+### New Video Flow
+
+Full sequence.
+
+### Recipient User ID
+
+Confirm real `users.id`.
+
+### Database Proof
+
+Masked call ID + participant statuses.
+
+### Navigation Proof
+
+Show exact parameter passed to `/call/room`.
+
+### Token Flow
+
+Confirm roomName remains backend-derived.
+
+### Double-Tap Test
+
+Result.
+
+### Invalid Recipient Test
+
+Result.
+
+### Legacy Route
+
+State whether still referenced.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependencies
+
+None.
+
+### Backend Changes
+
+Exact list or None.
+
+### Database Schema Changes
+
+None.
+
+### NEW APK REQUIRED
+
+YES — because FIX-008 already introduced native LiveKit/WebRTC.
+
+### EAS Update
+
+Not sufficient for devices running an APK built before FIX-008.
+
+STOP.
