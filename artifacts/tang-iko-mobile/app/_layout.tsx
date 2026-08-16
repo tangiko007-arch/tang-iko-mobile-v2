@@ -8,10 +8,12 @@ import { Platform } from 'react-native';
 if (Platform.OS !== 'web') {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { registerGlobals } = require('@livekit/react-native') as typeof import('@livekit/react-native');
-    registerGlobals();
+    const { registerGlobals } = require('@livekit/react-native-webrtc');
+    if (typeof registerGlobals === 'function') {
+      registerGlobals();
+    }
   } catch (e) {
-    console.warn('LiveKit native WebRTC globals not loaded:', e);
+    console.warn('LiveKit native WebRTC globals skipped:', e);
   }
 }
 
