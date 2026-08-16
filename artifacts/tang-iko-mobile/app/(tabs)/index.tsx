@@ -203,7 +203,7 @@ function InterpreterDashboard() {
 
 // ─── Recent Calls filter constants ───────────────────────────────────────────
 
-const RECENT_CONTACT_TABS = ['Indifreke Imeh', 'Utene-Abasi Umoh', 'ALL'] as const;
+const RECENT_CONTACT_TABS = ['ALL'] as const;
 type RecentContactTab = (typeof RECENT_CONTACT_TABS)[number];
 
 const RECENT_SUB_FILTERS = [
@@ -448,45 +448,8 @@ function PatientDashboard() {
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent Calls</Text>
       </View>
 
-      {/* Contact filter pills */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.recentFilterRow}
-      >
-        {RECENT_CONTACT_TABS.map((tab) => {
-          const active = recentContactTab === tab;
-          return (
-            <Pressable
-              key={tab}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                setRecentContactTab(tab);
-                setRecentSubFilter('all');
-              }}
-              style={[
-                styles.recentFilterPill,
-                {
-                  backgroundColor: active ? colors.primary : colors.surface,
-                  borderColor:     active ? colors.primary : colors.border,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.recentFilterPillText,
-                  { color: active ? '#FFFFFF' : colors.textMuted },
-                ]}
-              >
-                {tab}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {/* Sub-filter chips — only shown when ALL is active */}
-      {recentContactTab === 'ALL' && (
+      {/* Sub-filter chips */}
+      {(
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}

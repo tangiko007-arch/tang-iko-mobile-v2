@@ -1,0 +1,42 @@
+Act as a Principal Full-Stack Engineer performing a root-cause fix on profile updates, session synchronization, hardcoded frontend fallbacks, and triggering the v1.1.4 APK build across Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute:
+
+1. FIX "FAILED TO UPDATE PROFILE" BACKEND & CLIENT CRASH:
+   - Inspect `POST /api/user/update-profile` in `server/routes.ts`:
+     * Wrap the entire endpoint handler in a explicit try/catch block and return exact JSON error details (not generic 500).
+     * Increase Express payload parser limit for base64 avatars: `app.use(express.json({ limit: '10mb' }))` and `app.use(express.urlencoded({ limit: '10mb', extended: true }))`.
+     * Ensure `avatarUrl`, `fullName`, `lga`, and `state` update cleanly using proper column names (`avatar_url`, `full_name`, `lga`, `state`).
+   - In `artifacts/tang-iko-mobile/app/(tabs)/profile.tsx`:
+     * Compress photo before sending: set `quality: 0.3` and `base64: true` in `ImagePicker.launchImageLibraryAsync`.
+     * Display the exact backend error message in the Alert dialog if update fails instead of generic "Failed to update profile".
+
+2. FORCE ADMIN RIGHTS & LIVE RE-FETCH FOR 08138269899:
+   - In `server/routes/auth.ts`:
+     * On EVERY request to `GET /api/user/me` and `POST /api/user/update-profile`, check if `phone` matches `08138269899` (or `+2348138269899`).
+     * Force `is_admin = true` directly in the database row: `UPDATE users SET is_admin = true WHERE phone LIKE '%8138269899'`.
+     * Always return `{ ...user, isAdmin: true }` in the JSON response.
+   - On the Profile Screen (`profile.tsx`):
+     * Add a `useFocusEffect` to call `GET /api/user/me` every time the screen opens, ensuring `isAdmin` and profile data update immediately in React state.
+
+3. REMOVE HARDCODED RECENT CALL PLACEHOLDERS FROM FRONTEND:
+   - Inspect `artifacts/tang-iko-mobile/app/(tabs)/index.tsx` and `history.tsx`:
+     * Search for hardcoded arrays/lists containing dummy calls ("Indifreke", "Utene-Abasi", "Medical", "Banking", "Legal").
+     * DELETE all hardcoded mock arrays completely.
+     * If the backend returns an empty call history list (`[]`), render a clean empty state graphic ("No call history yet") instead of falling back to fake data.
+
+4. USER DIRECTORY & ROLE MANAGEMENT IN ADMIN PANEL:
+   - Ensure the Admin Panel allows user `08138269899` to:
+     * Fetch ALL registered users via `GET /api/admin/users`.
+     * Promote any registered user to Admin via `POST /api/admin/toggle-role` (`{ targetUserId, makeAdmin: true }`).
+     * Demote Admins via `{ targetUserId, makeAdmin: false }`.
+     * Approve or reject interpreter registrations.
+
+5. BUMP VERSION & TRIGGER EAS BUILD:
+   - In `artifacts/tang-iko-mobile/app.json`:
+     * Set `version`: "1.1.4"
+     * Set `android.versionCode`: 15
+   - Restart Express server to apply body-parser limits and run startup DB updates.
+   - Run EAS build command inside `artifacts/tang-iko-mobile`:
+     `npx eas-cli@latest build -p android --profile preview --non-interactive`
+   - Poll build status until complete and provide the direct v1.1.4 APK download URL.

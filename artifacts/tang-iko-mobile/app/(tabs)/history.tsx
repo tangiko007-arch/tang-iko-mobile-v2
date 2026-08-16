@@ -32,7 +32,7 @@ const STATUS_LABELS = {
 };
 
 // Named contact filter tabs
-const CONTACT_FILTER_TABS = ['Indifreke Imeh', 'Utene-Abasi Umoh', 'ALL'] as const;
+const CONTACT_FILTER_TABS = ['ALL'] as const;
 type ContactFilterTab = (typeof CONTACT_FILTER_TABS)[number];
 
 // Sub-filters shown when ALL tab is selected

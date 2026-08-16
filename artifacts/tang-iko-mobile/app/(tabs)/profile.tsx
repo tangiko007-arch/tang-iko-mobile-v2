@@ -13,13 +13,13 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { updateProfile } from '@/services/authApi';
+import { updateProfile, fetchCurrentUser } from '@/services/authApi';
 
 const ROLE_LABELS: Record<string, string> = {
   deaf_user:    'Patient / Deaf User',
@@ -171,6 +171,36 @@ export default function ProfileScreen() {
   );
   const [savingAvatar, setSavingAvatar]   = useState(false);
 
+  // ── Re-fetch user profile every time screen gains focus ───────────────────
+  useFocusEffect(
+    useCallback(() => {
+      if (!session?.accessToken || __DEV__) return;
+      fetchCurrentUser(session.accessToken)
+        .then(async (fresh) => {
+          if (!session) return;
+          await saveSession({
+            ...session,
+            user: {
+              ...session.user,
+              fullName:       fresh.fullName       ?? session.user.fullName,
+              lga:            fresh.lga            ?? session.user.lga,
+              state:          fresh.state          ?? session.user.state,
+              avatarUrl:      fresh.avatarUrl      ?? session.user.avatarUrl,
+              isAdmin:        fresh.isAdmin,
+              role:           (fresh.role as any)  ?? session.user.role,
+              approvalStatus: (fresh.approvalStatus as any) ?? session.user.approvalStatus,
+            },
+          });
+          // Sync avatar display state with fresh server value
+          if (fresh.avatarUrl) {
+            setAvatarDataUrl(fresh.avatarUrl);
+            if (!fresh.avatarUrl.startsWith('data:')) setLocalAvatarUri(fresh.avatarUrl);
+          }
+        })
+        .catch((err) => console.warn('[profile] focus re-fetch failed (non-fatal):', err));
+    }, [session?.accessToken])
+  );
+
   // ── Change profile picture ─────────────────────────────────────────────────
 
   const handleChangeAvatar = useCallback(async () => {
@@ -185,7 +215,7 @@ export default function ProfileScreen() {
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.75,
+      quality: 0.3,
       base64: true,
     });
 
@@ -212,8 +242,9 @@ export default function ProfileScreen() {
           user: { ...session.user, avatarUrl: confirmedAvatarUrl },
         });
       }
-    } catch {
-      Alert.alert('Upload failed', 'Could not save your photo. Try again.');
+    } catch (err: any) {
+      const msg = err?.message ?? 'Could not save your photo. Try again.';
+      Alert.alert('Upload failed', msg);
       setLocalAvatarUri(null);
       setAvatarDataUrl(user?.avatarUrl ?? null);
     } finally {
@@ -227,7 +258,7 @@ export default function ProfileScreen() {
   const handleSaveProfile = useCallback(
     async (fields: { fullName: string; lga: string; state: string }) => {
       const token = session?.accessToken ?? '';
-      await updateProfile(fields, token);
+      const result = await updateProfile(fields, token);
       if (session) {
         await saveSession({
           ...session,
@@ -236,6 +267,7 @@ export default function ProfileScreen() {
             fullName: fields.fullName,
             lga:      fields.lga,
             state:    fields.state,
+            isAdmin:  result.user.isAdmin ?? session.user.isAdmin,
           },
         });
       }

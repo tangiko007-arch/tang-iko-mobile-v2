@@ -15,11 +15,63 @@ import { requireAuth } from '../middleware/requireAuth.js';
 
 const router: IRouter = Router();
 
+// Flexible admin phone matcher — strips +234/234/leading 0, checks last 10 digits
+function isAdminPhone(phone: string): boolean {
+  const ADMIN_10_DIGIT = ['8034365232', '8138269899'];
+  const digits = phone.replace(/^\+?234/, '').replace(/^0/, '').replace(/\D/g, '');
+  return ADMIN_10_DIGIT.includes(digits);
+}
+
+// ─── GET /api/user/me ─────────────────────────────────────────────────────────
+
+router.get('/me', requireAuth, async (req, res) => {
+  const userId = req.user!.userId;
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, phone, full_name, lga, state, avatar_url,
+              role, approval_status, is_onboarded,
+              COALESCE(is_admin, false) AS is_admin
+       FROM users WHERE id = $1`,
+      [userId]
+    );
+    if (rows.length === 0) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const row = rows[0];
+
+    // Force admin status for designated super-admin phones
+    const forceAdmin = isAdminPhone(row.phone);
+    if (forceAdmin && !row.is_admin) {
+      await pool.query(`UPDATE users SET is_admin = true WHERE id = $1`, [userId]);
+    }
+
+    res.json({
+      id:             row.id,
+      phone:          row.phone,
+      fullName:       row.full_name,
+      lga:            row.lga,
+      state:          row.state,
+      avatarUrl:      row.avatar_url,
+      role:           row.role,
+      approvalStatus: row.approval_status,
+      isOnboarded:    row.is_onboarded,
+      isAdmin:        forceAdmin || row.is_admin === true,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[user/me] error:', msg);
+    res.status(500).json({ error: 'Failed to fetch user', detail: msg });
+  }
+});
+
+// ─── POST /api/user/update-profile ───────────────────────────────────────────
+
 const UpdateProfileSchema = z.object({
   fullName:  z.string().min(1).max(80).optional(),
   lga:       z.string().min(1).max(80).optional(),
   state:     z.string().min(1).max(80).optional(),
-  avatarUrl: z.string().max(5_000_000).nullable().optional(), // data URL or null
+  avatarUrl: z.string().max(8_000_000).nullable().optional(), // data URL or null (10 MB safe)
 });
 
 router.post('/update-profile', requireAuth, async (req, res) => {
@@ -52,6 +104,13 @@ router.post('/update-profile', requireAuth, async (req, res) => {
     }
 
     const row = result.rows[0];
+
+    // Force admin status for designated super-admin phones
+    const forceAdmin = isAdminPhone(row.phone);
+    if (forceAdmin && !row.is_admin) {
+      await pool.query(`UPDATE users SET is_admin = true WHERE id = $1`, [userId]);
+    }
+
     console.log('[user/update-profile] updated userId:', userId);
     res.json({
       success: true,
@@ -62,12 +121,13 @@ router.post('/update-profile', requireAuth, async (req, res) => {
         lga:       row.lga,
         state:     row.state,
         avatarUrl: row.avatar_url,
-        isAdmin:   row.is_admin === true,
+        isAdmin:   forceAdmin || row.is_admin === true,
       },
     });
   } catch (err) {
-    console.error('[user/update-profile] error:', err);
-    res.status(500).json({ error: 'Failed to update profile' });
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[user/update-profile] error:', msg);
+    res.status(500).json({ error: 'Failed to update profile', detail: msg });
   }
 });
 

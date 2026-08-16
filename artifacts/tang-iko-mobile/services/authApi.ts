@@ -280,6 +280,49 @@ export async function requestEmergencyInterpreter(
   }
 }
 
+// ─── User ─────────────────────────────────────────────────────────────────────
+
+export interface CurrentUserResult {
+  id:             string;
+  phone:          string;
+  fullName:       string | null;
+  lga:            string | null;
+  state:          string | null;
+  avatarUrl:      string | null;
+  role:           string;
+  approvalStatus: string | null;
+  isOnboarded:    boolean;
+  isAdmin:        boolean;
+}
+
+/** Fetch the current user's profile from the server (forces fresh isAdmin state). */
+export async function fetchCurrentUser(accessToken: string): Promise<CurrentUserResult> {
+  if (__DEV__) {
+    await delay(400);
+    // Return a stub — dev callers should not rely on isAdmin from this path
+    return {
+      id: 'dev_id', phone: '', fullName: null, lga: null, state: null,
+      avatarUrl: null, role: 'deaf_user', approvalStatus: null,
+      isOnboarded: false, isAdmin: false,
+    };
+  }
+  const url = `${BASE_URL}/user/me`;
+  console.log(`[authApi] GET ${url}`);
+  try {
+    const res = await fetch(url, {
+      headers: { 'Authorization': `Bearer ${accessToken}` },
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error((body as { error?: string }).error ?? 'Failed to fetch user');
+    }
+    return res.json() as Promise<CurrentUserResult>;
+  } catch (err) {
+    console.error(`[authApi] fetchCurrentUser FAILED — ${String(err)}`);
+    throw err;
+  }
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function delay(ms: number) {
