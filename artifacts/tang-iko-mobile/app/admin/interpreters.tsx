@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -6,6 +6,7 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
@@ -14,13 +15,18 @@ import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
+import { useAuth } from '@/context/AuthContext';
 import {
   ApprovalStatus,
   InterpreterCandidate,
   MOCK_INTERPRETERS,
 } from '@/data/mockInterpreters';
 
-const TABS: { id: ApprovalStatus; label: string }[] = [
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+type AdminPanelMode = 'interpreters' | 'user-roles';
+
+const INTERPRETER_TABS: { id: ApprovalStatus; label: string }[] = [
   { id: 'pending_approval', label: 'Pending' },
   { id: 'approved',         label: 'Approved' },
   { id: 'rejected',         label: 'Rejected' },
@@ -30,46 +36,133 @@ const TABS: { id: ApprovalStatus; label: string }[] = [
 const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
 const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
 
-async function approveInterpreter(id: string): Promise<void> {
-  if (__DEV__) {
-    await new Promise((r) => setTimeout(r, 800));
-    return;
-  }
+// ─── User type ────────────────────────────────────────────────────────────────
+
+interface AdminUser {
+  id:             string;
+  phone:          string;
+  fullName:       string | null;
+  role:           string;
+  approvalStatus: string | null;
+  isAdmin:        boolean;
+  registeredAt:   string;
+}
+
+const ROLE_LABELS: Record<string, string> = {
+  deaf_user:     'Patient / Deaf User',
+  doctor_nurse:  'Doctor / Nurse',
+  interpreter:   'Interpreter',
+  family_member: 'Family Member',
+  hearing_user:  'Hearing User',
+};
+
+// ─── API helpers ──────────────────────────────────────────────────────────────
+
+async function approveInterpreter(id: string, token: string): Promise<void> {
+  if (__DEV__) { await new Promise((r) => setTimeout(r, 800)); return; }
   const res = await fetch(`${BASE_URL}/admin/interpreters/${id}/approve`, {
     method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error('Failed to approve');
 }
 
-async function rejectInterpreter(id: string): Promise<void> {
-  if (__DEV__) {
-    await new Promise((r) => setTimeout(r, 600));
-    return;
-  }
+async function rejectInterpreter(id: string, token: string): Promise<void> {
+  if (__DEV__) { await new Promise((r) => setTimeout(r, 600)); return; }
   const res = await fetch(`${BASE_URL}/admin/interpreters/${id}/reject`, {
     method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error('Failed to reject');
 }
 
+async function fetchAdminUsers(token: string): Promise<AdminUser[]> {
+  if (__DEV__) {
+    await new Promise((r) => setTimeout(r, 700));
+    return [
+      {
+        id: 'u1', phone: '+2348034365232', fullName: 'Uduak Idiong',
+        role: 'deaf_user', approvalStatus: 'approved', isAdmin: true,
+        registeredAt: new Date(Date.now() - 86_400_000 * 3).toISOString(),
+      },
+      {
+        id: 'u2', phone: '+2348031234567', fullName: 'Indifreke Imeh',
+        role: 'interpreter', approvalStatus: 'approved', isAdmin: false,
+        registeredAt: new Date(Date.now() - 86_400_000 * 10).toISOString(),
+      },
+      {
+        id: 'u3', phone: '+2348039876543', fullName: 'Utene-Abasi Umoh',
+        role: 'interpreter', approvalStatus: 'approved', isAdmin: false,
+        registeredAt: new Date(Date.now() - 86_400_000 * 15).toISOString(),
+      },
+    ];
+  }
+  const res = await fetch(`${BASE_URL}/admin/users`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to fetch users');
+  const data = await res.json();
+  return data.users as AdminUser[];
+}
+
+async function toggleRole(
+  targetUserId: string,
+  makeAdmin: boolean,
+  token: string
+): Promise<void> {
+  if (__DEV__) { await new Promise((r) => setTimeout(r, 600)); return; }
+  const res = await fetch(`${BASE_URL}/admin/toggle-role`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ targetUserId, makeAdmin }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as any).error ?? 'Failed to toggle role');
+  }
+}
+
+// ─── Main Screen ──────────────────────────────────────────────────────────────
+
 export default function AdminInterpretersScreen() {
-  const colors = useColors();
-  const insets = useSafeAreaInsets();
-  const router = useRouter();
+  const colors  = useColors();
+  const insets  = useSafeAreaInsets();
+  const router  = useRouter();
+  const { session } = useAuth();
 
+  // Panel mode — interpreter approvals vs user roles
+  const [panelMode, setPanelMode] = useState<AdminPanelMode>('interpreters');
+
+  // Interpreter approval state
   const [candidates, setCandidates] = useState<InterpreterCandidate[]>(MOCK_INTERPRETERS);
-  const [activeTab, setActiveTab] = useState<ApprovalStatus>('pending_approval');
-  const [loading, setLoading] = useState<string | null>(null);
+  const [activeTab,  setActiveTab]  = useState<ApprovalStatus>('pending_approval');
+  const [loading,    setLoading]    = useState<string | null>(null);
 
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  // User roles state
+  const [users,        setUsers]        = useState<AdminUser[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [togglingId,   setTogglingId]   = useState<string | null>(null);
+
+  const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+  const token     = session?.accessToken ?? '';
 
+  // ── Load users when switching to user-roles panel ──────────────────────────
+  useEffect(() => {
+    if (panelMode !== 'user-roles') return;
+    setUsersLoading(true);
+    fetchAdminUsers(token)
+      .then(setUsers)
+      .catch(() => Alert.alert('Error', 'Could not load users.'))
+      .finally(() => setUsersLoading(false));
+  }, [panelMode, token]);
+
+  // ── Interpreter approval helpers ───────────────────────────────────────────
   const filtered = candidates.filter((c) => c.approvalStatus === activeTab);
-
   const counts: Record<ApprovalStatus, number> = {
     pending_approval: candidates.filter((c) => c.approvalStatus === 'pending_approval').length,
-    approved: candidates.filter((c) => c.approvalStatus === 'approved').length,
-    rejected: candidates.filter((c) => c.approvalStatus === 'rejected').length,
+    approved:         candidates.filter((c) => c.approvalStatus === 'approved').length,
+    rejected:         candidates.filter((c) => c.approvalStatus === 'rejected').length,
   };
 
   const handleApprove = (candidate: InterpreterCandidate) => {
@@ -84,11 +177,9 @@ export default function AdminInterpretersScreen() {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             setLoading(candidate.id);
             try {
-              await approveInterpreter(candidate.id);
+              await approveInterpreter(candidate.id, token);
               setCandidates((prev) =>
-                prev.map((c) =>
-                  c.id === candidate.id ? { ...c, approvalStatus: 'approved' } : c
-                )
+                prev.map((c) => c.id === candidate.id ? { ...c, approvalStatus: 'approved' } : c)
               );
             } catch {
               Alert.alert('Error', 'Could not approve. Try again.');
@@ -114,11 +205,9 @@ export default function AdminInterpretersScreen() {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
             setLoading(candidate.id);
             try {
-              await rejectInterpreter(candidate.id);
+              await rejectInterpreter(candidate.id, token);
               setCandidates((prev) =>
-                prev.map((c) =>
-                  c.id === candidate.id ? { ...c, approvalStatus: 'rejected' } : c
-                )
+                prev.map((c) => c.id === candidate.id ? { ...c, approvalStatus: 'rejected' } : c)
               );
             } catch {
               Alert.alert('Error', 'Could not reject. Try again.');
@@ -131,13 +220,46 @@ export default function AdminInterpretersScreen() {
     );
   };
 
+  // ── Toggle admin role ──────────────────────────────────────────────────────
+  const handleToggleAdmin = async (user: AdminUser) => {
+    const makeAdmin = !user.isAdmin;
+    const action    = makeAdmin ? 'Promote to admin' : 'Demote from admin';
+    const label     = user.fullName ?? user.phone;
+
+    Alert.alert(
+      action,
+      `${makeAdmin ? 'Grant admin privileges to' : 'Remove admin privileges from'} ${label}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: action,
+          style: makeAdmin ? 'default' : 'destructive',
+          onPress: async () => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+            setTogglingId(user.id);
+            try {
+              await toggleRole(user.id, makeAdmin, token);
+              setUsers((prev) =>
+                prev.map((u) => u.id === user.id ? { ...u, isAdmin: makeAdmin } : u)
+              );
+            } catch (err: any) {
+              Alert.alert('Error', err?.message ?? 'Could not update admin status.');
+            } finally {
+              setTogglingId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   function formatDate(iso: string) {
     return new Date(iso).toLocaleDateString('en-GB', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
+      day: 'numeric', month: 'short', year: 'numeric',
     });
   }
+
+  // ─────────────────────────────────────────────────────────────────────────────
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -153,11 +275,9 @@ export default function AdminInterpretersScreen() {
           <Feather name="arrow-left" size={18} color={colors.text} />
         </Pressable>
         <View style={styles.headerText}>
-          <Text style={[styles.headerTitle, { color: colors.text }]}>
-            Interpreter Panel
-          </Text>
+          <Text style={[styles.headerTitle, { color: colors.text }]}>Admin Panel</Text>
           <Text style={[styles.headerSub, { color: colors.textMuted }]}>
-            Admin · Approval Management
+            {panelMode === 'interpreters' ? 'Interpreter Approvals' : 'User Roles & Admins'}
           </Text>
         </View>
         <View style={[styles.adminBadge, { backgroundColor: colors.accent + '22', borderColor: colors.accent }]}>
@@ -165,236 +285,314 @@ export default function AdminInterpretersScreen() {
         </View>
       </View>
 
-      {/* Status tabs */}
-      <View style={styles.tabRow}>
-        {TABS.map((tab) => {
-          const active = activeTab === tab.id;
-          const count = counts[tab.id];
+      {/* Panel mode switcher */}
+      <View style={[styles.modeSwitcher, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        {(
+          [
+            { id: 'interpreters', label: 'Interpreter Approvals', icon: 'user-check' },
+            { id: 'user-roles',   label: 'User Roles',            icon: 'shield'     },
+          ] as const
+        ).map((m) => {
+          const active = panelMode === m.id;
           return (
             <Pressable
-              key={tab.id}
-              onPress={() => setActiveTab(tab.id)}
+              key={m.id}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setPanelMode(m.id);
+              }}
               style={[
-                styles.tab,
+                styles.modeBtn,
                 {
-                  backgroundColor: active ? colors.primary : colors.surface,
-                  borderColor: active ? colors.primary : colors.border,
+                  backgroundColor: active ? colors.primary : 'transparent',
+                  borderColor:     active ? colors.primary : 'transparent',
                 },
               ]}
             >
-              <Text
-                style={[
-                  styles.tabLabel,
-                  { color: active ? '#FFFFFF' : colors.textMuted },
-                ]}
-              >
-                {tab.label}
+              <Feather name={m.icon} size={13} color={active ? '#FFFFFF' : colors.textMuted} />
+              <Text style={[styles.modeBtnText, { color: active ? '#FFFFFF' : colors.textMuted }]}>
+                {m.label}
               </Text>
-              {count > 0 && (
-                <View
-                  style={[
-                    styles.tabCount,
-                    {
-                      backgroundColor: active ? 'rgba(255,255,255,0.25)' : colors.primary + '33',
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.tabCountText,
-                      { color: active ? '#FFFFFF' : colors.primary },
-                    ]}
-                  >
-                    {count}
-                  </Text>
-                </View>
-              )}
             </Pressable>
           );
         })}
       </View>
 
-      <FlatList
-        data={filtered}
-        keyExtractor={(item) => item.id}
-        showsVerticalScrollIndicator={false}
-        scrollEnabled={!!filtered.length}
-        contentContainerStyle={[
-          styles.list,
-          { paddingBottom: bottomPad + 24 },
-        ]}
-        ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-        renderItem={({ item }) => {
-          const isLoading = loading === item.id;
-          return (
-            <View
-              style={[
-                styles.card,
-                { backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
-            >
-              {/* Avatar + name */}
-              <View style={styles.cardHeader}>
-                <View style={[styles.avatar, { backgroundColor: colors.primary }]}>
-                  <Text style={styles.avatarText}>
-                    {item.fullName.charAt(0).toUpperCase()}
-                  </Text>
-                </View>
-                <View style={styles.cardHeaderText}>
-                  <Text style={[styles.candidateName, { color: colors.text }]}>
-                    {item.fullName}
-                  </Text>
-                  <Text style={[styles.candidatePhone, { color: colors.textMuted }]}>
-                    {item.phone}
-                  </Text>
-                </View>
-                {item.totalSessions > 0 && (
-                  <View style={[styles.sessionBadge, { backgroundColor: colors.primary + '22' }]}>
-                    <Text style={[styles.sessionText, { color: colors.primary }]}>
-                      {item.totalSessions} sessions
-                    </Text>
-                  </View>
-                )}
-              </View>
-
-              {/* Details */}
-              <View style={styles.detailsGrid}>
-                <DetailRow
-                  icon="calendar"
-                  label="Applied"
-                  value={formatDate(item.appliedAt)}
-                  colors={colors}
-                />
-                {item.emergencyContact ? (
-                  <DetailRow
-                    icon="phone"
-                    label="Emergency"
-                    value={item.emergencyContact}
-                    colors={colors}
-                  />
-                ) : null}
-              </View>
-
-              {/* Dialect tags */}
-              {item.dialectTags.length > 0 && (
-                <View style={styles.tagsRow}>
-                  {item.dialectTags.map((tag) => (
-                    <View
-                      key={tag}
-                      style={[
-                        styles.tag,
-                        { backgroundColor: colors.primary + '22', borderColor: colors.primary + '44' },
-                      ]}
-                    >
-                      <Text style={[styles.tagText, { color: colors.primary }]}>
-                        {tag}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              )}
-
-              {/* Actions — only for pending */}
-              {activeTab === 'pending_approval' && (
-                <View style={styles.actions}>
-                  <Pressable
-                    onPress={() => handleReject(item)}
-                    disabled={isLoading}
-                    style={({ pressed }) => [
-                      styles.rejectBtn,
-                      { borderColor: '#E63946', opacity: pressed ? 0.7 : 1 },
-                    ]}
-                  >
-                    <Feather name="x" size={15} color="#E63946" />
-                    <Text style={[styles.rejectBtnText, { color: '#E63946' }]}>
-                      Reject
-                    </Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => handleApprove(item)}
-                    disabled={isLoading}
-                    style={({ pressed }) => [
-                      styles.approveBtn,
-                      {
-                        backgroundColor: colors.primary,
-                        opacity: pressed ? 0.85 : 1,
-                        transform: [{ scale: pressed ? 0.97 : 1 }],
-                      },
-                    ]}
-                  >
-                    {isLoading ? (
-                      <ActivityIndicator color="#FFFFFF" size="small" />
-                    ) : (
-                      <>
-                        <Feather name="check" size={15} color="#FFFFFF" />
-                        <Text style={styles.approveBtnText}>Approve</Text>
-                      </>
-                    )}
-                  </Pressable>
-                </View>
-              )}
-
-              {/* Approved / Rejected status badge */}
-              {activeTab !== 'pending_approval' && (
-                <View
+      {/* ═══ INTERPRETER APPROVAL PANEL ═══ */}
+      {panelMode === 'interpreters' && (
+        <>
+          {/* Status tabs */}
+          <View style={styles.tabRow}>
+            {INTERPRETER_TABS.map((tab) => {
+              const active = activeTab === tab.id;
+              const count  = counts[tab.id];
+              return (
+                <Pressable
+                  key={tab.id}
+                  onPress={() => setActiveTab(tab.id)}
                   style={[
-                    styles.statusBanner,
+                    styles.tab,
                     {
-                      backgroundColor:
-                        activeTab === 'approved'
-                          ? colors.primary + '22'
-                          : '#E63946' + '22',
-                      borderColor:
-                        activeTab === 'approved' ? colors.primary : '#E63946',
+                      backgroundColor: active ? colors.primary : colors.surface,
+                      borderColor:     active ? colors.primary : colors.border,
                     },
                   ]}
                 >
-                  <Feather
-                    name={activeTab === 'approved' ? 'check-circle' : 'x-circle'}
-                    size={14}
-                    color={activeTab === 'approved' ? colors.primary : '#E63946'}
-                  />
-                  <Text
+                  <Text style={[styles.tabLabel, { color: active ? '#FFFFFF' : colors.textMuted }]}>
+                    {tab.label}
+                  </Text>
+                  {count > 0 && (
+                    <View
+                      style={[
+                        styles.tabCount,
+                        { backgroundColor: active ? 'rgba(255,255,255,0.25)' : colors.primary + '33' },
+                      ]}
+                    >
+                      <Text style={[styles.tabCountText, { color: active ? '#FFFFFF' : colors.primary }]}>
+                        {count}
+                      </Text>
+                    </View>
+                  )}
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <FlatList
+            data={filtered}
+            keyExtractor={(item) => item.id}
+            showsVerticalScrollIndicator={false}
+            scrollEnabled={!!filtered.length}
+            contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
+            ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+            renderItem={({ item }) => {
+              const isLoading = loading === item.id;
+              return (
+                <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  {/* Avatar + name */}
+                  <View style={styles.cardHeader}>
+                    <View style={[styles.avatar, { backgroundColor: colors.primary }]}>
+                      <Text style={styles.avatarText}>{item.fullName.charAt(0).toUpperCase()}</Text>
+                    </View>
+                    <View style={styles.cardHeaderText}>
+                      <Text style={[styles.candidateName, { color: colors.text }]}>{item.fullName}</Text>
+                      <Text style={[styles.candidatePhone, { color: colors.textMuted }]}>{item.phone}</Text>
+                    </View>
+                    {item.totalSessions > 0 && (
+                      <View style={[styles.sessionBadge, { backgroundColor: colors.primary + '22' }]}>
+                        <Text style={[styles.sessionText, { color: colors.primary }]}>
+                          {item.totalSessions} sessions
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* Details */}
+                  <View style={styles.detailsGrid}>
+                    <DetailRow icon="calendar" label="Applied" value={formatDate(item.appliedAt)} colors={colors} />
+                    {item.emergencyContact ? (
+                      <DetailRow icon="phone" label="Emergency" value={item.emergencyContact} colors={colors} />
+                    ) : null}
+                  </View>
+
+                  {/* Dialect tags */}
+                  {item.dialectTags.length > 0 && (
+                    <View style={styles.tagsRow}>
+                      {item.dialectTags.map((tag) => (
+                        <View
+                          key={tag}
+                          style={[
+                            styles.tag,
+                            { backgroundColor: colors.primary + '22', borderColor: colors.primary + '44' },
+                          ]}
+                        >
+                          <Text style={[styles.tagText, { color: colors.primary }]}>{tag}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+
+                  {/* Actions — only for pending */}
+                  {activeTab === 'pending_approval' && (
+                    <View style={styles.actions}>
+                      <Pressable
+                        onPress={() => handleReject(item)}
+                        disabled={isLoading}
+                        style={({ pressed }) => [
+                          styles.rejectBtn,
+                          { borderColor: '#E63946', opacity: pressed ? 0.7 : 1 },
+                        ]}
+                      >
+                        <Feather name="x" size={15} color="#E63946" />
+                        <Text style={[styles.rejectBtnText, { color: '#E63946' }]}>Reject</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleApprove(item)}
+                        disabled={isLoading}
+                        style={({ pressed }) => [
+                          styles.approveBtn,
+                          {
+                            backgroundColor: colors.primary,
+                            opacity: pressed ? 0.85 : 1,
+                            transform: [{ scale: pressed ? 0.97 : 1 }],
+                          },
+                        ]}
+                      >
+                        {isLoading ? (
+                          <ActivityIndicator color="#FFFFFF" size="small" />
+                        ) : (
+                          <>
+                            <Feather name="check" size={15} color="#FFFFFF" />
+                            <Text style={styles.approveBtnText}>Approve</Text>
+                          </>
+                        )}
+                      </Pressable>
+                    </View>
+                  )}
+
+                  {/* Status banner */}
+                  {activeTab !== 'pending_approval' && (
+                    <View
+                      style={[
+                        styles.statusBanner,
+                        {
+                          backgroundColor: activeTab === 'approved' ? colors.primary + '22' : '#E63946' + '22',
+                          borderColor:     activeTab === 'approved' ? colors.primary : '#E63946',
+                        },
+                      ]}
+                    >
+                      <Feather
+                        name={activeTab === 'approved' ? 'check-circle' : 'x-circle'}
+                        size={14}
+                        color={activeTab === 'approved' ? colors.primary : '#E63946'}
+                      />
+                      <Text
+                        style={[
+                          styles.statusBannerText,
+                          { color: activeTab === 'approved' ? colors.primary : '#E63946' },
+                        ]}
+                      >
+                        {activeTab === 'approved'
+                          ? `Approved · ${item.totalSessions} sessions completed`
+                          : 'Application rejected'}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              );
+            }}
+            ListEmptyComponent={() => (
+              <View style={styles.empty}>
+                <Feather name="users" size={36} color={colors.textMuted} />
+                <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                  No {activeTab === 'pending_approval' ? 'pending' : activeTab} applications
+                </Text>
+              </View>
+            )}
+          />
+        </>
+      )}
+
+      {/* ═══ USER ROLES PANEL ═══ */}
+      {panelMode === 'user-roles' && (
+        <>
+          {usersLoading ? (
+            <View style={styles.center}>
+              <ActivityIndicator color={colors.primary} size="large" />
+            </View>
+          ) : (
+            <FlatList
+              data={users}
+              keyExtractor={(item) => item.id}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
+              ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
+              renderItem={({ item }) => {
+                const isToggling = togglingId === item.id;
+                const initials   = (item.fullName ?? item.phone)
+                  .split(' ')
+                  .map((w) => w[0] ?? '')
+                  .join('')
+                  .toUpperCase()
+                  .slice(0, 2);
+
+                return (
+                  <View
                     style={[
-                      styles.statusBannerText,
-                      {
-                        color:
-                          activeTab === 'approved' ? colors.primary : '#E63946',
-                      },
+                      styles.userCard,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                      item.isAdmin && { borderColor: '#F97316' },
                     ]}
                   >
-                    {activeTab === 'approved'
-                      ? `Approved · ${item.totalSessions} sessions completed`
-                      : 'Application rejected'}
-                  </Text>
+                    {/* Avatar */}
+                    <View
+                      style={[
+                        styles.userAvatar,
+                        { backgroundColor: item.isAdmin ? '#F97316' : colors.primary },
+                      ]}
+                    >
+                      <Text style={styles.userAvatarText}>{initials}</Text>
+                    </View>
+
+                    {/* Info */}
+                    <View style={styles.userInfo}>
+                      <View style={styles.userNameRow}>
+                        <Text style={[styles.userName, { color: colors.text }]} numberOfLines={1}>
+                          {item.fullName ?? item.phone}
+                        </Text>
+                        {item.isAdmin && (
+                          <View style={[styles.adminPill, { backgroundColor: '#F97316' }]}>
+                            <Text style={styles.adminPillText}>ADMIN</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={[styles.userPhone, { color: colors.textMuted }]}>{item.phone}</Text>
+                      <Text style={[styles.userRole, { color: colors.primary }]}>
+                        {ROLE_LABELS[item.role] ?? item.role}
+                      </Text>
+                    </View>
+
+                    {/* Toggle */}
+                    <View style={styles.toggleWrap}>
+                      {isToggling ? (
+                        <ActivityIndicator color={colors.primary} size="small" />
+                      ) : (
+                        <Switch
+                          value={item.isAdmin}
+                          onValueChange={() => handleToggleAdmin(item)}
+                          trackColor={{ false: colors.border, true: '#F9731640' }}
+                          thumbColor={item.isAdmin ? '#F97316' : colors.textMuted}
+                        />
+                      )}
+                      <Text style={[styles.toggleLabel, { color: colors.textMuted }]}>
+                        Admin
+                      </Text>
+                    </View>
+                  </View>
+                );
+              }}
+              ListEmptyComponent={() => (
+                <View style={styles.empty}>
+                  <Feather name="users" size={36} color={colors.textMuted} />
+                  <Text style={[styles.emptyText, { color: colors.textMuted }]}>No users found</Text>
                 </View>
               )}
-            </View>
-          );
-        }}
-        ListEmptyComponent={() => (
-          <View style={styles.empty}>
-            <Feather name="users" size={36} color={colors.textMuted} />
-            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-              No {activeTab === 'pending_approval' ? 'pending' : activeTab} applications
-            </Text>
-          </View>
-        )}
-      />
+            />
+          )}
+        </>
+      )}
     </View>
   );
 }
 
+// ─── DetailRow ────────────────────────────────────────────────────────────────
+
 function DetailRow({
-  icon,
-  label,
-  value,
-  colors,
+  icon, label, value, colors,
 }: {
-  icon: React.ComponentProps<typeof Feather>['name'];
-  label: string;
-  value: string;
+  icon:   React.ComponentProps<typeof Feather>['name'];
+  label:  string;
+  value:  string;
   colors: ReturnType<typeof import('@/hooks/useColors').useColors>;
 }) {
   return (
@@ -406,116 +604,124 @@ function DetailRow({
   );
 }
 
+// ─── Styles ───────────────────────────────────────────────────────────────────
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+    alignItems:    'center',
+    gap:           12,
     paddingHorizontal: 16,
-    paddingBottom: 14,
+    paddingBottom:     14,
   },
   backBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
+    width: 36, height: 36, borderRadius: 18,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  headerText:      { flex: 1 },
+  headerTitle:     { fontSize: 18, fontWeight: '800' },
+  headerSub:       { fontSize: 11, marginTop: 1 },
+  adminBadge:      { borderRadius: 10, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 3 },
+  adminBadgeText:  { fontSize: 9, fontWeight: '800', letterSpacing: 0.5 },
+
+  // Mode switcher
+  modeSwitcher: {
+    flexDirection:  'row',
+    marginHorizontal: 16,
+    marginBottom:   14,
+    borderRadius:   12,
+    borderWidth:    1,
+    padding:        3,
+    gap:            3,
+  },
+  modeBtn: {
+    flex:           1,
+    flexDirection:  'row',
+    alignItems:     'center',
     justifyContent: 'center',
-  },
-  headerText: { flex: 1 },
-  headerTitle: { fontSize: 18, fontWeight: '800' },
-  headerSub: { fontSize: 11, marginTop: 1 },
-  adminBadge: {
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  adminBadgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.5 },
-  tabRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 16,
-    marginBottom: 14,
-  },
-  tab: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    borderRadius: 20,
-    borderWidth: 1,
+    gap:            5,
+    borderRadius:   9,
     paddingVertical: 8,
   },
-  tabLabel: { fontSize: 12, fontWeight: '700' },
-  tabCount: { borderRadius: 10, paddingHorizontal: 6, paddingVertical: 1 },
+  modeBtnText: { fontSize: 11, fontWeight: '700' },
+
+  // Interpreter tabs
+  tabRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 14 },
+  tab: {
+    flex: 1, flexDirection: 'row', alignItems: 'center',
+    justifyContent: 'center', gap: 5,
+    borderRadius: 20, borderWidth: 1, paddingVertical: 8,
+  },
+  tabLabel:     { fontSize: 12, fontWeight: '700' },
+  tabCount:     { borderRadius: 10, paddingHorizontal: 6, paddingVertical: 1 },
   tabCountText: { fontSize: 10, fontWeight: '800' },
+
   list: { paddingHorizontal: 16 },
-  card: {
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 16,
-    gap: 12,
-  },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  avatarText: { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
-  cardHeaderText: { flex: 1 },
-  candidateName: { fontSize: 16, fontWeight: '800' },
-  candidatePhone: { fontSize: 12, fontWeight: '500' },
-  sessionBadge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
-  sessionText: { fontSize: 11, fontWeight: '700' },
-  detailsGrid: { gap: 5 },
-  detailRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  detailLabel: { fontSize: 12, fontWeight: '500', width: 64 },
-  detailValue: { fontSize: 12, fontWeight: '600', flex: 1 },
-  tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  tag: {
-    borderRadius: 20,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  tagText: { fontSize: 11, fontWeight: '700' },
-  actions: { flexDirection: 'row', gap: 10 },
+
+  // Interpreter card
+  card:         { borderRadius: 16, borderWidth: 1, padding: 16, gap: 12 },
+  cardHeader:   { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  avatar:       { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  avatarText:   { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
+  cardHeaderText:  { flex: 1 },
+  candidateName:   { fontSize: 16, fontWeight: '800' },
+  candidatePhone:  { fontSize: 12, fontWeight: '500' },
+  sessionBadge:    { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
+  sessionText:     { fontSize: 11, fontWeight: '700' },
+  detailsGrid:     { gap: 5 },
+  detailRow:       { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  detailLabel:     { fontSize: 12, fontWeight: '500', width: 64 },
+  detailValue:     { fontSize: 12, fontWeight: '600', flex: 1 },
+  tagsRow:         { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  tag:             { borderRadius: 20, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 4 },
+  tagText:         { fontSize: 11, fontWeight: '700' },
+  actions:         { flexDirection: 'row', gap: 10 },
   rejectBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    borderWidth: 1.5,
-    borderRadius: 10,
-    paddingVertical: 11,
+    flex: 1, flexDirection: 'row', alignItems: 'center',
+    justifyContent: 'center', gap: 5,
+    borderWidth: 1.5, borderRadius: 10, paddingVertical: 11,
   },
-  rejectBtnText: { fontSize: 13, fontWeight: '700' },
+  rejectBtnText:   { fontSize: 13, fontWeight: '700' },
   approveBtn: {
-    flex: 2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    borderRadius: 10,
-    paddingVertical: 11,
+    flex: 2, flexDirection: 'row', alignItems: 'center',
+    justifyContent: 'center', gap: 5,
+    borderRadius: 10, paddingVertical: 11,
   },
-  approveBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  approveBtnText:  { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
   statusBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    padding: 10,
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    borderRadius: 10, borderWidth: 1, padding: 10,
   },
   statusBannerText: { fontSize: 12, fontWeight: '600', flex: 1 },
-  empty: { alignItems: 'center', paddingTop: 60, gap: 12 },
+
+  // User roles card
+  userCard: {
+    flexDirection:  'row',
+    alignItems:     'center',
+    gap:            12,
+    borderRadius:   14,
+    borderWidth:    1,
+    paddingVertical:   14,
+    paddingHorizontal: 14,
+  },
+  userAvatar: {
+    width: 44, height: 44, borderRadius: 22,
+    alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+  },
+  userAvatarText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  userInfo:       { flex: 1, gap: 2 },
+  userNameRow:    { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  userName:       { fontSize: 14, fontWeight: '700', flexShrink: 1 },
+  adminPill:      { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
+  adminPillText:  { color: '#FFFFFF', fontSize: 8, fontWeight: '800', letterSpacing: 0.5 },
+  userPhone:      { fontSize: 11, fontWeight: '500' },
+  userRole:       { fontSize: 11, fontWeight: '600' },
+  toggleWrap:     { alignItems: 'center', gap: 2 },
+  toggleLabel:    { fontSize: 9, fontWeight: '600' },
+
+  // Empty / loading
+  center:    { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 60 },
+  empty:     { alignItems: 'center', paddingTop: 60, gap: 12 },
   emptyText: { fontSize: 14, fontWeight: '500' },
 });

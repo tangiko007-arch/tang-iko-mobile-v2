@@ -41,6 +41,7 @@ export interface CallLog {
   rating?: number;
   feedback?: string;
   status: 'completed' | 'missed' | 'declined';
+  direction?: 'incoming' | 'outgoing';
 }
 
 export interface PreCallContext {

@@ -201,12 +201,15 @@ export default function ProfileScreen() {
     // Persist immediately
     setSavingAvatar(true);
     try {
-      const token = session?.accessToken ?? '';
-      await updateProfile({ avatarUrl: dataUrl }, token);
+      const token  = session?.accessToken ?? '';
+      const result = await updateProfile({ avatarUrl: dataUrl }, token);
+      // Use server-confirmed avatarUrl for the session (falls back to local dataUrl)
+      const confirmedAvatarUrl = result.user.avatarUrl ?? dataUrl;
+      setAvatarDataUrl(confirmedAvatarUrl);
       if (session) {
         await saveSession({
           ...session,
-          user: { ...session.user, avatarUrl: dataUrl },
+          user: { ...session.user, avatarUrl: confirmedAvatarUrl },
         });
       }
     } catch {

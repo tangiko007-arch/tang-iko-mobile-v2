@@ -1,0 +1,52 @@
+Act as a Principal Full-Stack & Mobile Engineer updating the call history tabs, bottom navigation, admin role delegation, and fixing profile image persistence in Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute the following 4 updates:
+
+1. FIX PROFILE PICTURE SAVING:
+   - In `POST /api/user/update-profile` (`server/routes.ts` or `routes/user.ts`):
+     * Ensure the `avatarUrl` (base64 or image URL string) is properly stored in the database (`users.avatarUrl`).
+     * Return the updated `avatarUrl` in the API response.
+   - In `artifacts/tang-iko-mobile/app/(tabs)/profile.tsx`:
+     * Ensure the profile picture state updates immediately in local React state and updates the global auth session store so it persists across screen reloads and app restarts.
+
+2. CALL HISTORY FILTERING & RECENT CALLS:
+   - On the Recent Calls / History screen (`artifacts/tang-iko-mobile/app/(tabs)/history.tsx` or similar):
+     * Update the category filter tabs to display:
+       1. "Indifreke Imeh" (Filter)
+       2. "Utene-Abasi Umoh" (Filter)
+       3. "ALL" (Replaces the "Legal" filter tab)
+     * When "ALL" is selected, display a sub-filter / segmented picker with:
+       - All Calls
+       - Missed Calls
+       - Incoming Calls
+       - Outgoing Calls
+     * Ensure tapping these filters filters the call records accordingly.
+
+3. BOTTOM TAB NAVIGATION UPDATE ("History" → "Contacts"):
+   - In `artifacts/tang-iko-mobile/app/(tabs)/_layout.tsx`:
+     * Change the second bottom tab label from "History" to "Contacts".
+     * Change the icon to a Contacts / Book icon.
+   - Create / Update the Contacts screen (`app/(tabs)/contacts.tsx`):
+     * Display a list of registered Tang Ikô users / interpreters.
+     * Add a Search bar at the top to filter contacts by name or phone number.
+     * Add "Add Contact" (modal to search/save users on Tang Ikô) and "Delete Contact" features.
+     * Create endpoints: `GET /api/contacts`, `POST /api/contacts/add`, `DELETE /api/contacts/:id`.
+
+4. ADMIN ROLE DELEGATION (Promote / Demote Admins):
+   - In `server/routes.ts`:
+     * Create endpoint `POST /api/admin/toggle-role`:
+       - Accessible ONLY to existing admins (`isAdmin === true`).
+       - Accepts `{ targetUserId: string, makeAdmin: boolean }`.
+       - Updates the target user's `isAdmin` status in the database.
+   - In the Admin Panel UI (`app/admin/interpreter-approvals.tsx` or `app/admin/manage-users.tsx`):
+     * Add a "User Roles & Admins" tab/section displaying registered users.
+     * Add a toggle/button next to users: "Promote to Admin" / "Demote from Admin".
+
+5. BUMP VERSION & TRIGGER EAS BUILD:
+   - In `artifacts/tang-iko-mobile/app.json`:
+     * Set `version`: "1.1.0"
+     * Set `android.versionCode`: 11
+   - Restart the server to register new database schema updates and API routes.
+   - Run the build command in `artifacts/tang-iko-mobile`:
+     `npx eas-cli@latest build -p android --profile preview --non-interactive`
+   - Poll the build status until complete and return the direct v1.1.0 APK download URL.

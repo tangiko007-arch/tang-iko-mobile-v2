@@ -1,0 +1,551 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Feather } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import { useColors } from '@/hooks/useColors';
+import { useAuth } from '@/context/AuthContext';
+
+// ─── API ──────────────────────────────────────────────────────────────────────
+
+const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
+const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
+
+export interface Contact {
+  id:        string;
+  name:      string;
+  phone:     string;
+  userId:    string | null;
+  avatarUrl: string | null;
+  role:      string | null;
+  addedAt:   string;
+}
+
+// Deterministic avatar colours keyed to first letter
+const AVATAR_COLORS = ['#008A44', '#3B82F6', '#F97316', '#8B5CF6', '#E63946', '#14B8A6', '#F59E0B'];
+function avatarColor(name: string) {
+  const idx = name.charCodeAt(0) % AVATAR_COLORS.length;
+  return AVATAR_COLORS[idx];
+}
+
+const ROLE_LABELS: Record<string, string> = {
+  deaf_user:     'Patient / Deaf User',
+  doctor_nurse:  'Doctor / Nurse',
+  interpreter:   'Sign Language Interpreter',
+  family_member: 'Family Member',
+  hearing_user:  'General / Hearing User',
+};
+
+async function fetchContacts(token: string): Promise<Contact[]> {
+  if (__DEV__) {
+    await new Promise((r) => setTimeout(r, 600));
+    return [
+      {
+        id: 'mock-1', name: 'Indifreke Imeh',    phone: '+2348031234567',
+        userId: 'u1', avatarUrl: null, role: 'interpreter', addedAt: new Date().toISOString(),
+      },
+      {
+        id: 'mock-2', name: 'Utene-Abasi Umoh',  phone: '+2348039876543',
+        userId: 'u2', avatarUrl: null, role: 'interpreter', addedAt: new Date().toISOString(),
+      },
+      {
+        id: 'mock-3', name: 'Aniekeme Effiong',  phone: '+2348055544433',
+        userId: 'u3', avatarUrl: null, role: 'deaf_user',   addedAt: new Date().toISOString(),
+      },
+    ];
+  }
+  const res = await fetch(`${BASE_URL}/contacts`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to load contacts');
+  const data = await res.json();
+  return data.contacts as Contact[];
+}
+
+async function addContact(phone: string, token: string): Promise<Contact> {
+  if (__DEV__) {
+    await new Promise((r) => setTimeout(r, 700));
+    return {
+      id: `mock-${Date.now()}`,
+      name: phone,
+      phone,
+      userId: null,
+      avatarUrl: null,
+      role: null,
+      addedAt: new Date().toISOString(),
+    };
+  }
+  const res = await fetch(`${BASE_URL}/contacts/add`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ phone }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ?? 'Failed to add contact');
+  return data.contact as Contact;
+}
+
+async function deleteContact(contactId: string, token: string): Promise<void> {
+  if (__DEV__) {
+    await new Promise((r) => setTimeout(r, 400));
+    return;
+  }
+  const res = await fetch(`${BASE_URL}/contacts/${contactId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to delete contact');
+}
+
+// ─── Add Contact Modal ────────────────────────────────────────────────────────
+
+function AddContactModal({
+  visible,
+  onClose,
+  onAdd,
+  colors,
+}: {
+  visible:  boolean;
+  onClose:  () => void;
+  onAdd:    (phone: string) => Promise<void>;
+  colors:   ReturnType<typeof import('@/hooks/useColors').useColors>;
+}) {
+  const [phone,  setPhone]   = useState('');
+  const [saving, setSaving]  = useState(false);
+
+  useEffect(() => { if (visible) setPhone(''); }, [visible]);
+
+  const handleAdd = async () => {
+    const trimmed = phone.trim();
+    if (!trimmed) {
+      Alert.alert('Validation', 'Enter a phone number to search.');
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setSaving(true);
+    try {
+      await onAdd(trimmed);
+      onClose();
+    } catch (err: any) {
+      Alert.alert('Not Found', err?.message ?? 'No Tang Ikô user found with that number.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <Pressable style={styles.overlay} onPress={onClose}>
+        <Pressable onPress={() => {}} style={[styles.sheet, { backgroundColor: colors.surface }]}>
+          <View style={[styles.handle, { backgroundColor: colors.border }]} />
+          <Text style={[styles.sheetTitle, { color: colors.text }]}>Add Contact</Text>
+          <Text style={[styles.sheetSub, { color: colors.textMuted }]}>
+            Enter a Tang Ikô phone number to search and save.
+          </Text>
+
+          <View
+            style={[
+              styles.searchRow,
+              { backgroundColor: colors.background, borderColor: colors.border },
+            ]}
+          >
+            <Feather name="phone" size={16} color={colors.textMuted} />
+            <TextInput
+              style={[styles.searchInput, { color: colors.text }]}
+              placeholder="+234 800 000 0000"
+              placeholderTextColor={colors.textMuted}
+              keyboardType="phone-pad"
+              value={phone}
+              onChangeText={setPhone}
+              returnKeyType="search"
+              onSubmitEditing={handleAdd}
+              autoFocus
+            />
+          </View>
+
+          <Pressable
+            onPress={handleAdd}
+            disabled={saving}
+            style={({ pressed }) => [
+              styles.addBtn,
+              { backgroundColor: saving ? '#008A44AA' : '#008A44', opacity: pressed ? 0.85 : 1 },
+            ]}
+          >
+            {saving ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <>
+                <Feather name="user-plus" size={15} color="#FFFFFF" />
+                <Text style={styles.addBtnText}>Add Contact</Text>
+              </>
+            )}
+          </Pressable>
+
+          <Pressable onPress={onClose} style={styles.cancelBtn}>
+            <Text style={[styles.cancelText, { color: colors.textMuted }]}>Cancel</Text>
+          </Pressable>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
+// ─── Contact Card ─────────────────────────────────────────────────────────────
+
+function ContactCard({
+  contact,
+  onDelete,
+  colors,
+}: {
+  contact:  Contact;
+  onDelete: (c: Contact) => void;
+  colors:   ReturnType<typeof import('@/hooks/useColors').useColors>;
+}) {
+  const bg       = avatarColor(contact.name);
+  const initials = contact.name
+    .split(' ')
+    .map((w) => w[0] ?? '')
+    .join('')
+    .toUpperCase()
+    .slice(0, 2);
+
+  return (
+    <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      {/* Avatar */}
+      <View style={[styles.avatar, { backgroundColor: bg }]}>
+        <Text style={styles.avatarText}>{initials}</Text>
+      </View>
+
+      {/* Info */}
+      <View style={styles.cardInfo}>
+        <Text style={[styles.cardName, { color: colors.text }]} numberOfLines={1}>
+          {contact.name}
+        </Text>
+        <Text style={[styles.cardPhone, { color: colors.textMuted }]}>{contact.phone}</Text>
+        {contact.role ? (
+          <Text style={[styles.cardRole, { color: colors.primary }]}>
+            {ROLE_LABELS[contact.role] ?? contact.role}
+          </Text>
+        ) : null}
+      </View>
+
+      {/* Actions */}
+      <View style={styles.cardActions}>
+        <Pressable
+          onPress={() => onDelete(contact)}
+          hitSlop={8}
+          style={({ pressed }) => [styles.deleteBtn, { opacity: pressed ? 0.6 : 1 }]}
+        >
+          <Feather name="trash-2" size={16} color="#E63946" />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+// ─── Main Screen ──────────────────────────────────────────────────────────────
+
+export default function ContactsScreen() {
+  const colors       = useColors();
+  const insets       = useSafeAreaInsets();
+  const { session }  = useAuth();
+
+  const [contacts,   setContacts]   = useState<Contact[]>([]);
+  const [loading,    setLoading]    = useState(true);
+  const [search,     setSearch]     = useState('');
+  const [addVisible, setAddVisible] = useState(false);
+
+  const topPad    = Platform.OS === 'web' ? 67 : insets.top;
+  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+
+  // ── Load contacts ──────────────────────────────────────────────────────────
+  const loadContacts = useCallback(async () => {
+    const token = session?.accessToken ?? '';
+    setLoading(true);
+    try {
+      const data = await fetchContacts(token);
+      setContacts(data);
+    } catch {
+      Alert.alert('Error', 'Could not load contacts. Pull to refresh.');
+    } finally {
+      setLoading(false);
+    }
+  }, [session?.accessToken]);
+
+  useEffect(() => { loadContacts(); }, [loadContacts]);
+
+  // ── Add contact ────────────────────────────────────────────────────────────
+  const handleAdd = useCallback(async (phone: string) => {
+    const token  = session?.accessToken ?? '';
+    const result = await addContact(phone, token);
+    setContacts((prev) => {
+      const exists = prev.find((c) => c.id === result.id);
+      return exists
+        ? prev.map((c) => (c.id === result.id ? result : c))
+        : [result, ...prev];
+    });
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }, [session?.accessToken]);
+
+  // ── Delete contact ─────────────────────────────────────────────────────────
+  const handleDelete = useCallback((contact: Contact) => {
+    Alert.alert(
+      'Remove contact',
+      `Remove ${contact.name} from your contacts?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            const token = session?.accessToken ?? '';
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+            try {
+              await deleteContact(contact.id, token);
+              setContacts((prev) => prev.filter((c) => c.id !== contact.id));
+            } catch {
+              Alert.alert('Error', 'Could not remove contact. Try again.');
+            }
+          },
+        },
+      ]
+    );
+  }, [session?.accessToken]);
+
+  // ── Filter by search ───────────────────────────────────────────────────────
+  const filtered = search.trim()
+    ? contacts.filter(
+        (c) =>
+          c.name.toLowerCase().includes(search.toLowerCase()) ||
+          c.phone.includes(search)
+      )
+    : contacts;
+
+  return (
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      {/* Header */}
+      <View style={[styles.header, { paddingTop: topPad + 12 }]}>
+        <Text style={[styles.headerTitle, { color: colors.text }]}>Contacts</Text>
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setAddVisible(true);
+          }}
+          style={[styles.addFab, { backgroundColor: colors.primary }]}
+        >
+          <Feather name="user-plus" size={17} color="#FFFFFF" />
+        </Pressable>
+      </View>
+
+      {/* Search bar */}
+      <View
+        style={[
+          styles.searchBar,
+          { backgroundColor: colors.surface, borderColor: colors.border },
+        ]}
+      >
+        <Feather name="search" size={16} color={colors.textMuted} />
+        <TextInput
+          style={[styles.searchText, { color: colors.text }]}
+          placeholder="Search by name or phone…"
+          placeholderTextColor={colors.textMuted}
+          value={search}
+          onChangeText={setSearch}
+          returnKeyType="search"
+          clearButtonMode="while-editing"
+        />
+        {search.length > 0 && (
+          <Pressable onPress={() => setSearch('')} hitSlop={8}>
+            <Feather name="x" size={14} color={colors.textMuted} />
+          </Pressable>
+        )}
+      </View>
+
+      {/* Count badge */}
+      {!loading && (
+        <View style={styles.countRow}>
+          <Text style={[styles.countText, { color: colors.textMuted }]}>
+            {filtered.length} {filtered.length === 1 ? 'contact' : 'contacts'}
+          </Text>
+        </View>
+      )}
+
+      {/* Loading */}
+      {loading ? (
+        <View style={styles.center}>
+          <ActivityIndicator color={colors.primary} size="large" />
+        </View>
+      ) : (
+        <FlatList
+          data={filtered}
+          keyExtractor={(item) => item.id}
+          showsVerticalScrollIndicator={false}
+          onRefresh={loadContacts}
+          refreshing={loading}
+          contentContainerStyle={[
+            styles.list,
+            { paddingBottom: bottomPad + (Platform.OS === 'web' ? 34 : 90) },
+          ]}
+          ItemSeparatorComponent={() => (
+            <View style={[styles.separator, { backgroundColor: colors.border }]} />
+          )}
+          renderItem={({ item }) => (
+            <ContactCard contact={item} onDelete={handleDelete} colors={colors} />
+          )}
+          ListEmptyComponent={() => (
+            <View style={styles.empty}>
+              <Feather name="users" size={36} color={colors.textMuted} />
+              <Text style={[styles.emptyTitle, { color: colors.text }]}>
+                {search ? 'No results' : 'No contacts yet'}
+              </Text>
+              <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                {search
+                  ? `No contacts matching "${search}"`
+                  : 'Tap + to add a Tang Ikô user as a contact.'}
+              </Text>
+            </View>
+          )}
+        />
+      )}
+
+      {/* Add Contact Modal */}
+      <AddContactModal
+        visible={addVisible}
+        onClose={() => setAddVisible(false)}
+        onAdd={handleAdd}
+        colors={colors}
+      />
+    </View>
+  );
+}
+
+// ─── Styles ───────────────────────────────────────────────────────────────────
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: {
+    flexDirection:  'row',
+    alignItems:     'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom:  14,
+  },
+  headerTitle: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5 },
+  addFab: {
+    width:  40,
+    height: 40,
+    borderRadius: 20,
+    alignItems:     'center',
+    justifyContent: 'center',
+  },
+
+  // Search bar
+  searchBar: {
+    flexDirection: 'row',
+    alignItems:    'center',
+    gap: 10,
+    marginHorizontal: 16,
+    marginBottom:  12,
+    borderRadius:  12,
+    borderWidth:   1,
+    paddingHorizontal: 14,
+    paddingVertical:   11,
+  },
+  searchText: { flex: 1, fontSize: 14, fontWeight: '500' },
+
+  countRow: { paddingHorizontal: 16, marginBottom: 6 },
+  countText: { fontSize: 11, fontWeight: '500' },
+
+  // List
+  list:      { paddingHorizontal: 16 },
+  separator: { height: 1 },
+
+  // Card
+  card: {
+    flexDirection: 'row',
+    alignItems:    'center',
+    gap:           12,
+    paddingVertical:   14,
+    paddingHorizontal: 14,
+    borderRadius:  14,
+  },
+  avatar: {
+    width:  46,
+    height: 46,
+    borderRadius: 23,
+    alignItems:     'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  avatarText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  cardInfo:   { flex: 1, gap: 2 },
+  cardName:   { fontSize: 15, fontWeight: '700' },
+  cardPhone:  { fontSize: 12, fontWeight: '500' },
+  cardRole:   { fontSize: 11, fontWeight: '600', marginTop: 2 },
+  cardActions: { gap: 10 },
+  deleteBtn:  { padding: 4 },
+
+  // Empty state
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  empty:  { alignItems: 'center', paddingTop: 60, gap: 8 },
+  emptyTitle: { fontSize: 16, fontWeight: '700', marginTop: 4 },
+  emptyText:  { fontSize: 13, fontWeight: '500', textAlign: 'center', paddingHorizontal: 32 },
+
+  // Modal
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    borderTopLeftRadius:  24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingBottom:     48,
+    paddingTop:        12,
+  },
+  handle: {
+    width:  36,
+    height: 4,
+    borderRadius: 2,
+    alignSelf:    'center',
+    marginBottom: 18,
+  },
+  sheetTitle: { fontSize: 18, fontWeight: '800', marginBottom: 6 },
+  sheetSub:   { fontSize: 13, fontWeight: '500', marginBottom: 20 },
+
+  searchRow: {
+    flexDirection: 'row',
+    alignItems:    'center',
+    gap:           10,
+    borderRadius:  12,
+    borderWidth:   1,
+    paddingHorizontal: 14,
+    paddingVertical:   12,
+    marginBottom:  20,
+  },
+  searchInput: { flex: 1, fontSize: 15, fontWeight: '500' },
+
+  addBtn: {
+    flexDirection:  'row',
+    alignItems:     'center',
+    justifyContent: 'center',
+    gap:            8,
+    borderRadius:   14,
+    paddingVertical: 15,
+  },
+  addBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  cancelBtn:  { alignItems: 'center', paddingVertical: 14 },
+  cancelText: { fontSize: 14, fontWeight: '600' },
+});

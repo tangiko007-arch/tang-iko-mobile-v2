@@ -15,6 +15,7 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     rating: 5,
     feedback: 'Very clear and professional throughout.',
     status: 'completed',
+    direction: 'incoming',
   },
   {
     id: '2',
@@ -24,6 +25,7 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     counterpartName: 'Utene-Abasi Umoh',
     counterpartRole: 'Interpreter',
     status: 'completed',
+    direction: 'outgoing',
   },
   {
     id: '3',
@@ -33,6 +35,7 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     counterpartName: '—',
     counterpartRole: 'Interpreter',
     status: 'missed',
+    direction: 'incoming',
   },
   {
     id: '4',
@@ -43,6 +46,7 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     counterpartRole: 'Interpreter',
     rating: 4,
     status: 'completed',
+    direction: 'outgoing',
   },
   {
     id: '5',
@@ -53,6 +57,7 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     counterpartRole: 'Doctor',
     rating: 5,
     status: 'completed',
+    direction: 'incoming',
   },
   {
     id: '6',
@@ -62,6 +67,7 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     counterpartName: 'Emergency Line',
     counterpartRole: 'Interpreter',
     status: 'declined',
+    direction: 'outgoing',
   },
   {
     id: '7',
@@ -73,6 +79,7 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     rating: 3,
     feedback: 'Good but audio cut out briefly at 3 min.',
     status: 'completed',
+    direction: 'outgoing',
   },
   {
     id: '8',
@@ -83,5 +90,27 @@ export const MOCK_CALL_HISTORY: CallLog[] = [
     counterpartRole: 'Interpreter',
     rating: 4,
     status: 'completed',
+    direction: 'incoming',
+  },
+  {
+    id: '9',
+    date: daysAgo(16),
+    durationSeconds: 210,
+    category: 'medical',
+    counterpartName: 'Indifreke Imeh',
+    counterpartRole: 'Interpreter',
+    rating: 4,
+    status: 'completed',
+    direction: 'outgoing',
+  },
+  {
+    id: '10',
+    date: daysAgo(20),
+    durationSeconds: 0,
+    category: 'banking',
+    counterpartName: 'Utene-Abasi Umoh',
+    counterpartRole: 'Interpreter',
+    status: 'missed',
+    direction: 'incoming',
   },
 ];

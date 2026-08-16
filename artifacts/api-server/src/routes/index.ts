@@ -7,6 +7,7 @@ import emergencyRouter    from "./emergency.js";
 import interpretersRouter from "./interpreters.js";
 import bookingsRouter     from "./bookings.js";
 import adminRouter        from "./admin.js";
+import contactsRouter     from "./contacts.js";
 
 const router: IRouter = Router();
 
@@ -18,5 +19,6 @@ router.use('/emergency',    emergencyRouter);
 router.use('/interpreters', interpretersRouter);
 router.use('/bookings',     bookingsRouter);
 router.use('/admin',        adminRouter);
+router.use('/contacts',     contactsRouter);
 
 export default router;

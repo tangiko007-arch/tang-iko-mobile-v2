@@ -15,9 +15,9 @@ function NativeTabLayout() {
         <Icon sf={{ default: 'house', selected: 'house.fill' }} />
         <Label>Dashboard</Label>
       </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="history">
-        <Icon sf={{ default: 'clock', selected: 'clock.fill' }} />
-        <Label>History</Label>
+      <NativeTabs.Trigger name="contacts">
+        <Icon sf={{ default: 'person.2', selected: 'person.2.fill' }} />
+        <Label>Contacts</Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="golive">
         <Icon sf={{ default: 'exclamationmark.triangle', selected: 'exclamationmark.triangle.fill' }} />
@@ -37,8 +37,8 @@ function NativeTabLayout() {
 
 function ClassicTabLayout() {
   const colors = useColors();
-  const isIOS = Platform.OS === 'ios';
-  const isWeb = Platform.OS === 'web';
+  const isIOS  = Platform.OS === 'ios';
+  const isWeb  = Platform.OS === 'web';
 
   return (
     <Tabs
@@ -76,15 +76,15 @@ function ClassicTabLayout() {
         }}
       />
       <Tabs.Screen
-        name="history"
+        name="contacts"
         options={{
-          title: 'History',
-          tabBarAccessibilityLabel: 'Call history tab',
+          title: 'Contacts',
+          tabBarAccessibilityLabel: 'Contacts tab',
           tabBarIcon: ({ color }) =>
             isIOS ? (
-              <SymbolView name="clock" tintColor={color} size={22} />
+              <SymbolView name="person.2" tintColor={color} size={22} />
             ) : (
-              <Feather name="clock" size={22} color={color} />
+              <Feather name="users" size={22} color={color} />
             ),
         }}
       />
@@ -126,6 +126,11 @@ function ClassicTabLayout() {
               <Feather name="sliders" size={22} color={color} />
             ),
         }}
+      />
+      {/* History is still accessible at /(tabs)/history but hidden from the tab bar */}
+      <Tabs.Screen
+        name="history"
+        options={{ href: null }}
       />
     </Tabs>
   );
