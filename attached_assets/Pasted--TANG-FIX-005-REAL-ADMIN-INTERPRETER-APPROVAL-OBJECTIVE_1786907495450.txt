@@ -1,0 +1,588 @@
+# TANG FIX-005 — REAL ADMIN INTERPRETER APPROVAL
+
+## OBJECTIVE
+
+Replace the fake interpreter approval list in the Admin panel with real PostgreSQL-backed pending interpreter registrations.
+
+At the end of this task, the complete approval workflow must be real:
+
+```text
+User registers as Interpreter
+→ backend saves approval_status = pending_approval
+→ Admin opens Interpreter Approval
+→ Admin sees that real pending interpreter
+→ Admin taps Approve or Reject
+→ backend updates that exact real user
+→ PostgreSQL persists new status
+→ interpreter taps Check Approval Status
+→ GET /api/user/me returns updated status
+```
+
+No mock interpreter IDs or names may remain in the production approval workflow.
+
+---
+
+## CURRENT KNOWN PROBLEM
+
+The audit found:
+
+```text
+artifacts/tang-iko-mobile/app/admin/interpreters.tsx
+```
+
+uses:
+
+```text
+MOCK_INTERPRETERS
+```
+
+for the Interpreter Approval tab.
+
+Approve/reject buttons already call real backend endpoints, but they currently receive mock IDs such as:
+
+```text
+i1
+i2
+...
+```
+
+instead of real PostgreSQL user UUIDs.
+
+This makes the approval UI functionally broken.
+
+---
+
+# PART 1 — INSPECT CURRENT ADMIN ARCHITECTURE
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/admin/interpreters.tsx
+artifacts/api-server/src/routes/admin.ts
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+```
+
+Also inspect:
+
+```text
+artifacts/tang-iko-mobile/data/mockInterpreters.ts
+```
+
+Do not change anything until you understand:
+
+* current admin auth check
+* current approval/rejection endpoints
+* real PostgreSQL user fields
+* interpreter approval statuses
+* how Admin tab loading currently works
+
+---
+
+# PART 2 — CREATE/USE REAL PENDING INTERPRETER ENDPOINT
+
+Determine whether the backend already exposes a route that returns real interpreter candidates.
+
+If it already exists, use it.
+
+If no suitable route exists, add the smallest possible endpoint under the existing Admin router.
+
+Preferred route:
+
+```text
+GET /api/admin/interpreter-candidates
+```
+
+or another existing naming convention if the project already defines one.
+
+It must:
+
+1. Require valid JWT authentication.
+2. Require `is_admin = true`.
+3. Query real PostgreSQL users.
+4. Return interpreter accounts only.
+5. Include pending registrations.
+6. Include the real user UUID.
+7. Return only fields needed by the Admin UI.
+8. Never return password/secrets/tokens.
+9. Use parameterized SQL.
+
+Suggested response fields based on existing schema:
+
+```text
+id
+fullName
+phone
+lga
+state
+approvalStatus
+createdAt
+```
+
+Include other existing useful registration fields only if already stored.
+
+Do not invent new database columns.
+
+---
+
+# PART 3 — ADMIN AUTHORIZATION
+
+Every interpreter-management endpoint must be protected by:
+
+```text
+requireAuth
+→ requireAdmin
+```
+
+or the existing equivalent.
+
+A normal user, interpreter, patient, caregiver, medical professional, or educator must receive:
+
+```text
+403 Forbidden
+```
+
+if attempting Admin-only approval operations.
+
+Do not rely on hiding the Admin screen in the mobile UI.
+
+Authorization must be enforced server-side.
+
+---
+
+# PART 4 — ADMIN MUST NOT BE A REGISTRATION ROLE
+
+Verify that:
+
+* `admin` is NOT one of the registration role choices
+* `POST /api/user/profile` cannot set `is_admin`
+* Edit Profile cannot set `is_admin`
+* Admin status remains a server-controlled database property
+
+Do not add Admin to role-selection.
+
+---
+
+# PART 5 — LOAD REAL INTERPRETERS
+
+Update:
+
+```text
+artifacts/tang-iko-mobile/app/admin/interpreters.tsx
+```
+
+so the Interpreter Approval tab loads real data from the backend.
+
+Required flow:
+
+```text
+Admin opens screen
+→ loading state
+→ GET /api/admin/interpreter-candidates
+→ real PostgreSQL records returned
+→ cards/list rendered
+```
+
+Do not initialize the production approval tab with `MOCK_INTERPRETERS`.
+
+---
+
+# PART 6 — REMOVE MOCK APPROVAL DATA FROM PRODUCTION PATH
+
+`MOCK_INTERPRETERS` must no longer control or populate the actual approval workflow.
+
+If the mock file is used nowhere else after this change:
+
+Do NOT delete it automatically unless safe and clearly unused.
+
+Report it as dead code if necessary.
+
+The key acceptance criterion is:
+
+```text
+Production Admin Approval UI = real backend data only
+```
+
+---
+
+# PART 7 — APPROVE REAL USER
+
+When Admin taps Approve:
+
+```text
+real interpreter UUID
+→ POST /api/admin/approve-interpreter
+→ backend verifies Admin
+→ UPDATE users
+→ approval_status = approved
+→ RETURN updated user
+```
+
+Then:
+
+* update/remove the card in the UI using the backend response
+* do not require Admin app restart
+* do not use optimistic fake approval before server success
+
+If backend fails:
+
+* leave current state unchanged
+* show clear error
+* allow retry
+
+---
+
+# PART 8 — REJECT REAL USER
+
+When Admin taps Reject:
+
+```text
+real interpreter UUID
+→ POST /api/admin/reject-interpreter
+→ backend verifies Admin
+→ UPDATE users
+→ approval_status = rejected
+```
+
+Then update UI from backend-confirmed state.
+
+No fake/local-only state.
+
+---
+
+# PART 9 — REFRESH
+
+Provide/use the existing refresh mechanism if present.
+
+At minimum:
+
+* re-fetch on Admin approval screen focus
+* or provide pull-to-refresh if already part of the screen architecture
+
+Do not redesign the page.
+
+The goal is that newly registered pending interpreters appear without rebuilding the app.
+
+---
+
+# PART 10 — EMPTY STATE
+
+If no pending interpreter exists, show an appropriate existing empty state such as:
+
+```text
+No pending interpreter applications.
+```
+
+Do not display fake interpreters just to fill the screen.
+
+---
+
+# PART 11 — DATABASE PROOF
+
+Use safe development test users.
+
+Create/identify a real user with:
+
+```text
+role = interpreter
+approval_status = pending_approval
+```
+
+Then prove:
+
+```text
+Admin candidate endpoint
+→ returns that UUID
+```
+
+Approve:
+
+```text
+approval_status = approved
+```
+
+Verify directly in PostgreSQL.
+
+Then return it to `pending_approval` if necessary for rejection testing.
+
+Reject:
+
+```text
+approval_status = rejected
+```
+
+Verify directly in PostgreSQL.
+
+Restore safe test state afterwards.
+
+---
+
+# PART 12 — COMPLETE CROSS-FLOW TEST
+
+This is mandatory.
+
+Test the system from both sides:
+
+### Interpreter side
+
+```text
+Interpreter status = pending_approval
+→ Pending Approval screen
+```
+
+### Admin side
+
+```text
+Admin opens approval tab
+→ sees same real interpreter
+→ taps Approve
+→ DB changes to approved
+```
+
+### Interpreter side again
+
+```text
+tap Check Approval Status
+→ /api/user/me
+→ approved
+→ enters dashboard
+```
+
+This proves FIX-004 and FIX-005 work together.
+
+---
+
+# PART 13 — SECURITY TEST
+
+Test using a normal non-admin JWT:
+
+```text
+GET /api/admin/interpreter-candidates
+POST /api/admin/approve-interpreter
+POST /api/admin/reject-interpreter
+```
+
+Expected:
+
+```text
+403
+```
+
+Test without JWT:
+
+Expected:
+
+```text
+401
+```
+
+Do not expose tokens in the report.
+
+---
+
+# PART 14 — DO NOT CHANGE ADMIN PROVISIONING YET
+
+The current project uses an `is_admin` database flag and hardcoded admin-phone logic.
+
+Do not redesign that provisioning mechanism in FIX-005.
+
+We will handle safer admin provisioning separately.
+
+This task only ensures that an existing authorized Admin can manage real interpreter registrations.
+
+---
+
+# ALLOWED FILES
+
+Likely:
+
+```text
+artifacts/tang-iko-mobile/app/admin/interpreters.tsx
+artifacts/api-server/src/routes/admin.ts
+```
+
+Possibly an existing API service file if appropriate.
+
+Prefer reusing current API architecture.
+
+Do not create unnecessary libraries.
+
+---
+
+# DO NOT TOUCH
+
+Do not modify:
+
+* LiveKit
+* call room
+* call history
+* speech-to-text
+* transcripts
+* emergency dispatch
+* bookings
+* contacts
+* Edit Profile
+* role selection
+* Pending Approval screen
+* token refresh
+* package.json
+* pnpm-lock.yaml
+* app.json
+* eas.json
+* Expo SDK
+* React Native
+* database schema/migrations
+* themes
+
+---
+
+# VALIDATION
+
+Run mobile:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+Verify backend starts successfully.
+
+If backend changed, test the current local backend routes before deployment.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-005 passes only if:
+
+1. Admin approval tab loads real PostgreSQL users.
+2. No fake interpreter IDs are used for approval/rejection.
+3. Only interpreter accounts are listed.
+4. Real pending interpreter registrations appear.
+5. Approve updates PostgreSQL.
+6. Reject updates PostgreSQL.
+7. Admin UI reflects server-confirmed updates.
+8. Newly registered interpreter can subsequently pass FIX-004 Check Status.
+9. Non-admin cannot access Admin endpoints.
+10. Unauthenticated caller cannot access Admin endpoints.
+11. User cannot register as Admin.
+12. User cannot make themselves Admin through Profile.
+13. TypeScript remains at zero errors.
+14. Expo Doctor passes.
+15. No dependency changes.
+16. No unrelated features changed.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-005 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+Exact list.
+
+### Previous Admin Behaviour
+
+Explain how MOCK_INTERPRETERS broke approval.
+
+### Backend Candidate Endpoint
+
+State endpoint used/created and fields returned.
+
+### Real Data Loading
+
+Explain Admin screen flow.
+
+### Approve Test
+
+Include masked real UUID and database result.
+
+### Reject Test
+
+Include masked real UUID and database result.
+
+### Cross-Flow Test
+
+Report:
+
+```text
+pending interpreter
+→ visible in admin
+→ approved
+→ interpreter Check Status
+→ dashboard
+```
+
+### Admin Security Test
+
+Report 401/403 results.
+
+### Registration Security
+
+Confirm Admin is not a selectable role and cannot be self-assigned.
+
+### Mock Data
+
+State whether `MOCK_INTERPRETERS` is still referenced by the production approval flow.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependencies
+
+None / unexpected list.
+
+### Backend Changes
+
+Exact list.
+
+### Database Schema Changes
+
+None.
+
+### New APK Required
+
+NO.
+
+### EAS Update Required
+
+YES if mobile code changed.
+
+### Backend Republish Required
+
+YES if admin backend route changed.
+
+### Remaining Issues
+
+Report only.
+
+STOP after FIX-005.

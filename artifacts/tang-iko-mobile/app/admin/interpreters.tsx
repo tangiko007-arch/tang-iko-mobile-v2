@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -11,20 +11,15 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import {
-  ApprovalStatus,
-  InterpreterCandidate,
-  MOCK_INTERPRETERS,
-} from '@/data/mockInterpreters';
-
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type AdminPanelMode = 'interpreters' | 'user-roles';
+type ApprovalStatus = 'pending_approval' | 'approved' | 'rejected';
 
 const INTERPRETER_TABS: { id: ApprovalStatus; label: string }[] = [
   { id: 'pending_approval', label: 'Pending' },
@@ -35,6 +30,26 @@ const INTERPRETER_TABS: { id: ApprovalStatus; label: string }[] = [
 // EXPO_PUBLIC_DOMAIN is a full origin (e.g. "https://mobiles.tangiko.com").
 const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
 const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
+
+// ─── Interpreter candidate type (matches GET /api/admin/interpreter-candidates) ─
+
+interface InterpreterCandidate {
+  id:             string;
+  phone:          string;
+  fullName:       string | null;
+  lga:            string | null;
+  approvalStatus: ApprovalStatus;
+  appliedAt:      string;
+}
+
+async function fetchInterpreterCandidates(token: string): Promise<InterpreterCandidate[]> {
+  const res = await fetch(`${BASE_URL}/admin/interpreter-candidates`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error('Failed to fetch interpreter candidates');
+  const data = await res.json();
+  return (data.candidates ?? []) as InterpreterCandidate[];
+}
 
 // ─── User type ────────────────────────────────────────────────────────────────
 
@@ -59,7 +74,6 @@ const ROLE_LABELS: Record<string, string> = {
 // ─── API helpers ──────────────────────────────────────────────────────────────
 
 async function approveInterpreter(id: string, token: string): Promise<void> {
-  if (__DEV__) { await new Promise((r) => setTimeout(r, 800)); return; }
   const res = await fetch(`${BASE_URL}/admin/interpreters/${id}/approve`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
@@ -68,7 +82,6 @@ async function approveInterpreter(id: string, token: string): Promise<void> {
 }
 
 async function rejectInterpreter(id: string, token: string): Promise<void> {
-  if (__DEV__) { await new Promise((r) => setTimeout(r, 600)); return; }
   const res = await fetch(`${BASE_URL}/admin/interpreters/${id}/reject`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
@@ -77,26 +90,6 @@ async function rejectInterpreter(id: string, token: string): Promise<void> {
 }
 
 async function fetchAdminUsers(token: string): Promise<AdminUser[]> {
-  if (__DEV__) {
-    await new Promise((r) => setTimeout(r, 700));
-    return [
-      {
-        id: 'u1', phone: '+2348034365232', fullName: 'Uduak Idiong',
-        role: 'deaf_user', approvalStatus: 'approved', isAdmin: true,
-        registeredAt: new Date(Date.now() - 86_400_000 * 3).toISOString(),
-      },
-      {
-        id: 'u2', phone: '+2348031234567', fullName: 'Indifreke Imeh',
-        role: 'interpreter', approvalStatus: 'approved', isAdmin: false,
-        registeredAt: new Date(Date.now() - 86_400_000 * 10).toISOString(),
-      },
-      {
-        id: 'u3', phone: '+2348039876543', fullName: 'Utene-Abasi Umoh',
-        role: 'interpreter', approvalStatus: 'approved', isAdmin: false,
-        registeredAt: new Date(Date.now() - 86_400_000 * 15).toISOString(),
-      },
-    ];
-  }
   const res = await fetch(`${BASE_URL}/admin/users`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -134,9 +127,10 @@ export default function AdminInterpretersScreen() {
   const [panelMode, setPanelMode] = useState<AdminPanelMode>('interpreters');
 
   // Interpreter approval state
-  const [candidates, setCandidates] = useState<InterpreterCandidate[]>(MOCK_INTERPRETERS);
-  const [activeTab,  setActiveTab]  = useState<ApprovalStatus>('pending_approval');
-  const [loading,    setLoading]    = useState<string | null>(null);
+  const [candidates,        setCandidates]        = useState<InterpreterCandidate[]>([]);
+  const [candidatesLoading, setCandidatesLoading] = useState(false);
+  const [activeTab,         setActiveTab]         = useState<ApprovalStatus>('pending_approval');
+  const [loading,           setLoading]           = useState<string | null>(null);
 
   // User roles state
   const [users,        setUsers]        = useState<AdminUser[]>([]);
@@ -146,6 +140,29 @@ export default function AdminInterpretersScreen() {
   const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
   const token     = session?.accessToken ?? '';
+
+  // ── Load interpreter candidates ────────────────────────────────────────────
+
+  const loadCandidates = useCallback(() => {
+    if (!token) return;
+    setCandidatesLoading(true);
+    fetchInterpreterCandidates(token)
+      .then(setCandidates)
+      .catch(() => Alert.alert('Error', 'Could not load interpreter candidates.'))
+      .finally(() => setCandidatesLoading(false));
+  }, [token]);
+
+  // Re-fetch whenever the screen gains focus (picks up new pending registrations)
+  useFocusEffect(
+    useCallback(() => {
+      if (panelMode === 'interpreters') loadCandidates();
+    }, [panelMode, loadCandidates])
+  );
+
+  // Re-fetch when the admin switches to the interpreters panel
+  useEffect(() => {
+    if (panelMode === 'interpreters') loadCandidates();
+  }, [panelMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Load users when switching to user-roles panel ──────────────────────────
   useEffect(() => {
@@ -358,138 +375,120 @@ export default function AdminInterpretersScreen() {
             })}
           </View>
 
-          <FlatList
-            data={filtered}
-            keyExtractor={(item) => item.id}
-            showsVerticalScrollIndicator={false}
-            scrollEnabled={!!filtered.length}
-            contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
-            ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-            renderItem={({ item }) => {
-              const isLoading = loading === item.id;
-              return (
-                <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                  {/* Avatar + name */}
-                  <View style={styles.cardHeader}>
-                    <View style={[styles.avatar, { backgroundColor: colors.primary }]}>
-                      <Text style={styles.avatarText}>{item.fullName.charAt(0).toUpperCase()}</Text>
+          {candidatesLoading ? (
+            <View style={styles.center}>
+              <ActivityIndicator color={colors.primary} size="large" />
+            </View>
+          ) : (
+            <FlatList
+              data={filtered}
+              keyExtractor={(item) => item.id}
+              showsVerticalScrollIndicator={false}
+              scrollEnabled={!!filtered.length}
+              contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
+              ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+              renderItem={({ item }) => {
+                const isLoading    = loading === item.id;
+                const displayName  = item.fullName ?? item.phone;
+                const initials     = displayName.charAt(0).toUpperCase();
+                return (
+                  <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                    {/* Avatar + name */}
+                    <View style={styles.cardHeader}>
+                      <View style={[styles.avatar, { backgroundColor: colors.primary }]}>
+                        <Text style={styles.avatarText}>{initials}</Text>
+                      </View>
+                      <View style={styles.cardHeaderText}>
+                        <Text style={[styles.candidateName, { color: colors.text }]}>{displayName}</Text>
+                        <Text style={[styles.candidatePhone, { color: colors.textMuted }]}>{item.phone}</Text>
+                      </View>
                     </View>
-                    <View style={styles.cardHeaderText}>
-                      <Text style={[styles.candidateName, { color: colors.text }]}>{item.fullName}</Text>
-                      <Text style={[styles.candidatePhone, { color: colors.textMuted }]}>{item.phone}</Text>
+
+                    {/* Details */}
+                    <View style={styles.detailsGrid}>
+                      <DetailRow icon="calendar" label="Applied" value={formatDate(item.appliedAt)} colors={colors} />
+                      {item.lga ? (
+                        <DetailRow icon="map-pin" label="LGA" value={item.lga} colors={colors} />
+                      ) : null}
                     </View>
-                    {item.totalSessions > 0 && (
-                      <View style={[styles.sessionBadge, { backgroundColor: colors.primary + '22' }]}>
-                        <Text style={[styles.sessionText, { color: colors.primary }]}>
-                          {item.totalSessions} sessions
+
+                    {/* Actions — only for pending */}
+                    {activeTab === 'pending_approval' && (
+                      <View style={styles.actions}>
+                        <Pressable
+                          onPress={() => handleReject(item)}
+                          disabled={isLoading}
+                          style={({ pressed }) => [
+                            styles.rejectBtn,
+                            { borderColor: '#E63946', opacity: pressed ? 0.7 : 1 },
+                          ]}
+                        >
+                          <Feather name="x" size={15} color="#E63946" />
+                          <Text style={[styles.rejectBtnText, { color: '#E63946' }]}>Reject</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => handleApprove(item)}
+                          disabled={isLoading}
+                          style={({ pressed }) => [
+                            styles.approveBtn,
+                            {
+                              backgroundColor: colors.primary,
+                              opacity: pressed ? 0.85 : 1,
+                              transform: [{ scale: pressed ? 0.97 : 1 }],
+                            },
+                          ]}
+                        >
+                          {isLoading ? (
+                            <ActivityIndicator color="#FFFFFF" size="small" />
+                          ) : (
+                            <>
+                              <Feather name="check" size={15} color="#FFFFFF" />
+                              <Text style={styles.approveBtnText}>Approve</Text>
+                            </>
+                          )}
+                        </Pressable>
+                      </View>
+                    )}
+
+                    {/* Status banner */}
+                    {activeTab !== 'pending_approval' && (
+                      <View
+                        style={[
+                          styles.statusBanner,
+                          {
+                            backgroundColor: activeTab === 'approved' ? colors.primary + '22' : '#E63946' + '22',
+                            borderColor:     activeTab === 'approved' ? colors.primary : '#E63946',
+                          },
+                        ]}
+                      >
+                        <Feather
+                          name={activeTab === 'approved' ? 'check-circle' : 'x-circle'}
+                          size={14}
+                          color={activeTab === 'approved' ? colors.primary : '#E63946'}
+                        />
+                        <Text
+                          style={[
+                            styles.statusBannerText,
+                            { color: activeTab === 'approved' ? colors.primary : '#E63946' },
+                          ]}
+                        >
+                          {activeTab === 'approved' ? 'Approved' : 'Application rejected'}
                         </Text>
                       </View>
                     )}
                   </View>
-
-                  {/* Details */}
-                  <View style={styles.detailsGrid}>
-                    <DetailRow icon="calendar" label="Applied" value={formatDate(item.appliedAt)} colors={colors} />
-                    {item.emergencyContact ? (
-                      <DetailRow icon="phone" label="Emergency" value={item.emergencyContact} colors={colors} />
-                    ) : null}
-                  </View>
-
-                  {/* Dialect tags */}
-                  {item.dialectTags.length > 0 && (
-                    <View style={styles.tagsRow}>
-                      {item.dialectTags.map((tag) => (
-                        <View
-                          key={tag}
-                          style={[
-                            styles.tag,
-                            { backgroundColor: colors.primary + '22', borderColor: colors.primary + '44' },
-                          ]}
-                        >
-                          <Text style={[styles.tagText, { color: colors.primary }]}>{tag}</Text>
-                        </View>
-                      ))}
-                    </View>
-                  )}
-
-                  {/* Actions — only for pending */}
-                  {activeTab === 'pending_approval' && (
-                    <View style={styles.actions}>
-                      <Pressable
-                        onPress={() => handleReject(item)}
-                        disabled={isLoading}
-                        style={({ pressed }) => [
-                          styles.rejectBtn,
-                          { borderColor: '#E63946', opacity: pressed ? 0.7 : 1 },
-                        ]}
-                      >
-                        <Feather name="x" size={15} color="#E63946" />
-                        <Text style={[styles.rejectBtnText, { color: '#E63946' }]}>Reject</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => handleApprove(item)}
-                        disabled={isLoading}
-                        style={({ pressed }) => [
-                          styles.approveBtn,
-                          {
-                            backgroundColor: colors.primary,
-                            opacity: pressed ? 0.85 : 1,
-                            transform: [{ scale: pressed ? 0.97 : 1 }],
-                          },
-                        ]}
-                      >
-                        {isLoading ? (
-                          <ActivityIndicator color="#FFFFFF" size="small" />
-                        ) : (
-                          <>
-                            <Feather name="check" size={15} color="#FFFFFF" />
-                            <Text style={styles.approveBtnText}>Approve</Text>
-                          </>
-                        )}
-                      </Pressable>
-                    </View>
-                  )}
-
-                  {/* Status banner */}
-                  {activeTab !== 'pending_approval' && (
-                    <View
-                      style={[
-                        styles.statusBanner,
-                        {
-                          backgroundColor: activeTab === 'approved' ? colors.primary + '22' : '#E63946' + '22',
-                          borderColor:     activeTab === 'approved' ? colors.primary : '#E63946',
-                        },
-                      ]}
-                    >
-                      <Feather
-                        name={activeTab === 'approved' ? 'check-circle' : 'x-circle'}
-                        size={14}
-                        color={activeTab === 'approved' ? colors.primary : '#E63946'}
-                      />
-                      <Text
-                        style={[
-                          styles.statusBannerText,
-                          { color: activeTab === 'approved' ? colors.primary : '#E63946' },
-                        ]}
-                      >
-                        {activeTab === 'approved'
-                          ? `Approved · ${item.totalSessions} sessions completed`
-                          : 'Application rejected'}
-                      </Text>
-                    </View>
-                  )}
+                );
+              }}
+              ListEmptyComponent={() => (
+                <View style={styles.empty}>
+                  <Feather name="users" size={36} color={colors.textMuted} />
+                  <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                    No {activeTab === 'pending_approval' ? 'pending' : activeTab} applications
+                  </Text>
                 </View>
-              );
-            }}
-            ListEmptyComponent={() => (
-              <View style={styles.empty}>
-                <Feather name="users" size={36} color={colors.textMuted} />
-                <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-                  No {activeTab === 'pending_approval' ? 'pending' : activeTab} applications
-                </Text>
-              </View>
-            )}
-          />
+              )}
+            />
+          )}
         </>
       )}
 
