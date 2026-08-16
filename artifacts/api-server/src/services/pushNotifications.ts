@@ -18,16 +18,20 @@
  * source of call details for the recipient is GET /api/calls/:callId.
  */
 
-import admin from 'firebase-admin';
+import { initializeApp, cert } from 'firebase-admin/app';
+import { getMessaging as adminGetMessaging } from 'firebase-admin/messaging';
+import type { App }            from 'firebase-admin/app';
+import type { Messaging }      from 'firebase-admin/messaging';
+import type { ServiceAccount } from 'firebase-admin/app';
 import { pool } from '@workspace/db';
 
 // ─── Lazy initialisation ──────────────────────────────────────────────────────
 
-let _app: admin.app.App | null = null;
-let _initAttempted = false;
+let _app: App | null = null;
+let _initAttempted   = false;
 
-function getMessaging(): admin.messaging.Messaging | null {
-  if (_initAttempted) return _app ? admin.messaging(_app) : null;
+function getMessaging(): Messaging | null {
+  if (_initAttempted) return _app ? adminGetMessaging(_app) : null;
   _initAttempted = true;
 
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
@@ -37,10 +41,10 @@ function getMessaging(): admin.messaging.Messaging | null {
   }
 
   try {
-    const serviceAccount = JSON.parse(raw) as admin.ServiceAccount;
-    _app = admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+    const serviceAccount = JSON.parse(raw) as ServiceAccount;
+    _app = initializeApp({ credential: cert(serviceAccount) });
     console.info('[push] Firebase Admin SDK initialised');
-    return admin.messaging(_app);
+    return adminGetMessaging(_app);
   } catch (err) {
     console.error('[push] Firebase Admin init failed — FCM disabled:', err);
     return null;

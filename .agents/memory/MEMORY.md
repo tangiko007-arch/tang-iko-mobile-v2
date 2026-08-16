@@ -5,3 +5,4 @@
 - [TangIKO backend config](tangiko-backend-config.md) — Express body limit 10mb (for base64 avatars); GET /api/user/me endpoint in user.ts; isAdminPhone helper in both auth.ts and user.ts
 - [TangIKO call lifecycle](tangiko-call-lifecycle.md) — DB schema, status model, and correctness rules for calls/participants/events
 - [TangIKO FCM push notifications](tangiko-fcm-push.md) — FIX-009 architecture: Firebase Admin lazy init, devices table, platform-split notification service
+- [TangIKO group calls](tangiko-group-calls.md) — FIX-010: FCM on add/remove, LiveKit kick, ParticipantListSheet, ContactPickerModal, 8s DB poll, 5+ grid

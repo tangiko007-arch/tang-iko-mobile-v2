@@ -19,17 +19,22 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Animated,
   Dimensions,
+  FlatList,
+  Modal,
   PanResponder,
   PermissionsAndroid,
   Platform,
   Pressable,
   SafeAreaView,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -45,7 +50,16 @@ import {
   fetchCallToken,
   isLiveKitAvailable,
 } from '@/services/liveKitClient';
-import { getCall, endCall as apiEndCall, leaveCall as apiLeaveCall } from '@/services/callApi';
+import {
+  getCall,
+  addParticipant,
+  removeParticipant,
+  endCall as apiEndCall,
+  leaveCall as apiLeaveCall,
+} from '@/services/callApi';
+import type { CallParticipant } from '@/services/callApi';
+import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
+import { ContactPickerModal }   from '@/components/call/ContactPickerModal';
 
 // livekit-client is a pure JS SDK — safe to import statically on all platforms.
 import { Room, RoomEvent, Track } from 'livekit-client';
@@ -268,11 +282,19 @@ function ParticipantGrid({ participants }: { participants: Participant[] }) {
       </View>
     );
   }
-  // 4+: 2×2 grid (group-ready; unlimited participants supported, first 4 shown)
+  // 4: fixed 2×2 grid
+  if (n === 4) {
+    return (
+      <View style={styles.gridFour}>
+        {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileQuarter} />)}
+      </View>
+    );
+  }
+  // 5+: scrollable 2-column grid — no artificial participant cap
   return (
-    <View style={styles.gridFour}>
-      {participants.slice(0, 4).map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileQuarter} />)}
-    </View>
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.gridFivePlus}>
+      {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileFivePlus} />)}
+    </ScrollView>
   );
 }
 
@@ -340,6 +362,12 @@ export default function CallRoomScreen() {
   const [notepadOpen,      setNotepadOpen]      = useState(false);
   const [duration,         setDuration]         = useState(0);
   const [isHost,           setIsHost]           = useState(false);
+  const [hostUserId,       setHostUserId]       = useState<string>('');
+  // DB-sourced participant list — updated on connect + polled every 8 s
+  const [dbParticipants,   setDbParticipants]   = useState<CallParticipant[]>([]);
+  const [showParticipants, setShowParticipants] = useState(false);
+  const [showAddPicker,    setShowAddPicker]    = useState(false);
+  const [removingUserId,   setRemovingUserId]   = useState<string | null>(null);
 
   // ── LiveKit participant state ──
   const [remoteParticipants, setRemoteParticipants] = useState<RemoteParticipant[]>([]);
@@ -360,6 +388,39 @@ export default function CallRoomScreen() {
     if (!room) return;
     setRemoteParticipants(Array.from(room.remoteParticipants.values()));
   }, []);
+
+  // ── DB participant poll — every 8 s once LiveKit is connected ─────────────
+  // Updates the participant list shown in ParticipantListSheet and detects
+  // if the current user has been removed by the host.
+  useEffect(() => {
+    if (!callId || !connected) return;
+    let cancelled = false;
+
+    const fetchDb = async () => {
+      try {
+        const data = await getCall(callId);
+        if (cancelled) return;
+        setHostUserId(data.createdBy);
+        setDbParticipants(data.participants ?? []);
+        // Self-removal detection: backend sets participantStatus = 'removed'
+        const myPart = (data.participants ?? []).find(
+          (p) => p.userId === session?.user.id
+        );
+        if (myPart?.participantStatus === 'removed') {
+          Alert.alert('Removed', 'You have been removed from this call by the host.');
+          roomRef.current?.disconnect();
+          router.back();
+        }
+      } catch {
+        // Non-fatal poll error — will retry on next interval
+      }
+    };
+
+    fetchDb(); // immediate first fetch when connected
+    const id = setInterval(fetchDb, 8000);
+    return () => { cancelled = true; clearInterval(id); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callId, connected]);
 
   // ── Connect / mock connection ──
   useEffect(() => {
@@ -386,6 +447,8 @@ export default function CallRoomScreen() {
         const resolvedCallType = callData.callType as 'audio' | 'video';
         const isCallHost       = callData.createdBy === session?.user.id;
         setIsHost(isCallHost);
+        setHostUserId(callData.createdBy);
+        setDbParticipants(callData.participants ?? []);
 
         // 2. Request device permissions
         let audioOnly = false;
@@ -559,6 +622,42 @@ export default function CallRoomScreen() {
     );
   }, [callId, isHost, router]);
 
+  // ── Group call participant management (host only) ─────────────────────────
+
+  const handleRemoveParticipant = useCallback(async (userId: string) => {
+    if (!callId) return;
+    setRemovingUserId(userId);
+    try {
+      await removeParticipant(callId, userId);
+      // Optimistic update — DB poll will confirm within 8 s
+      setDbParticipants((prev) =>
+        prev.map((p) => p.userId === userId ? { ...p, participantStatus: 'removed' as const } : p)
+      );
+    } catch (err: unknown) {
+      Alert.alert('Could not remove', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setRemovingUserId(null);
+    }
+  }, [callId]);
+
+  const handleAddParticipant = useCallback(async (userId: string, name: string) => {
+    if (!callId) return;
+    await addParticipant(callId, userId);
+    // Optimistic update — DB poll will confirm/correct within 8 s
+    setDbParticipants((prev) => [
+      ...prev,
+      {
+        userId,
+        fullName:          name,
+        phone:             '',
+        participantStatus: 'invited' as const,
+        invitedAt:         new Date().toISOString(),
+        joinedAt:          null,
+        leftAt:            null,
+      },
+    ]);
+  }, [callId]);
+
   const mm = String(Math.floor(duration / 60)).padStart(2, '0');
   const ss = String(duration % 60).padStart(2, '0');
 
@@ -665,6 +764,15 @@ export default function CallRoomScreen() {
           accessibilityHint="Open the shared notepad to type key information"
         />
         <CallBarBtn
+          icon="users"
+          label="People"
+          active={showParticipants}
+          accent="#008A44"
+          onPress={() => setShowParticipants(true)}
+          accessibilityLabel="View participants"
+          accessibilityHint="Open participant list and manage group call members"
+        />
+        <CallBarBtn
           icon="phone-off"
           label={isHost ? 'End' : 'Leave'}
           danger
@@ -676,6 +784,30 @@ export default function CallRoomScreen() {
 
       {/* Collaborative notepad */}
       <CallNotepadModal visible={notepadOpen} onClose={() => setNotepadOpen(false)} />
+
+      {/* Participant list + Add Participant (group call management) */}
+      <ParticipantListSheet
+        visible={showParticipants}
+        onClose={() => setShowParticipants(false)}
+        participants={dbParticipants}
+        isHost={isHost}
+        hostUserId={hostUserId}
+        myUserId={session?.user.id ?? ''}
+        onRemove={handleRemoveParticipant}
+        onAddParticipant={() => { setShowParticipants(false); setShowAddPicker(true); }}
+        removing={removingUserId}
+      />
+      <ContactPickerModal
+        visible={showAddPicker}
+        onClose={() => setShowAddPicker(false)}
+        excludeUserIds={[
+          session?.user.id ?? '',
+          ...dbParticipants
+            .filter((p) => p.participantStatus !== 'removed')
+            .map((p) => p.userId),
+        ]}
+        onSelect={handleAddParticipant}
+      />
     </View>
   );
 }
@@ -709,6 +841,9 @@ const styles = StyleSheet.create({
   tileThirdBottom: { height: SH * 0.35, borderRadius: 12, margin: 2 },
   gridFour:        { flex: 1, flexDirection: 'row', flexWrap: 'wrap' },
   tileQuarter:     { width: '50%', height: SH * 0.5 - 60, borderRadius: 12, padding: 1 },
+  // 5+ participant scrollable grid
+  gridFivePlus:    { flexDirection: 'row', flexWrap: 'wrap', paddingBottom: 100 },
+  tileFivePlus:    { width: '50%', height: SH * 0.3, borderRadius: 12, padding: 1 },
   emptyGrid:       { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   emptyGridText:   { color: '#475569', fontSize: 14 },
 

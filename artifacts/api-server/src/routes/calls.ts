@@ -21,7 +21,7 @@ import { Router, type IRouter } from 'express';
 import { pool } from '@workspace/db';
 import { randomUUID } from 'crypto';
 import { z } from 'zod/v4';
-import { AccessToken, type VideoGrant } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient, type VideoGrant } from 'livekit-server-sdk';
 import { requireAuth } from '../middleware/requireAuth.js';
 import {
   sendIncomingCallNotification,
@@ -698,7 +698,7 @@ router.post('/:id/participants', requireAuth, async (req, res) => {
   const { userId: newUserId } = parsed.data;
 
   const { rows: callRows } = await pool.query(
-    'SELECT id, status, created_by FROM calls WHERE id = $1', [callId]
+    'SELECT id, status, call_type, created_by FROM calls WHERE id = $1', [callId]
   );
   if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
   const call = callRows[0];
@@ -755,6 +755,27 @@ router.post('/:id/participants', requireAuth, async (req, res) => {
   );
 
   res.status(201).json({ participant: formatParticipant(newPart[0]) });
+
+  // ── FCM: notify newly added participant (fire-and-forget) ─────────────────
+  // Must run after res is sent so notification latency never delays the HTTP response.
+  setImmediate(async () => {
+    try {
+      const { rows: hostRows } = await pool.query<{ full_name: string | null; phone: string }>(
+        'SELECT full_name, phone FROM users WHERE id = $1', [userId]
+      );
+      const callerName = hostRows[0]?.full_name ?? hostRows[0]?.phone ?? 'Unknown';
+      const tokens     = await getDeviceTokensForUsers([newUserId]);
+      await sendIncomingCallNotification({
+        deviceTokens:  tokens,
+        callId,
+        callType:      call.call_type as 'audio' | 'video',
+        callerUserId:  userId,
+        callerName,
+      });
+    } catch (err) {
+      console.error('[calls] FCM add-participant notify error (non-fatal):', err);
+    }
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -797,6 +818,37 @@ router.delete('/:id/participants/:targetId', requireAuth, async (req, res) => {
   );
   await insertEvent(pool, callId, userId, 'participant_removed', { removedUserId: targetId });
   res.json({ ok: true });
+
+  // ── FCM cancel + LiveKit room kick (fire-and-forget) ─────────────────────
+  setImmediate(async () => {
+    // 1. Notify removed participant via FCM
+    try {
+      const tokens = await getDeviceTokensForUsers([targetId]);
+      await sendCallCancelledNotification({ deviceTokens: tokens, callId });
+    } catch (err) {
+      console.error('[calls] FCM remove-participant notify error (non-fatal):', err);
+    }
+
+    // 2. Kick from LiveKit room using RoomServiceClient
+    // Convert wss:// → https:// for the REST API endpoint
+    const livekitUrl    = process.env.LIVEKIT_URL ?? '';
+    const livekitHttpUrl = livekitUrl.replace(/^wss?:\/\//, 'https://');
+    if (livekitHttpUrl && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET) {
+      try {
+        const roomSvc = new RoomServiceClient(
+          livekitHttpUrl,
+          process.env.LIVEKIT_API_KEY,
+          process.env.LIVEKIT_API_SECRET
+        );
+        // Identity in the LiveKit room is the users.id UUID (set by the token route)
+        await roomSvc.removeParticipant(`tangiko-call-${callId}`, targetId);
+      } catch (err) {
+        // Non-fatal: removed participant may not be connected to the room yet,
+        // or may have already disconnected. Token route already blocks re-entry.
+        console.warn('[calls] LiveKit room kick error (non-fatal):', err);
+      }
+    }
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

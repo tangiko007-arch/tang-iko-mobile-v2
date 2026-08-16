@@ -1,0 +1,1047 @@
+# TANG FIX-010 — REAL GROUP CALLS + ADD PARTICIPANT UI
+
+## OBJECTIVE
+
+Turn the existing LiveKit calling system into a real multi-participant calling experience similar to WhatsApp group calls.
+
+The backend foundation from FIX-007 already supports multiple participants.
+
+LiveKit from FIX-008 already supports multiple remote participants.
+
+FIX-009 provides incoming-call notification infrastructure.
+
+Now wire everything together so an active call can become:
+
+```text
+2 people
+→ Add Participant
+→ 3 people
+→ Add Participant
+→ 4 people
+→ Add Participant
+→ 5+
+```
+
+There must be NO artificial 4-person limit in Tang Ikô application logic.
+
+---
+
+# CORE REQUIREMENT
+
+The architecture must remain:
+
+```text
+PostgreSQL call
+        ↓
+call_participants
+        ↓
+FCM invitations
+        ↓
+LiveKit room
+        ↓
+multiple real participants
+```
+
+Do NOT create a separate group-call architecture.
+
+One database call = one LiveKit room.
+
+---
+
+# PART 1 — INSPECT CURRENT IMPLEMENTATION
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/services/callApi.ts
+artifacts/tang-iko-mobile/services/liveKitClient.ts
+artifacts/tang-iko-mobile/app/(tabs)/contacts.tsx
+```
+
+Backend:
+
+```text
+artifacts/api-server/src/routes/calls.ts
+```
+
+Also inspect the notification implementation produced by FIX-009.
+
+Determine what already exists for:
+
+```text
+addParticipant()
+removeParticipant()
+leaveCall()
+participants
+RemoteParticipant[]
+incoming_call
+```
+
+Do not duplicate existing logic.
+
+---
+
+# PART 2 — ADD PARTICIPANT BUTTON
+
+During an active connected call, provide an:
+
+```text
+Add Participant
+```
+
+control.
+
+Use the existing call control design.
+
+Do not redesign the call screen.
+
+The button should only appear when the authenticated user has permission to add participants according to the existing host rules.
+
+Current backend host:
+
+```text
+calls.created_by
+```
+
+If only the creator currently has permission to add participants, preserve that rule.
+
+---
+
+# PART 3 — PARTICIPANT PICKER
+
+When host taps:
+
+```text
+Add Participant
+```
+
+show a participant/contact picker.
+
+Use real contacts from the existing contacts API.
+
+Each candidate must correspond to:
+
+```text
+users.id
+```
+
+Do NOT use:
+
+```text
+contacts.id
+phone
+mock id
+display name
+```
+
+as participant identity.
+
+Display can show:
+
+```text
+avatar
+name
+role if already available
+```
+
+but identity must be `users.id`.
+
+---
+
+# PART 4 — EXCLUDE INVALID CHOICES
+
+Do not show/select:
+
+* current authenticated user
+* users already participating in this call
+* participants already invited
+* participants already joined
+* participants who were removed if existing product rules prohibit immediate re-add
+
+Prevent duplicates both:
+
+```text
+UI-side
+AND
+backend-side
+```
+
+Backend remains authoritative.
+
+---
+
+# PART 5 — ADD ONE PARTICIPANT
+
+Host selects User C.
+
+Required flow:
+
+```text
+A + B connected
+        ↓
+A taps Add Participant
+        ↓
+select C
+        ↓
+POST /api/calls/:callId/participants
+        ↓
+call_participants:
+C = invited
+        ↓
+participant_added event
+        ↓
+backend sends group-call invitation notification to C
+        ↓
+C receives incoming group-call UI
+```
+
+Do NOT create a second call.
+
+---
+
+# PART 6 — GROUP INVITATION PAYLOAD
+
+Use the FIX-009 notification architecture.
+
+Group invitation must contain:
+
+```text
+type = incoming_call
+callId
+callType
+caller/host display information
+```
+
+and, if useful:
+
+```text
+isGroupCall = true
+```
+
+Do NOT send LiveKit credentials in push data.
+
+C must obtain LiveKit authorization through:
+
+```text
+POST /api/calls/token
+```
+
+after accepting.
+
+---
+
+# PART 7 — ACCEPT ADDED PARTICIPANT
+
+When C taps Accept:
+
+```text
+POST /api/calls/:callId/accept
+```
+
+Backend updates:
+
+```text
+C = joined
+```
+
+Then:
+
+```text
+/call/room?callId=<same callId>
+```
+
+and C obtains their own LiveKit token.
+
+They join the SAME room already occupied by A and B.
+
+Expected:
+
+```text
+A sees/hears C
+B sees/hears C
+C sees/hears A and B
+```
+
+---
+
+# PART 8 — ADD FOURTH PARTICIPANT
+
+Repeat with User D.
+
+Required state:
+
+```text
+A
+B
+C
+D
+```
+
+all joined to:
+
+```text
+same PostgreSQL callId
+same LiveKit room
+```
+
+No parallel rooms.
+
+No second call record.
+
+---
+
+# PART 9 — SUPPORT MORE THAN FOUR
+
+Do not write logic such as:
+
+```ts
+if (participants.length >= 4) return;
+```
+
+The application architecture should support more participants.
+
+The UI may adapt its layout after four participants.
+
+LiveKit/server/service capacity is a separate infrastructure concern.
+
+Tang Ikô business logic must not impose an arbitrary 4-person cap.
+
+---
+
+# PART 10 — PARTICIPANT GRID
+
+Use the existing:
+
+```text
+RemoteParticipant[]
+```
+
+architecture.
+
+Render:
+
+### 1 participant
+
+Large/full participant view.
+
+### 2 participants
+
+Balanced split/grid.
+
+### 3 participants
+
+Responsive three-person layout.
+
+### 4 participants
+
+2 × 2 grid.
+
+### 5+
+
+Responsive scrolling/adaptive grid.
+
+Do not hardcode exactly four participant slots.
+
+---
+
+# PART 11 — INCLUDE LOCAL PARTICIPANT
+
+The call UI should clearly represent:
+
+```text
+You
++
+remote participants
+```
+
+For video calls, local preview should remain visible.
+
+Do not accidentally count local preview twice.
+
+---
+
+# PART 12 — AUDIO GROUP CALL
+
+For an audio group call:
+
+```text
+A + B + C + D
+```
+
+all joined users should be able to hear each other.
+
+Each user's mute setting applies only to their own microphone.
+
+Muting A must NOT mute B/C/D.
+
+---
+
+# PART 13 — VIDEO GROUP CALL
+
+For a video group call:
+
+```text
+A + B + C + D
+```
+
+all published video tracks should render appropriately.
+
+Verify:
+
+```text
+camera on/off
+mute/unmute
+front/back camera
+```
+
+operate independently for each participant.
+
+---
+
+# PART 14 — PARTICIPANT NAMES
+
+Display participant names using authoritative identity/profile information where available.
+
+Do not rely only on LiveKit participant identity UUIDs.
+
+The UI should show human-readable names.
+
+Prefer:
+
+```text
+LiveKit participant name
+```
+
+generated server-side from real user data.
+
+---
+
+# PART 15 — PARTICIPANT JOIN EVENT
+
+When a participant joins:
+
+```text
+participant joined
+```
+
+must be reflected in:
+
+```text
+LiveKit participant collection
+```
+
+and corresponding backend participant status.
+
+Avoid duplicate participant cards when reconnection/event callbacks fire multiple times.
+
+---
+
+# PART 16 — PARTICIPANT LEAVES
+
+If C leaves:
+
+```text
+POST /api/calls/:id/leave
+→ C = left
+→ C disconnects from LiveKit
+```
+
+A/B/D must remain connected.
+
+The call must NOT automatically end merely because one group participant leaves.
+
+---
+
+# PART 17 — HOST REMOVES PARTICIPANT
+
+Host may remove participant C:
+
+```text
+DELETE /api/calls/:id/participants/:userId
+```
+
+Backend:
+
+```text
+C = removed
+participant_removed event
+```
+
+C must subsequently be disconnected/blocked from the call.
+
+If additional signaling is required to inform C:
+
+use the existing notification/realtime system.
+
+Do not simply remove the card locally while C remains inside LiveKit.
+
+---
+
+# PART 18 — REMOVED PARTICIPANT TOKEN SECURITY
+
+After participant status becomes:
+
+```text
+removed
+```
+
+the backend must NOT issue that user a new LiveKit token for the call.
+
+Verify `/api/calls/token` checks eligible participant status.
+
+If their existing LiveKit session cannot be forcibly disconnected through current backend architecture, document that and implement the appropriate LiveKit room-service removal only if the existing server SDK safely supports it.
+
+Do not expose LiveKit admin credentials to mobile.
+
+---
+
+# PART 19 — HOST LEAVES
+
+Define behaviour based on existing product architecture.
+
+Current backend uses:
+
+```text
+created_by
+```
+
+as host.
+
+If host leaves an active group call:
+
+do NOT accidentally terminate everyone unless that is the intentional existing rule.
+
+Prefer:
+
+```text
+host leaves
+→ remaining participants continue
+```
+
+unless backend currently defines otherwise.
+
+If host privilege transfer is required, implement a deterministic rule only if necessary.
+
+Do not create complex host-election architecture without need.
+
+---
+
+# PART 20 — END CALL FOR EVERYONE
+
+Distinguish:
+
+```text
+Leave Call
+```
+
+from:
+
+```text
+End Call
+```
+
+For ordinary participants:
+
+```text
+Leave
+→ only that participant exits
+```
+
+For authorized host:
+
+```text
+End Call
+→ call.status = completed
+→ all participants leave
+```
+
+If the UI currently only has one red hang-up button, determine whether it needs contextual behaviour:
+
+```text
+non-host → leave
+host → end
+```
+
+or provide two clear host options.
+
+Keep UI simple.
+
+---
+
+# PART 21 — CALLER CANNOT ADD DUPLICATE USER
+
+Test:
+
+```text
+A+B+C active
+A tries to add C again
+```
+
+Expected:
+
+```text
+409/appropriate rejection
+```
+
+No duplicate participant row.
+
+No duplicate FCM invite.
+
+No duplicate LiveKit user.
+
+---
+
+# PART 22 — ADDED USER DECLINES
+
+Example:
+
+```text
+A+B connected
+A invites C
+C declines
+```
+
+Expected:
+
+```text
+C = declined
+A+B remain connected
+call remains connected
+```
+
+This behaviour was already supported by FIX-007.
+
+Ensure UI reflects it.
+
+---
+
+# PART 23 — ADDED USER DOES NOT ANSWER
+
+If C doesn't answer:
+
+A+B continue uninterrupted.
+
+C remains:
+
+```text
+invited / ringing
+```
+
+until timeout/cancel behaviour is implemented.
+
+Do not freeze the active call waiting for C.
+
+---
+
+# PART 24 — GROUP PARTICIPANT LIST
+
+Provide a way during the call to inspect:
+
+```text
+Participants (N)
+```
+
+List:
+
+```text
+name
+avatar where available
+status
+host marker where appropriate
+```
+
+Actions:
+
+Host:
+
+```text
+remove participant
+```
+
+Ordinary participant:
+
+```text
+view only
+```
+
+Do not turn this into a major redesign.
+
+---
+
+# PART 25 — ACTIVE SPEAKER
+
+If LiveKit already exposes active-speaker information:
+
+use it to make the speaking participant visually identifiable.
+
+Use a subtle existing visual treatment.
+
+Do not create unnecessary animation complexity.
+
+This should not block FIX-010 if current SDK integration makes it difficult.
+
+Report if deferred.
+
+---
+
+# PART 26 — DATABASE CONSISTENCY
+
+At all times:
+
+```text
+PostgreSQL call_participants
+```
+
+must represent the application membership.
+
+LiveKit membership must not become a completely separate source of truth.
+
+Example:
+
+```text
+DB says C=removed
+but LiveKit says C is still active
+```
+
+must be treated as an inconsistency requiring removal/reconciliation.
+
+---
+
+# PART 27 — REAL 3-PERSON AUDIO TEST
+
+Use three Android phones/accounts.
+
+```text
+A calls B
+B accepts
+A adds C
+C receives real notification
+C accepts
+```
+
+Verify:
+
+```text
+A hears B + C
+B hears A + C
+C hears A + B
+```
+
+Then:
+
+```text
+C leaves
+A + B remain connected
+```
+
+PASS required.
+
+---
+
+# PART 28 — REAL 4-PERSON AUDIO TEST
+
+Use four real accounts/devices if available.
+
+```text
+A+B connected
+A adds C
+C accepts
+A adds D
+D accepts
+```
+
+Verify all four can hear one another.
+
+If four physical phones are unavailable, do NOT falsely claim real-device PASS.
+
+Report:
+
+```text
+DEVICE TEST PARTIAL
+```
+
+and provide which combinations were physically tested.
+
+---
+
+# PART 29 — REAL 3-PERSON VIDEO TEST
+
+Verify:
+
+```text
+A sees B and C
+B sees A and C
+C sees A and B
+```
+
+and audio flows among all three.
+
+Test camera/mute independently.
+
+---
+
+# PART 30 — FOUR-PERSON VIDEO
+
+If four devices available, verify 4-person video.
+
+If not, validate architecture and report physical-test limitation explicitly.
+
+---
+
+# PART 31 — SECURITY TESTS
+
+Verify:
+
+### Non-host tries to add participant
+
+Expected:
+
+```text
+403
+```
+
+### Non-host tries to remove another participant
+
+Expected:
+
+```text
+403
+```
+
+### Non-participant requests token
+
+Expected:
+
+```text
+403
+```
+
+### Removed participant requests new token
+
+Expected:
+
+```text
+403
+```
+
+### Duplicate participant add
+
+Expected:
+
+```text
+409 or explicit conflict
+```
+
+### Unauthenticated add/remove
+
+Expected:
+
+```text
+401
+```
+
+---
+
+# PART 32 — NO MOCKS
+
+Production group calling must NOT use:
+
+```text
+MOCK_PARTICIPANTS
+SEED_REQUESTS
+MOCK_INTERPRETERS
+```
+
+LiveKit participants must be real.
+
+Do not delete unrelated dead mock files unless required.
+
+---
+
+# PART 33 — DO NOT IMPLEMENT YET
+
+Do NOT implement in FIX-010:
+
+* speech-to-text
+* live captions
+* transcript storage
+* call history screen
+* screen sharing
+* recording
+* emergency-dispatch redesign
+* admin redesign
+
+---
+
+# ALLOWED FILES
+
+Likely mobile:
+
+```text
+app/call/room.tsx
+services/callApi.ts
+components/call/*
+```
+
+Potential participant/contact picker component if needed.
+
+Potential notification helper from FIX-009 only for notifying newly added participants.
+
+Backend:
+
+```text
+routes/calls.ts
+services/pushNotifications.ts
+```
+
+only where group invitation/removal signalling requires it.
+
+Do not modify unrelated systems.
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+all checks pass
+```
+
+Real-device tests are required.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-010 passes only if:
+
+1. Host can add real registered user during connected call.
+2. Added user receives real call invitation.
+3. Added user joins same database call.
+4. Added user joins same LiveKit room.
+5. 3-person audio works.
+6. 3-person video works.
+7. Architecture supports 4+.
+8. 4-person membership works.
+9. No artificial participant cap exists.
+10. One participant declining does not end group call.
+11. One participant leaving does not end remaining group call.
+12. Host can remove participant.
+13. Removed participant cannot get another LiveKit token.
+14. Non-host cannot add/remove others.
+15. Participant list uses real users.
+16. Grid responds to participant count.
+17. No mock participants in production.
+18. TypeScript = zero errors.
+19. Expo Doctor passes.
+20. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-010 RESULT
+
+### Status
+
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### Existing Group Infrastructure Found
+
+### Add Participant Flow
+
+### Group FCM Invitation
+
+### 3-Person Audio Test
+
+### 3-Person Video Test
+
+### 4-Person Test
+
+### 5+ Architecture
+
+### Participant Grid
+
+### Participant List
+
+### Leave Test
+
+### Host Remove Test
+
+### Decline Test
+
+### Removed User Token Test
+
+### Security Tests
+
+### Database Proof
+
+Show masked:
+
+```text
+callId
+participant count
+participant statuses
+```
+
+### LiveKit Proof
+
+Confirm all users joined the same room derived from the same callId.
+
+### Mock Data
+
+Confirm production group call uses none.
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies Added
+
+Exact list / None.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+State YES/NO and exact reason.
+
+### EAS Update
+
+State whether sufficient.
+
+### Backend Republish
+
+State YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin captions or transcripts.
