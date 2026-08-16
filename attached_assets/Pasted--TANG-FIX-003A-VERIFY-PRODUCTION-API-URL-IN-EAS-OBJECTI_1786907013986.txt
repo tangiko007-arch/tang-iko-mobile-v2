@@ -1,0 +1,212 @@
+# TANG FIX-003A — VERIFY PRODUCTION API URL IN EAS
+
+## OBJECTIVE
+
+Resolve a contradictory report about whether:
+
+```text
+EXPO_PUBLIC_DOMAIN
+```
+
+is configured for standalone EAS builds.
+
+The earlier project audit reported:
+
+```text
+EXPO_PUBLIC_DOMAIN=https://mobiles.tangiko.com
+```
+
+is configured in both preview and production EAS profiles.
+
+The latest FIX-003 report claims it is not configured.
+
+DO NOT change anything until you verify the actual current workspace.
+
+---
+
+## 1. INSPECT CURRENT EAS CONFIG
+
+Open:
+
+```text
+artifacts/tang-iko-mobile/eas.json
+```
+
+Report the current `preview` and `production` profiles exactly as they relate to:
+
+```text
+EXPO_PUBLIC_DOMAIN
+EXPO_PUBLIC_API_URL
+```
+
+Do not expose secrets.
+
+These are public build-time URL variables, not private credentials.
+
+---
+
+## 2. INSPECT MOBILE API CONFIG
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/services/authApi.ts
+```
+
+Determine:
+
+* which environment variable it reads
+* the fallback URL
+* whether a standalone Android build receives `https://mobiles.tangiko.com`
+
+Also inspect other API clients if needed:
+
+```text
+bookingApi.ts
+contacts
+admin API calls
+```
+
+Do not refactor them.
+
+---
+
+## 3. DETERMINE THE TRUTH
+
+Return exactly one conclusion:
+
+### CASE A — Already Correct
+
+If `EXPO_PUBLIC_DOMAIN` is already:
+
+```text
+https://mobiles.tangiko.com
+```
+
+in both EAS profiles:
+
+DO NOT MODIFY ANYTHING.
+
+State that the FIX-003 remaining-issue report was incorrect/outdated.
+
+### CASE B — Missing
+
+If it is genuinely absent:
+
+Add only:
+
+```text
+EXPO_PUBLIC_DOMAIN=https://mobiles.tangiko.com
+```
+
+to both appropriate Android EAS build profiles.
+
+Do not change any other EAS configuration.
+
+### CASE C — Incorrect Value
+
+If present but incorrect:
+
+Correct only the value to:
+
+```text
+https://mobiles.tangiko.com
+```
+
+---
+
+## 4. DO NOT FIX LIVEKIT VARIABLE YET
+
+The project also contains:
+
+```text
+EXPO_PUBLIC_API_URL
+```
+
+used by LiveKit.
+
+Do NOT fix that variable in this task.
+
+LiveKit will receive its own controlled fix later.
+
+This task concerns the API domain used by existing authentication/profile/contact/booking functionality only.
+
+---
+
+## 5. VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-003A RESULT
+
+### Status
+
+PASS / FAIL
+
+### Current EXPO_PUBLIC_DOMAIN
+
+State whether it was already configured.
+
+### Preview Profile
+
+Configured / Missing
+
+### Production Profile
+
+Configured / Missing
+
+### Mobile API Base URL
+
+State what URL `authApi.ts` will actually use in an EAS Android build.
+
+### Changes Made
+
+None / exact change.
+
+### New APK Required
+
+State YES or NO and why.
+
+### EAS Update Required
+
+State YES or NO and why.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+STOP.
+
+Do not begin FIX-004.
