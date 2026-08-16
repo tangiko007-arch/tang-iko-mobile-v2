@@ -1,0 +1,33 @@
+Act as a Principal Full-Stack & Mobile Engineer implementing profile editing, admin approval rights, UI updates, and building the new APK for Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute the following 5 tasks:
+
+1. EDIT PROFILE & CHANGE PROFILE PICTURE:
+   - On the Profile Screen (`artifacts/tang-iko-mobile/app/(tabs)/profile.tsx`):
+     * Add an "Edit Profile" screen/modal allowing users to update their Full Name, Occupation/Role, State, and LGA.
+     * Add a "Change Profile Picture" button on the avatar that launches `expo-image-picker` to select/upload a new profile photo.
+     * Create endpoint `POST /api/user/update-profile` to persist profile updates and avatar changes to the database.
+
+2. CHANGE "BOOK AN INTERPRETER" CARD TO ORANGE:
+   - On the Home Dashboard (`artifacts/tang-iko-mobile/app/(tabs)/index.tsx`):
+     * Update the card background color / primary theme for the "Book an Interpreter" button to Orange (#FF6B00 / #F97316).
+
+3. GRANT ADMIN RIGHTS TO UDUAK IDIONG (08034365232):
+   - In `shared/schema.ts`, update the `users` table schema to include an `isAdmin` (boolean, default: false) field.
+   - In `server/seed.ts` or database migration script:
+     * Query user with phone number `+2348034365232` (Uduak Idiong) and set `isAdmin: true`.
+   - Create an Admin Dashboard screen (`app/admin/interpreter-approvals.tsx`) accessible ONLY to users with `isAdmin === true`:
+     * List pending interpreter registrations with "Approve" and "Reject" buttons.
+     * Create endpoint `POST /api/admin/approve-interpreter`.
+
+4. RENAME "START VIDEO CALL" BUTTON:
+   - Replace all occurrences of the label "Start Video Call" across the mobile app (Home Dashboard, Interpreter cards, and banners) with "Call an Interpreter".
+
+5. BUMP APK VERSION & TRIGGER EAS BUILD:
+   - In `artifacts/tang-iko-mobile/app.json`:
+     * Set `version`: "1.0.9"
+     * Set `android.versionCode`: 10
+   - Restart the server to apply schema migrations and assign admin rights.
+   - Run the build command in `artifacts/tang-iko-mobile`:
+     `npx eas-cli@latest build -p android --profile preview --non-interactive`
+   - Poll the build status until complete and return the direct v1.0.9 APK download URL.

@@ -15,6 +15,62 @@ import { requireAuth } from '../middleware/requireAuth.js';
 
 const router: IRouter = Router();
 
+const UpdateProfileSchema = z.object({
+  fullName:  z.string().min(1).max(80).optional(),
+  lga:       z.string().min(1).max(80).optional(),
+  state:     z.string().min(1).max(80).optional(),
+  avatarUrl: z.string().max(5_000_000).nullable().optional(), // data URL or null
+});
+
+router.post('/update-profile', requireAuth, async (req, res) => {
+  const parsed = UpdateProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid data', issues: parsed.error.issues });
+    return;
+  }
+
+  const { fullName, lga, state, avatarUrl } = parsed.data;
+  const userId = req.user!.userId;
+
+  try {
+    const result = await pool.query(
+      `UPDATE users
+       SET full_name  = COALESCE($1, full_name),
+           lga        = COALESCE($2, lga),
+           state      = COALESCE($3, state),
+           avatar_url = CASE WHEN $4::text IS NOT NULL THEN $4 ELSE avatar_url END,
+           updated_at = NOW()
+       WHERE id = $5
+       RETURNING id, phone, full_name, lga, state, avatar_url,
+                 COALESCE(is_admin, false) AS is_admin`,
+      [fullName ?? null, lga ?? null, state ?? null, avatarUrl ?? null, userId]
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const row = result.rows[0];
+    console.log('[user/update-profile] updated userId:', userId);
+    res.json({
+      success: true,
+      user: {
+        id:        row.id,
+        phone:     row.phone,
+        fullName:  row.full_name,
+        lga:       row.lga,
+        state:     row.state,
+        avatarUrl: row.avatar_url,
+        isAdmin:   row.is_admin === true,
+      },
+    });
+  } catch (err) {
+    console.error('[user/update-profile] error:', err);
+    res.status(500).json({ error: 'Failed to update profile' });
+  }
+});
+
 const ProfileSchema = z.object({
   fullName:         z.string().min(1, 'Full name is required').max(80),
   role:             z.enum(['deaf_user', 'doctor_nurse', 'interpreter', 'family_member', 'hearing_user']),

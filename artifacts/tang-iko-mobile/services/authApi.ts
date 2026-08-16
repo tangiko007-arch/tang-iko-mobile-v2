@@ -29,6 +29,32 @@ export interface VerifyOtpResult {
   userId: string;
   isNewUser: boolean;
   isOnboarded: boolean;
+  isAdmin?: boolean;
+  avatarUrl?: string | null;
+  role?: string;
+  fullName?: string | null;
+  lga?: string | null;
+  approvalStatus?: string | null;
+}
+
+export interface UpdateProfileInput {
+  fullName?: string;
+  lga?: string;
+  state?: string;
+  avatarUrl?: string | null;
+}
+
+export interface UpdateProfileResult {
+  success: boolean;
+  user: {
+    id: string;
+    phone: string;
+    fullName: string | null;
+    lga: string | null;
+    state: string | null;
+    avatarUrl: string | null;
+    isAdmin: boolean;
+  };
 }
 
 export interface SaveProfileInput {
@@ -169,6 +195,48 @@ export async function saveProfile(
     return res.json() as Promise<SaveProfileResult>;
   } catch (err) {
     console.error(`[authApi] saveProfile FAILED — url=${url}  error=${String(err)}`);
+    throw err;
+  }
+}
+
+/** Update an already-onboarded user's profile (name, LGA, avatar). */
+export async function updateProfile(
+  input: UpdateProfileInput,
+  accessToken: string
+): Promise<UpdateProfileResult> {
+  if (__DEV__) {
+    await delay(700);
+    return {
+      success: true,
+      user: {
+        id:        'dev_id',
+        phone:     '',
+        fullName:  input.fullName ?? null,
+        lga:       input.lga ?? null,
+        state:     input.state ?? null,
+        avatarUrl: input.avatarUrl ?? null,
+        isAdmin:   false,
+      },
+    };
+  }
+  const url = `${BASE_URL}/user/update-profile`;
+  console.log(`[authApi] POST ${url}`);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error((body as { error?: string }).error ?? 'Failed to update profile');
+    }
+    return res.json() as Promise<UpdateProfileResult>;
+  } catch (err) {
+    console.error(`[authApi] updateProfile FAILED — ${String(err)}`);
     throw err;
   }
 }

@@ -340,7 +340,7 @@ function PatientDashboard() {
               <Feather name="phone-call" size={28} color="#FFFFFF" />
             </View>
             <View style={styles.ctaText}>
-              <Text style={styles.ctaTitle}>Start Video Call</Text>
+              <Text style={styles.ctaTitle}>Call an Interpreter</Text>
               <Text style={styles.ctaSubtitle}>
                 Connect with a sign language interpreter now
               </Text>
@@ -360,23 +360,23 @@ function PatientDashboard() {
         style={({ pressed }) => [
           styles.bookCTA,
           {
-            backgroundColor: colors.surface,
-            borderColor: colors.border,
+            backgroundColor: '#F97316',
+            borderColor: '#F97316',
             opacity: pressed ? 0.82 : 1,
             transform: [{ scale: pressed ? 0.97 : 1 }],
           },
         ]}
       >
-        <View style={[styles.bookCTAIcon, { backgroundColor: '#3B82F6' + '18' }]}>
-          <Feather name="calendar" size={22} color="#3B82F6" />
+        <View style={[styles.bookCTAIcon, { backgroundColor: 'rgba(255,255,255,0.18)' }]}>
+          <Feather name="calendar" size={22} color="#FFFFFF" />
         </View>
         <View style={styles.bookCTAText}>
-          <Text style={[styles.bookCTATitle, { color: colors.text }]}>Book an Interpreter</Text>
-          <Text style={[styles.bookCTASubtitle, { color: colors.textMuted }]}>
+          <Text style={[styles.bookCTATitle, { color: '#FFFFFF' }]}>Book an Interpreter</Text>
+          <Text style={[styles.bookCTASubtitle, { color: 'rgba(255,255,255,0.8)' }]}>
             Schedule a session for any date & time
           </Text>
         </View>
-        <Feather name="chevron-right" size={20} color={colors.textMuted} />
+        <Feather name="chevron-right" size={20} color="rgba(255,255,255,0.7)" />
       </Pressable>
 
       {/* Quick category shortcuts */}

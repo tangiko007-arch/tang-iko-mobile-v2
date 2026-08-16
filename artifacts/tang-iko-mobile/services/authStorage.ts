@@ -43,10 +43,13 @@ export interface SessionUser {
   approvalStatus: 'approved' | 'pending_approval' | null;
   gender?: 'male' | 'female';
   lga?: string;
+  state?: string;
   fullName?: string;
   pronouns?: string;
   emergencyContact?: string;
   dialectTags?: string[];
+  isAdmin?: boolean;
+  avatarUrl?: string | null;
 }
 
 export interface AuthSession {

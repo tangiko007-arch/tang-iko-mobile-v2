@@ -59,9 +59,12 @@ async function upsertUser(phone: string): Promise<{
   approvalStatus: string | null;
   fullName: string | null;
   lga: string | null;
+  isAdmin: boolean;
+  avatarUrl: string | null;
 }> {
   const existing = await pool.query(
-    `SELECT id, is_onboarded, role, approval_status, full_name, lga
+    `SELECT id, is_onboarded, role, approval_status, full_name, lga,
+            COALESCE(is_admin, false) AS is_admin, avatar_url
      FROM users WHERE phone = $1`,
     [phone]
   );
@@ -76,14 +79,20 @@ async function upsertUser(phone: string): Promise<{
       approvalStatus: row.approval_status,
       fullName:       row.full_name,
       lga:            row.lga,
+      isAdmin:        row.is_admin === true,
+      avatarUrl:      row.avatar_url ?? null,
     };
   }
 
+  // Auto-grant admin to designated admin phone numbers on first registration
+  const ADMIN_PHONES = ['+2348034365232'];
+  const isAdmin = ADMIN_PHONES.includes(phone);
+
   const id = randomUUID();
   await pool.query(
-    `INSERT INTO users (id, phone, role, is_onboarded)
-     VALUES ($1, $2, 'deaf_user', false)`,
-    [id, phone]
+    `INSERT INTO users (id, phone, role, is_onboarded, is_admin)
+     VALUES ($1, $2, 'deaf_user', false, $3)`,
+    [id, phone, isAdmin]
   );
   return {
     userId:         id,
@@ -93,6 +102,8 @@ async function upsertUser(phone: string): Promise<{
     approvalStatus: null,
     fullName:       null,
     lga:            null,
+    isAdmin,
+    avatarUrl:      null,
   };
 }
 
