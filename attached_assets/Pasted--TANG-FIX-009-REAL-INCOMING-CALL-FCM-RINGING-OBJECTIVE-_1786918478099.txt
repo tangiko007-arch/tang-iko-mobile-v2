@@ -1,0 +1,763 @@
+# TANG FIX-009 — REAL INCOMING CALL + FCM RINGING
+
+## OBJECTIVE
+
+Implement real WhatsApp-style incoming-call delivery for Tang Ikô.
+
+Current state:
+
+```text
+Caller creates real PostgreSQL call
+→ caller joins LiveKit
+→ recipient exists in call_participants as invited
+```
+
+but the recipient's phone is NOT notified.
+
+FIX-009 must make this real:
+
+```text
+Caller taps Audio/Video
+→ PostgreSQL call created
+→ Backend sends FCM incoming-call push
+→ Recipient phone receives call
+→ Incoming Call screen appears
+→ phone rings/vibrates
+→ recipient can Accept or Decline
+→ Accept updates backend
+→ recipient joins SAME callId
+→ recipient joins SAME LiveKit room
+```
+
+The incoming-call system must work with:
+
+* foreground app
+* background app
+* app not currently on call screen
+
+Native lock-screen/full-screen behaviour should be implemented only to the extent safely supported by the existing Expo/native architecture in this task.
+
+---
+
+# CRITICAL RULE
+
+NO MOCK CALL REQUESTS.
+
+NO `SEED_REQUESTS`.
+
+NO fake caller names.
+
+NO client-generated room IDs.
+
+Every incoming call must correspond to:
+
+```text
+calls.id
+```
+
+in PostgreSQL.
+
+---
+
+# PART 1 — INSPECT CURRENT NOTIFICATION ARCHITECTURE
+
+Inspect the project for:
+
+```text
+expo-notifications
+Firebase / FCM
+device tokens
+notification handlers
+background notification handlers
+incoming-call screens
+```
+
+Inspect:
+
+```text
+package.json
+app.json
+google-services.json configuration
+```
+
+and backend notification/device-registration code.
+
+Determine what already exists before installing anything.
+
+Do not install duplicate notification libraries.
+
+---
+
+# PART 2 — DEVICE REGISTRATION
+
+Every authenticated Android device must have a real push token associated with the logged-in user.
+
+Required architecture:
+
+```text
+User logs in
+→ app requests notification permission
+→ obtains FCM/Expo push token as appropriate
+→ POST token to backend
+→ devices table / equivalent stores token
+```
+
+Use an existing `devices` table if available.
+
+Do NOT create duplicate device-registration systems.
+
+Store at minimum:
+
+```text
+user_id
+push_token
+platform
+updated_at
+```
+
+plus any existing device fields.
+
+---
+
+# PART 3 — TOKEN SECURITY
+
+A user may register/update only their own device token.
+
+Backend user identity must come from JWT:
+
+```text
+req.user.userId
+```
+
+Do not accept arbitrary user IDs from the client.
+
+Never expose another user's push token through ordinary API responses.
+
+---
+
+# PART 4 — CALL CREATION MUST TRIGGER NOTIFICATION
+
+After:
+
+```text
+POST /api/calls
+```
+
+successfully creates:
+
+```text
+calls
+call_participants
+call_events
+```
+
+the backend must notify each invited participant.
+
+For a 1-to-1 call:
+
+```text
+A creates call with B
+→ B receives incoming call notification
+```
+
+For a future group call:
+
+```text
+A creates call with B + C + D
+→ B, C, D each receive incoming call notification
+```
+
+Do not hardcode one recipient.
+
+---
+
+# PART 5 — FCM PAYLOAD
+
+Incoming-call notification data must include enough information to identify the existing database call.
+
+Example fields:
+
+```text
+type = incoming_call
+callId
+callType
+callerUserId
+callerName
+```
+
+Caller name should come from backend/database, not from caller-controlled display text.
+
+Do NOT include:
+
+* LiveKit secret
+* LiveKit API key
+* JWT access token
+* refresh token
+* database credentials
+
+The important authority is:
+
+```text
+callId
+```
+
+---
+
+# PART 6 — RECIPIENT HANDLER
+
+When the app receives:
+
+```text
+type = incoming_call
+```
+
+it must navigate/display the existing incoming-call experience using:
+
+```text
+callId
+```
+
+The app should retrieve authoritative call details from:
+
+```text
+GET /api/calls/:callId
+```
+
+rather than trusting all push payload fields.
+
+---
+
+# PART 7 — REAL INCOMING CALL SCREEN
+
+Use the existing Tang Ikô design if an incoming-call screen already exists.
+
+Required display:
+
+```text
+caller name
+audio/video call type
+Accept
+Decline
+```
+
+Optional existing avatar if available.
+
+Do not redesign unrelated screens.
+
+---
+
+# PART 8 — RINGING STATE
+
+When recipient device successfully receives/displays the incoming call:
+
+```text
+POST /api/calls/:id/ringing
+```
+
+should update:
+
+```text
+participant_status = ringing
+call.status = ringing
+ringing_at
+```
+
+according to FIX-007 lifecycle.
+
+Do not fake ringing merely when caller creates the call.
+
+---
+
+# PART 9 — RINGTONE + VIBRATION
+
+Incoming calls must have:
+
+* audible ringtone where permitted
+* vibration
+* clear call notification
+
+Use Android notification channels correctly.
+
+Create/reuse a dedicated incoming-call notification channel with appropriate priority.
+
+Do not change unrelated notification channels.
+
+---
+
+# PART 10 — ACCEPT
+
+When recipient taps Accept:
+
+```text
+POST /api/calls/:id/accept
+```
+
+must execute first.
+
+After backend confirms acceptance:
+
+```text
+participant_status = joined
+call status = connected
+```
+
+then navigate to:
+
+```text
+/call/room?callId=<same UUID>
+```
+
+The room screen then:
+
+```text
+GET /api/calls/:id
+→ POST /api/calls/token
+→ join same LiveKit room
+```
+
+Do not create another call.
+
+Do not generate another room name.
+
+---
+
+# PART 11 — DECLINE
+
+When recipient taps Decline:
+
+```text
+POST /api/calls/:id/decline
+```
+
+Backend persists decline.
+
+Then:
+
+* stop ringtone
+* stop vibration
+* dismiss incoming-call UI
+* do not join LiveKit
+
+For a 1-to-1 call, caller must eventually be able to observe the declined state.
+
+---
+
+# PART 12 — CALLER CANCELLATION
+
+If caller cancels before recipient answers:
+
+```text
+POST /api/calls/:id/cancel
+```
+
+recipient must stop ringing and incoming-call UI must disappear when cancellation is received/detected.
+
+Implement the smallest reliable mechanism available in current architecture.
+
+This may use:
+
+* FCM data push for cancellation
+* polling while incoming-call screen is visible
+* existing realtime infrastructure
+
+Prefer FCM cancellation event if FCM infrastructure is already being created.
+
+Payload:
+
+```text
+type = call_cancelled
+callId
+```
+
+---
+
+# PART 13 — FOREGROUND
+
+Test:
+
+```text
+B has Tang Ikô open
+A calls B
+```
+
+Expected:
+
+```text
+incoming call UI appears
+ringing
+Accept/Decline works
+```
+
+---
+
+# PART 14 — BACKGROUND
+
+Test:
+
+```text
+B app is in background
+A calls B
+```
+
+Expected:
+
+```text
+Android notification appears
+ringtone/vibration occurs
+tapping/Accept opens incoming call flow
+```
+
+Do not claim PASS without real Android testing.
+
+---
+
+# PART 15 — TERMINATED/COLD APP
+
+Determine what the current Expo/FCM architecture can support when the app process is not running.
+
+Test it on a real Android device.
+
+If Android notification delivery works but true WhatsApp-style native full-screen incoming-call activity requires additional native call-management modules, REPORT that clearly.
+
+Do not pretend ordinary push notification behaviour is identical to Android Telecom/full-screen calling if it is not.
+
+We will add deeper native call integration in a separate task if necessary.
+
+---
+
+# PART 16 — DUPLICATE NOTIFICATIONS
+
+Receiving the same FCM event more than once must not create multiple incoming-call screens.
+
+Deduplicate by:
+
+```text
+callId
+```
+
+Do not accept the same call twice.
+
+---
+
+# PART 17 — STALE CALL PROTECTION
+
+Before displaying/accepting:
+
+```text
+GET /api/calls/:callId
+```
+
+If call is already:
+
+```text
+cancelled
+declined
+completed
+failed
+```
+
+do not present it as an active incoming call.
+
+---
+
+# PART 18 — GROUP READY
+
+The notification backend must iterate through invited participants.
+
+Do not design only:
+
+```text
+recipientUserId
+```
+
+as a single fixed field in the call architecture.
+
+FIX-010 will expose Add Participant/group-call UI, but FCM delivery must already support multiple invitees.
+
+---
+
+# PART 19 — REMOVE INTERPRETER MOCK QUEUE DEPENDENCY
+
+The audit previously found:
+
+```text
+SEED_REQUESTS
+```
+
+on the Interpreter dashboard.
+
+Do NOT fully redesign the interpreter dashboard in this task.
+
+However, real incoming calls must NOT depend on `SEED_REQUESTS`.
+
+An interpreter receiving a real call must receive it through the real notification/call flow.
+
+Report remaining `SEED_REQUESTS` usage.
+
+---
+
+# PART 20 — PERMISSIONS
+
+If notification permission is required:
+
+* request at an appropriate point
+* handle denial gracefully
+* explain to user that notifications are needed to receive calls
+
+Do not repeatedly nag the user on every screen load.
+
+---
+
+# PART 21 — BACKEND SEND FAILURE
+
+If call creation succeeds but FCM send fails:
+
+Do NOT roll back the legitimate call record after commit unless architecture explicitly supports atomic notification delivery.
+
+Record/log notification failure safely.
+
+Caller should receive a sensible status such as:
+
+```text
+Calling…
+```
+
+but the backend must make failure diagnosable.
+
+Do not expose FCM credentials.
+
+---
+
+# PART 22 — DEVICE TOKEN CLEANUP
+
+If FCM reports that a token is invalid/unregistered:
+
+mark/remove that device token safely so backend does not repeatedly send to dead tokens.
+
+Do not remove all devices for that user.
+
+---
+
+# PART 23 — TWO-DEVICE TEST
+
+Use Device A and Device B with the new LiveKit APK.
+
+### TEST A — Foreground audio
+
+```text
+B app open
+A calls B audio
+→ B rings
+→ incoming UI
+→ B accepts
+→ same callId
+→ both join LiveKit
+→ A hears B
+→ B hears A
+```
+
+### TEST B — Foreground decline
+
+```text
+A calls B
+→ B declines
+→ DB participant = declined
+→ B does not enter room
+```
+
+### TEST C — Background
+
+```text
+B puts app in background
+A calls B
+→ notification/ring/vibration
+→ B taps notification/Accept
+→ same callId
+→ joins room
+```
+
+### TEST D — Caller cancel
+
+```text
+A calls B
+→ B ringing
+→ A cancels
+→ B incoming UI/notification stops
+```
+
+---
+
+# PART 24 — SECURITY
+
+Verify:
+
+* FCM server credential stays backend-only
+* arbitrary client cannot send push to another user
+* recipient cannot accept call they are not a participant in
+* callId is validated server-side
+* push payload cannot grant LiveKit access by itself
+* LiveKit token still requires authenticated participant membership
+
+---
+
+# ALLOWED FILES
+
+Potential mobile:
+
+```text
+app/_layout.tsx
+app/incoming-call.tsx or existing equivalent
+services/notificationService.ts
+services/callApi.ts
+services/deviceApi.ts
+```
+
+Potential backend:
+
+```text
+routes/devices.ts
+routes/calls.ts
+services/pushNotifications.ts
+```
+
+Use existing architecture where present.
+
+Do not create unnecessary duplicates.
+
+---
+
+# DO NOT TOUCH
+
+Do not implement yet:
+
+* speech-to-text
+* transcripts
+* call history UI
+* group participant UI
+* screen sharing
+* admin redesign
+* profile changes
+* booking changes
+* emergency dispatch changes
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected all checks pass.
+
+Backend tests must pass.
+
+Real Android device notification testing is REQUIRED.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-009 passes only if:
+
+1. Device token is registered to real authenticated user.
+2. Call creation triggers real FCM notification.
+3. Incoming payload contains real callId.
+4. Foreground incoming call works.
+5. Background notification works.
+6. Ring/vibration works.
+7. Accept updates PostgreSQL.
+8. Accept enters same LiveKit callId.
+9. Decline persists.
+10. Caller cancellation dismisses recipient flow.
+11. Duplicate notifications are deduplicated.
+12. Stale calls are rejected.
+13. Group invite notification architecture is supported.
+14. Push credentials remain backend-only.
+15. TypeScript remains zero-error.
+16. Expo Doctor passes.
+17. Real two-device test passes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-009 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Notification Architecture Found
+
+### Device Token Storage
+
+### FCM Backend
+
+### Incoming Payload
+
+### Foreground Test
+
+### Background Test
+
+### Accept Test
+
+### Decline Test
+
+### Caller Cancel Test
+
+### LiveKit Integration
+
+Confirm same callId/room is used.
+
+### Group Readiness
+
+### Security
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies Added
+
+List exact package/version if any.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+State YES/NO based on whether native notification configuration/packages changed.
+
+### EAS Update
+
+State whether sufficient.
+
+### Backend Republish
+
+YES if backend changed.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin group UI, captions, transcripts, or call-history UI.
