@@ -50,6 +50,15 @@ function getTwilioClient() {
   return { client: twilio(sid, token), service };
 }
 
+// ── Admin phone helper ────────────────────────────────────────────────────
+// Flexible match: strips +234 / 234 / leading 0, then compares last 10 digits.
+// Works regardless of how the caller formatted the number.
+function isAdminPhone(e164Phone: string): boolean {
+  const ADMIN_10_DIGIT = ['8034365232', '8138269899'];
+  const digits = e164Phone.replace(/^\+?234/, '').replace(/^0/, '').replace(/\D/g, '');
+  return ADMIN_10_DIGIT.includes(digits);
+}
+
 // ── DB helpers ─────────────────────────────────────────────────────────────
 async function upsertUser(phone: string): Promise<{
   userId: string;
@@ -71,9 +80,8 @@ async function upsertUser(phone: string): Promise<{
 
   if (existing.rows.length > 0) {
     const row = existing.rows[0];
-    // Ensure super-admin phones always have is_admin = true even if registered before the list was updated
-    const ADMIN_PHONES = ['+2348034365232', '+2348138269899'];
-    const shouldBeAdmin = ADMIN_PHONES.includes(phone);
+    // Ensure super-admin phones always have is_admin = true (upgrades pre-existing accounts)
+    const shouldBeAdmin = isAdminPhone(phone);
     if (shouldBeAdmin && !row.is_admin) {
       await pool.query(`UPDATE users SET is_admin = true WHERE id = $1`, [row.id]);
     }
@@ -91,8 +99,7 @@ async function upsertUser(phone: string): Promise<{
   }
 
   // Auto-grant admin to designated admin phone numbers on first registration
-  const ADMIN_PHONES = ['+2348034365232', '+2348138269899'];
-  const isAdmin = ADMIN_PHONES.includes(phone);
+  const isAdmin = isAdminPhone(phone);
 
   const id = randomUUID();
   await pool.query(

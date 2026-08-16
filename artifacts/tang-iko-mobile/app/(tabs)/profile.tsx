@@ -185,7 +185,7 @@ export default function ProfileScreen() {
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.45,
+      quality: 0.75,
       base64: true,
     });
 

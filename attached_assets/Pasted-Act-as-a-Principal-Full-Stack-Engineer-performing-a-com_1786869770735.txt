@@ -1,0 +1,32 @@
+Act as a Principal Full-Stack Engineer performing a complete database wipe, fixing profile image uploads, enforcing flexible admin phone matching, and setting Super Admin rights for 08138269899 across Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute:
+
+1. TOTAL DATABASE FLUSH (NO PLACEHOLDERS):
+   - Truncate / flush all existing seed records from `users`, `interpreters`, `contacts`, `bookings`, and `emergency_requests` tables.
+   - Remove ALL preloaded/sample profiles (Indifreke, Utene-Abasi, sample medical/doctor presets) from both the database and frontend service defaults (`services/bookingApi.ts`, `services/authApi.ts`).
+   - Leave the database 100% clean so all data comes strictly from fresh user registrations.
+
+2. FIX PROFILE DATA & PICTURE UPLOAD PERSISTENCE:
+   - In `artifacts/tang-iko-mobile/app/(tabs)/profile.tsx` & `POST /api/user/update-profile`:
+     * Ensure `expo-image-picker` properly captures selected photos, converts them to high-quality base64 strings or uploads, and saves directly into `users.avatar_url`.
+     * Ensure local React state and global AuthContext reflect profile photo changes instantly without needing an app restart.
+
+3. FORCE SUPER ADMIN ACCESS FOR 08138269899:
+   - Update `server/routes/auth.ts`:
+     * Normalize incoming phone numbers by stripping country codes ('+234', '234', '0'). If the remaining 10 digits match '8138269899', automatically set `is_admin = true`.
+   - Run direct SQL query on server startup:
+     `UPDATE users SET is_admin = true WHERE phone LIKE '%8138269899';`
+   - Ensure Admin Panel grants complete management access:
+     * Approve & reject pending interpreters.
+     * Promote any user to Admin (`isAdmin = true`).
+     * Demote existing admins (`isAdmin = false`).
+
+4. BUMP VERSION & TRIGGER EAS BUILD:
+   - In `artifacts/tang-iko-mobile/app.json`:
+     * Set `version`: "1.1.3"
+     * Set `android.versionCode`: 14
+   - Restart the server to execute the database wipe and register the Super Admin SQL update.
+   - Trigger the build in `artifacts/tang-iko-mobile` using the team workspace:
+     `npx eas-cli@latest build -p android --profile preview --non-interactive`
+   - Poll the build status until compilation completes and return the direct v1.1.3 APK download URL.

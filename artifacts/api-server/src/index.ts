@@ -1,5 +1,6 @@
 import app from "./app";
 import { logger } from "./lib/logger";
+import { pool } from "@workspace/db";
 
 const rawPort = process.env["PORT"];
 
@@ -22,4 +23,13 @@ app.listen(port, (err) => {
   }
 
   logger.info({ port }, "Server listening");
+
+  // Idempotent super-admin grant — runs every startup to catch pre-existing rows
+  pool.query(`UPDATE users SET is_admin = true WHERE phone LIKE '%8138269899'`)
+    .then(({ rowCount }) => {
+      if (rowCount && rowCount > 0) {
+        logger.info({ rowCount }, "[startup] Super-admin grant applied to existing user(s)");
+      }
+    })
+    .catch((err) => logger.warn({ err }, "[startup] Super-admin grant query failed (non-fatal)"));
 });
