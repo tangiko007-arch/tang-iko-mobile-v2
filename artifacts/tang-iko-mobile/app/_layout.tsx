@@ -6,7 +6,7 @@
 import { initializeLiveKitGlobals } from '@/services/liveKitGlobals';
 initializeLiveKitGlobals();
 
-import React, { Component, useEffect, useState } from 'react';
+import React, { Component, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -18,10 +18,16 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { Stack, useRouter, useSegments } from 'expo-router';
+import { router, Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
+import * as Notifications from 'expo-notifications';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
+import {
+  setupNotificationChannel,
+  requestNotificationPermissions,
+  registerPushToken,
+} from '@/services/notificationService';
 
 // ─── Splash screen: guard at module level ─────────────────────────────────────
 // Called before any React renders, so no error boundary can catch a throw here.
@@ -144,12 +150,13 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading) return;
 
-    const inAuth          = segments[0] === 'auth';
-    const inTabs          = segments[0] === '(tabs)';
-    const inRoom          = segments[0] === 'room';
-    const inCall          = segments[0] === 'call';
-    const inAdmin         = segments[0] === 'admin';
-    const inBooking       = segments[0] === 'book-interpreter';
+    const inAuth         = segments[0] === 'auth';
+    const inTabs         = segments[0] === '(tabs)';
+    const inRoom         = segments[0] === 'room';
+    const inCall         = segments[0] === 'call';
+    const inAdmin        = segments[0] === 'admin';
+    const inBooking      = segments[0] === 'book-interpreter';
+    const inIncomingCall = segments[0] === 'incoming-call';
 
     if (!session) {
       if (!inAuth) router.replace('/auth/phone-login');
@@ -161,13 +168,90 @@ function AuthGate({ children }: { children: React.ReactNode }) {
         router.replace('/auth/pending-approval');
       }
     } else {
-      if (!inTabs && !inRoom && !inCall && !inAdmin && !inBooking) {
+      if (!inTabs && !inRoom && !inCall && !inAdmin && !inBooking && !inIncomingCall) {
         router.replace('/(tabs)');
       }
     }
   }, [session, isLoading, segments]);
 
   return <>{children}</>;
+}
+
+// ─── NotificationGate ─────────────────────────────────────────────────────────
+// Requests push-notification permission, registers the device FCM token, and
+// sets up foreground / background-tap notification listeners.
+// Renders nothing — purely side-effect logic.
+// Must live inside AuthProvider so it can read the session.
+function NotificationGate() {
+  const { session } = useAuth();
+  const tokenRef    = useRef<string | null>(null);
+  // Track the callId currently displayed to deduplicate rapid FCM re-delivers.
+  const shownCallId = useRef<string | null>(null);
+
+  // ── One-time setup: channel + permission + token registration ──────────────
+  useEffect(() => {
+    if (!session) return;
+
+    (async () => {
+      try {
+        await setupNotificationChannel();
+        const perm = await requestNotificationPermissions();
+        if (perm !== 'granted') {
+          console.warn('[NotificationGate] notification permission denied');
+          return;
+        }
+        const token = await registerPushToken();
+        tokenRef.current = token;
+      } catch (err) {
+        console.warn('[NotificationGate] setup error:', err);
+      }
+    })();
+  // Re-run only when the user session changes (login / logout)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.user.id]);
+
+  // ── Foreground listener ────────────────────────────────────────────────────
+  useEffect(() => {
+    const sub = Notifications.addNotificationReceivedListener((notification) => {
+      const data = notification.request.content.data as Record<string, string> | undefined;
+      if (!data) return;
+
+      if (data.type === 'incoming_call' && data.callId) {
+        // Deduplicate: same callId already being displayed
+        if (shownCallId.current === data.callId) return;
+        shownCallId.current = data.callId;
+        router.push({ pathname: '/incoming-call', params: { callId: data.callId } });
+      }
+
+      if (data.type === 'call_cancelled' && data.callId) {
+        // If the incoming-call screen is showing this call, go back
+        if (shownCallId.current === data.callId) {
+          shownCallId.current = null;
+          router.back();
+        }
+      }
+    });
+
+    return () => sub.remove();
+  }, []);
+
+  // ── Background / terminated tap listener ──────────────────────────────────
+  useEffect(() => {
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as Record<string, string> | undefined;
+      if (!data) return;
+
+      if (data.type === 'incoming_call' && data.callId) {
+        if (shownCallId.current === data.callId) return;
+        shownCallId.current = data.callId;
+        router.push({ pathname: '/incoming-call', params: { callId: data.callId } });
+      }
+    });
+
+    return () => sub.remove();
+  }, []);
+
+  return null;
 }
 
 // ─── Navigator ────────────────────────────────────────────────────────────────
@@ -190,6 +274,7 @@ function RootLayoutNav() {
         <Stack.Screen name="call/room"             options={{ headerShown: false, animation: 'slide_from_bottom' }} />
         <Stack.Screen name="admin/interpreters"    options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="book-interpreter"      options={{ headerShown: false, animation: 'slide_from_right' }} />
+        <Stack.Screen name="incoming-call"         options={{ headerShown: false, animation: 'slide_from_bottom', gestureEnabled: false }} />
       </Stack>
     </AuthGate>
   );
@@ -238,6 +323,8 @@ function RootLayoutInner() {
                 <SplashGate>
                   <GestureHandlerRootView style={innerStyles.flex}>
                     <KeyboardProvider>
+                      {/* NotificationGate sets up FCM listeners — renders null */}
+                      <NotificationGate />
                       <RootLayoutNav />
                     </KeyboardProvider>
                   </GestureHandlerRootView>

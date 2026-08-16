@@ -1,0 +1,350 @@
+/**
+ * app/incoming-call.tsx
+ *
+ * Incoming call screen — shown when a real FCM push notification arrives.
+ *
+ * Route params:
+ *   callId  — the PostgreSQL calls.id UUID
+ *
+ * Flow:
+ *   1. Fetch call detail from GET /api/calls/:callId (stale-call guard)
+ *   2. POST /api/calls/:callId/ringing  (update DB status)
+ *   3. Poll every 3 s for cancellation while screen is visible
+ *   4. Accept → POST /api/calls/:callId/accept → navigate /call/room
+ *   5. Decline → POST /api/calls/:callId/decline → dismiss
+ *
+ * Deduplication: a ref prevents double-accept on rapid taps.
+ * Stale calls (cancelled / declined / completed / failed) are rejected silently.
+ */
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  Vibration,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Feather } from '@expo/vector-icons';
+import { useAuth } from '@/context/AuthContext';
+import { getCall, markRinging, acceptCall, declineCall } from '@/services/callApi';
+import type { CallRecord } from '@/services/callApi';
+
+// ─── Stale-status guard ───────────────────────────────────────────────────────
+
+const TERMINAL_STATUSES = new Set(['cancelled', 'declined', 'completed', 'failed']);
+
+// ─── Vibration pattern (Android) ─────────────────────────────────────────────
+// [wait, vibrate, pause, vibrate, ...] in ms — repeats while ringing
+const RING_PATTERN = [0, 600, 400, 600, 800];
+
+export default function IncomingCallScreen() {
+  const { callId }      = useLocalSearchParams<{ callId: string }>();
+  const router          = useRouter();
+  const { session }     = useAuth();
+  const insets          = useSafeAreaInsets();
+
+  // ── State ──────────────────────────────────────────────────────────────────
+  const [loading,   setLoading]   = useState(true);
+  const [call,      setCall]      = useState<CallRecord | null>(null);
+  const [actioning, setActioning] = useState(false);   // Accept / Decline in flight
+
+  // Prevent double-accept / double-action
+  const actionedRef  = useRef(false);
+  // Track current callId to ignore stale notifications
+  const callIdRef    = useRef(callId);
+  const pollRef      = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // ── Pulse animation for avatar ring ──────────────────────────────────────
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, { toValue: 1.12, duration: 700, useNativeDriver: true }),
+        Animated.timing(pulseAnim, { toValue: 1,    duration: 700, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulseAnim]);
+
+  // ── Dismiss helper ────────────────────────────────────────────────────────
+  const dismiss = useCallback(() => {
+    Vibration.cancel();
+    if (pollRef.current) clearInterval(pollRef.current);
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)');
+    }
+  }, [router]);
+
+  // ── Load call + start ringing ─────────────────────────────────────────────
+  useEffect(() => {
+    if (!callId) { dismiss(); return; }
+    callIdRef.current = callId;
+
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const data = await getCall(callId);
+
+        if (cancelled) return;
+
+        // Stale-call guard
+        if (TERMINAL_STATUSES.has(data.status)) {
+          dismiss();
+          return;
+        }
+
+        // Make sure the recipient isn't the caller
+        if (data.createdBy === session?.user.id) {
+          dismiss();
+          return;
+        }
+
+        setCall(data);
+        setLoading(false);
+
+        // Record ringing state (non-fatal if it fails)
+        markRinging(callId).catch(() => {});
+
+        // Start vibration
+        if (Platform.OS === 'android') {
+          Vibration.vibrate(RING_PATTERN, true);
+        }
+
+        // Poll for cancellation every 3 s
+        pollRef.current = setInterval(async () => {
+          if (actionedRef.current) { clearInterval(pollRef.current!); return; }
+          try {
+            const fresh = await getCall(callId);
+            if (TERMINAL_STATUSES.has(fresh.status)) {
+              clearInterval(pollRef.current!);
+              dismiss();
+            }
+          } catch {
+            // Network error during poll — keep trying
+          }
+        }, 3000);
+      } catch {
+        if (!cancelled) dismiss();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      Vibration.cancel();
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callId]);
+
+  // ── Accept ────────────────────────────────────────────────────────────────
+  const handleAccept = useCallback(async () => {
+    if (actionedRef.current || !callId) return;
+    actionedRef.current = true;
+    setActioning(true);
+    Vibration.cancel();
+    if (pollRef.current) clearInterval(pollRef.current);
+
+    try {
+      await acceptCall(callId);
+      router.replace({ pathname: '/call/room', params: { callId } });
+    } catch (err: unknown) {
+      actionedRef.current = false;
+      setActioning(false);
+      const msg = err instanceof Error ? err.message : 'Failed to accept call';
+      Alert.alert('Could not accept', msg);
+    }
+  }, [callId, router]);
+
+  // ── Decline ───────────────────────────────────────────────────────────────
+  const handleDecline = useCallback(async () => {
+    if (actionedRef.current || !callId) return;
+    actionedRef.current = true;
+    setActioning(true);
+    Vibration.cancel();
+    if (pollRef.current) clearInterval(pollRef.current);
+
+    try {
+      await declineCall(callId);
+    } catch {
+      // Non-fatal — still dismiss
+    } finally {
+      dismiss();
+    }
+  }, [callId, dismiss]);
+
+  // ─── Derived display values ───────────────────────────────────────────────
+  const caller = call
+    ? call.participants.find((p) => p.userId === call.createdBy)
+    : null;
+  const callerName = caller?.fullName ?? caller?.phone ?? 'Unknown caller';
+  const callTypeLabel = call?.callType === 'video' ? 'Video Call' : 'Audio Call';
+  const callIcon = call?.callType === 'video' ? 'video' : 'phone';
+  const initial = callerName.charAt(0).toUpperCase();
+
+  // ─── Render ───────────────────────────────────────────────────────────────
+
+  if (loading) {
+    return (
+      <View style={styles.centered}>
+        <ActivityIndicator size="large" color="#008A44" />
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.container, { paddingTop: insets.top + 40, paddingBottom: insets.bottom + 32 }]}>
+      {/* Header label */}
+      <Text style={styles.incomingLabel}>{callTypeLabel}</Text>
+
+      {/* Pulsing avatar */}
+      <Animated.View style={[styles.avatarRing, { transform: [{ scale: pulseAnim }] }]}>
+        <View style={styles.avatar}>
+          <Text style={styles.avatarInitial}>{initial}</Text>
+        </View>
+      </Animated.View>
+
+      {/* Caller name */}
+      <Text style={styles.callerName}>{callerName}</Text>
+      <Text style={styles.callTypeLabel}>
+        <Feather name={callIcon as 'video' | 'phone'} size={14} color="#94A3B8" />{' '}
+        Incoming {call?.callType} call
+      </Text>
+
+      {/* Action buttons */}
+      <View style={styles.actions}>
+        {/* Decline */}
+        <View style={styles.actionItem}>
+          <Pressable
+            style={[styles.actionBtn, styles.declineBtn, actioning && styles.btnDisabled]}
+            onPress={handleDecline}
+            disabled={actioning}
+            accessible
+            accessibilityLabel="Decline call"
+            accessibilityRole="button"
+          >
+            {actioning
+              ? <ActivityIndicator size="small" color="#fff" />
+              : <Feather name="phone-off" size={32} color="#fff" />
+            }
+          </Pressable>
+          <Text style={styles.actionLabel}>Decline</Text>
+        </View>
+
+        {/* Accept */}
+        <View style={styles.actionItem}>
+          <Pressable
+            style={[styles.actionBtn, styles.acceptBtn, actioning && styles.btnDisabled]}
+            onPress={handleAccept}
+            disabled={actioning}
+            accessible
+            accessibilityLabel="Accept call"
+            accessibilityRole="button"
+          >
+            {actioning
+              ? <ActivityIndicator size="small" color="#fff" />
+              : <Feather name={callIcon as 'video' | 'phone'} size={32} color="#fff" />
+            }
+          </Pressable>
+          <Text style={styles.actionLabel}>Accept</Text>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  centered: {
+    flex: 1,
+    backgroundColor: '#0F172A',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  container: {
+    flex: 1,
+    backgroundColor: '#0F172A',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 32,
+  },
+  incomingLabel: {
+    color: '#94A3B8',
+    fontSize: 15,
+    fontWeight: '500',
+    letterSpacing: 0.5,
+  },
+  avatarRing: {
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    backgroundColor: 'rgba(0, 138, 68, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatar: {
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    backgroundColor: '#008A44',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitial: {
+    color: '#fff',
+    fontSize: 46,
+    fontWeight: '700',
+  },
+  callerName: {
+    color: '#F1F5F9',
+    fontSize: 28,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  callTypeLabel: {
+    color: '#94A3B8',
+    fontSize: 15,
+    marginTop: -8,
+  },
+  actions: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    width: '100%',
+    paddingHorizontal: 16,
+  },
+  actionItem: {
+    alignItems: 'center',
+    gap: 12,
+  },
+  actionBtn: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  declineBtn: {
+    backgroundColor: '#EF4444',
+  },
+  acceptBtn: {
+    backgroundColor: '#008A44',
+  },
+  btnDisabled: {
+    opacity: 0.5,
+  },
+  actionLabel: {
+    color: '#CBD5E1',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+});

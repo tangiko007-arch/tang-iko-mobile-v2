@@ -23,6 +23,11 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod/v4';
 import { AccessToken, type VideoGrant } from 'livekit-server-sdk';
 import { requireAuth } from '../middleware/requireAuth.js';
+import {
+  sendIncomingCallNotification,
+  sendCallCancelledNotification,
+  getDeviceTokensForUsers,
+} from '../services/pushNotifications.js';
 
 const router: IRouter = Router();
 
@@ -241,6 +246,29 @@ router.post('/', requireAuth, async (req, res) => {
 
     const callData = await fetchCallWithParticipants(callId);
     res.status(201).json({ call: formatCall(callData) });
+
+    // ── FCM: notify every invited participant (fire-and-forget, non-blocking) ─
+    // Runs after the HTTP response is sent so notification latency never
+    // delays the caller.  A failure here does NOT roll back the call record.
+    setImmediate(async () => {
+      try {
+        const { rows: callerRows } = await pool.query<{ full_name: string | null; phone: string }>(
+          'SELECT full_name, phone FROM users WHERE id = $1',
+          [callerId]
+        );
+        const callerName = callerRows[0]?.full_name ?? callerRows[0]?.phone ?? 'Unknown';
+        const tokens     = await getDeviceTokensForUsers(uniqueInvitees);
+        await sendIncomingCallNotification({
+          deviceTokens:  tokens,
+          callId,
+          callType,
+          callerUserId:  callerId,
+          callerName,
+        });
+      } catch (err) {
+        console.error('[calls] FCM incoming-call notify error (non-fatal):', err);
+      }
+    });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('[POST /api/calls]', err);
@@ -532,6 +560,24 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
   );
   await insertEvent(pool, callId, userId, 'call_cancelled');
   res.json({ ok: true });
+
+  // ── FCM: tell still-ringing/invited participants the call was cancelled ───
+  // Participant statuses are still invited/ringing at this point (only the
+  // call-level status changed above).  Fire-and-forget, non-blocking.
+  setImmediate(async () => {
+    try {
+      const { rows: invitedParts } = await pool.query<{ user_id: string }>(
+        `SELECT user_id FROM call_participants
+         WHERE call_id = $1 AND participant_status IN ('invited', 'ringing')`,
+        [callId]
+      );
+      const invitedIds = invitedParts.map((r) => r.user_id);
+      const tokens     = await getDeviceTokensForUsers(invitedIds);
+      await sendCallCancelledNotification({ deviceTokens: tokens, callId });
+    } catch (err) {
+      console.error('[calls] FCM cancel notify error (non-fatal):', err);
+    }
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1,0 +1,176 @@
+/**
+ * services/pushNotifications.ts
+ *
+ * Firebase Admin FCM integration for Tang Ikô call notifications.
+ *
+ * Initialised lazily from FIREBASE_SERVICE_ACCOUNT (a JSON string of the
+ * Firebase service account key file).  When the variable is absent the module
+ * degrades gracefully — call creation still succeeds and a single warning is
+ * logged; no crash occurs.
+ *
+ * Two FCM data-only message types are defined:
+ *
+ *   incoming_call   — sent to every invited participant after call creation
+ *   call_cancelled  — sent to still-ringing participants when caller cancels
+ *
+ * Security: no LiveKit credentials, no JWT tokens, and no database
+ * credentials are ever included in the FCM payload.  The only authoritative
+ * source of call details for the recipient is GET /api/calls/:callId.
+ */
+
+import admin from 'firebase-admin';
+import { pool } from '@workspace/db';
+
+// ─── Lazy initialisation ──────────────────────────────────────────────────────
+
+let _app: admin.app.App | null = null;
+let _initAttempted = false;
+
+function getMessaging(): admin.messaging.Messaging | null {
+  if (_initAttempted) return _app ? admin.messaging(_app) : null;
+  _initAttempted = true;
+
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (!raw) {
+    console.warn('[push] FIREBASE_SERVICE_ACCOUNT not set — FCM notifications disabled');
+    return null;
+  }
+
+  try {
+    const serviceAccount = JSON.parse(raw) as admin.ServiceAccount;
+    _app = admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+    console.info('[push] Firebase Admin SDK initialised');
+    return admin.messaging(_app);
+  } catch (err) {
+    console.error('[push] Firebase Admin init failed — FCM disabled:', err);
+    return null;
+  }
+}
+
+// ─── Token cleanup ────────────────────────────────────────────────────────────
+
+function isDeadTokenError(code: string | undefined): boolean {
+  return (
+    code === 'messaging/registration-token-not-registered' ||
+    code === 'messaging/invalid-registration-token'
+  );
+}
+
+async function markTokenInvalid(token: string): Promise<void> {
+  try {
+    await pool.query(
+      `UPDATE devices SET invalid = true WHERE push_token = $1`,
+      [token]
+    );
+  } catch (err) {
+    console.error('[push] markTokenInvalid failed:', err);
+  }
+}
+
+// ─── Device token lookup ──────────────────────────────────────────────────────
+
+/**
+ * Return all valid push tokens for the given user IDs.
+ * Used by call routes to build the recipient token list.
+ */
+export async function getDeviceTokensForUsers(userIds: string[]): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const { rows } = await pool.query<{ push_token: string }>(
+    `SELECT push_token FROM devices
+     WHERE user_id = ANY($1::uuid[]) AND invalid = false`,
+    [userIds]
+  );
+  return rows.map((r) => r.push_token);
+}
+
+// ─── Incoming call notification ───────────────────────────────────────────────
+
+export interface IncomingCallPayload {
+  deviceTokens:  string[];
+  callId:        string;
+  callType:      'audio' | 'video';
+  callerUserId:  string;
+  callerName:    string;
+}
+
+/**
+ * Send a high-priority FCM data message to each device token.
+ * Dead tokens are immediately marked invalid in the database.
+ * Failures are logged but never thrown — the call record is already committed.
+ */
+export async function sendIncomingCallNotification(
+  payload: IncomingCallPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+
+  try {
+    const result = await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        // Data-only — mobile constructs all UI from the callId
+        data: {
+          type:         'incoming_call',
+          callId:       payload.callId,
+          callType:     payload.callType,
+          callerUserId: payload.callerUserId,
+          callerName:   payload.callerName,
+        },
+        android: {
+          priority: 'high' as const,
+          notification: {
+            channelId: 'incoming_calls',
+            title:     payload.callerName,
+            body:      `Incoming ${payload.callType} call`,
+            priority:  'max' as const,
+          },
+        },
+      }))
+    );
+
+    for (let i = 0; i < result.responses.length; i++) {
+      const r = result.responses[i];
+      if (!r.success && isDeadTokenError(r.error?.code)) {
+        await markTokenInvalid(payload.deviceTokens[i]);
+      }
+    }
+
+    if (result.failureCount > 0) {
+      console.warn(
+        `[push] sendIncomingCallNotification: ${result.failureCount}/${payload.deviceTokens.length} failed`
+      );
+    }
+  } catch (err) {
+    console.error('[push] sendIncomingCallNotification error (non-fatal):', err);
+  }
+}
+
+// ─── Call cancelled notification ──────────────────────────────────────────────
+
+export interface CallCancelledPayload {
+  deviceTokens: string[];
+  callId:       string;
+}
+
+/**
+ * Send a high-priority FCM data message telling still-ringing devices the
+ * caller cancelled.  Mobile dismisses the incoming-call UI on receipt.
+ */
+export async function sendCallCancelledNotification(
+  payload: CallCancelledPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+
+  try {
+    await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'call_cancelled', callId: payload.callId },
+        android: { priority: 'high' as const },
+      }))
+    );
+  } catch (err) {
+    console.error('[push] sendCallCancelledNotification error (non-fatal):', err);
+  }
+}

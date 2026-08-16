@@ -8,6 +8,7 @@ import interpretersRouter from "./interpreters.js";
 import bookingsRouter     from "./bookings.js";
 import adminRouter        from "./admin.js";
 import contactsRouter     from "./contacts.js";
+import devicesRouter      from "./devices.js";
 
 const router: IRouter = Router();
 
@@ -20,5 +21,6 @@ router.use('/interpreters', interpretersRouter);
 router.use('/bookings',     bookingsRouter);
 router.use('/admin',        adminRouter);
 router.use('/contacts',     contactsRouter);
+router.use('/devices',      devicesRouter);
 
 export default router;
