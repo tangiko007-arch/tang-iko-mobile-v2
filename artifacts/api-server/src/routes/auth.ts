@@ -71,6 +71,12 @@ async function upsertUser(phone: string): Promise<{
 
   if (existing.rows.length > 0) {
     const row = existing.rows[0];
+    // Ensure super-admin phones always have is_admin = true even if registered before the list was updated
+    const ADMIN_PHONES = ['+2348034365232', '+2348138269899'];
+    const shouldBeAdmin = ADMIN_PHONES.includes(phone);
+    if (shouldBeAdmin && !row.is_admin) {
+      await pool.query(`UPDATE users SET is_admin = true WHERE id = $1`, [row.id]);
+    }
     return {
       userId:         row.id,
       isNewUser:      false,
@@ -79,13 +85,13 @@ async function upsertUser(phone: string): Promise<{
       approvalStatus: row.approval_status,
       fullName:       row.full_name,
       lga:            row.lga,
-      isAdmin:        row.is_admin === true,
+      isAdmin:        shouldBeAdmin || row.is_admin === true,
       avatarUrl:      row.avatar_url ?? null,
     };
   }
 
   // Auto-grant admin to designated admin phone numbers on first registration
-  const ADMIN_PHONES = ['+2348034365232'];
+  const ADMIN_PHONES = ['+2348034365232', '+2348138269899'];
   const isAdmin = ADMIN_PHONES.includes(phone);
 
   const id = randomUUID();

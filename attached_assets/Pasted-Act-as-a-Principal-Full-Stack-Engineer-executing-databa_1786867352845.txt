@@ -1,0 +1,38 @@
+Act as a Principal Full-Stack Engineer executing database cleanup, auth persistence overhaul, profile image fixes, contact UI enhancements, and triggering the v1.1.2 APK build across Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute:
+
+1. WIPE PLACEHOLDERS & ENFORCE REAL DATABASE PERSISTENCE:
+   - Clear out all hardcoded mock arrays, fake contact placeholders, and sample call histories from frontend services (`services/bookingApi.ts`, `services/authApi.ts`, etc.) and backend routes.
+   - Enforce pure PostgreSQL database persistence: all contacts, bookings, and users must read from and write to the database only.
+   - Unique User Constraint: Ensure phone numbers cannot be registered twice in `users` table.
+
+2. AUTH PERSISTENCE & AUTO-LOGIN:
+   - Once a user verifies their phone number, securely store their session token (`AsyncStorage`).
+   - On app launch, check for an existing valid token so returning users go straight to the Dashboard without being prompted for OTP again.
+   - Ensure new users complete onboarding once, saving their name, role, LGA, and state permanently to the database.
+
+3. PROFILE DATA & PHOTO SAVING FIX:
+   - Fix `POST /api/user/update-profile` and profile screen state:
+     * Write avatar base64 data URLs directly to `users.avatar_url` in PostgreSQL.
+     * Ensure updates to `fullName`, `role`, `lga`, and `state` persist permanently to the DB and update the active session state immediately.
+
+4. ASSIGN SUPER ADMIN ACCESS TO 08138269899:
+   - In `server/routes/auth.ts` (or backend auth middleware):
+     * Automatically set `isAdmin: true` whenever phone number `08138269899` or `+2348138269899` logs in or registers.
+     * Grant full access to the Admin panel (interpreter approvals, user management, and role promotion).
+
+5. ENHANCE CONTACT CARDS WITH CALL ACTIONS (`app/(tabs)/contacts.tsx`):
+   - Update contact list cards:
+     * Keep Avatar initials badge, Full Name, Phone Number, Role badge (green text), and Delete icon.
+     * Add side-by-side action buttons: Green Audio Call button and Orange Video Call button.
+     * Wire tapping "Video Call" or "Audio Call" to initiate a direct call session with that specific contact.
+
+6. BUMP VERSION & TRIGGER EAS BUILD:
+   - In `artifacts/tang-iko-mobile/app.json`:
+     * Set `version`: "1.1.2"
+     * Set `android.versionCode`: 13
+   - Restart the server to clear old records and initialize the clean database state.
+   - Run the build command inside `artifacts/tang-iko-mobile` using the team workspace:
+     `npx eas-cli@latest build -p android --profile preview --non-interactive`
+   - Poll the build status until complete, then return the direct v1.1.2 APK download URL.

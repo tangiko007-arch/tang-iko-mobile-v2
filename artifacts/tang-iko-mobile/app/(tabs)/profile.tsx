@@ -360,8 +360,8 @@ export default function ProfileScreen() {
           <SettingsRow icon="help-circle" label="Help & Support"  colors={colors} />
         </View>
 
-        {/* Admin Panel — visible to isAdmin users */}
-        {(user?.isAdmin || __DEV__) && (
+        {/* Admin Panel — visible only to real admin users */}
+        {user?.isAdmin && (
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

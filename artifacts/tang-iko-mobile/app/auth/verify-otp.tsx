@@ -93,15 +93,18 @@ export default function VerifyOtpScreen() {
             `/auth/role-selection?userId=${result.userId}&accessToken=${result.accessToken}&refreshToken=${result.refreshToken}&phone=${encodeURIComponent(phone ?? '')}`
           );
         } else {
-          // Returning, fully onboarded user — restore session from server response
+          // Returning, fully onboarded user — restore full session from server response
           await saveSession({
             accessToken:  result.accessToken,
             refreshToken: result.refreshToken,
             user: {
               id:             result.userId,
               phone:          phone ?? '',
-              role:           'deaf_user',
-              approvalStatus: null,
+              role:           (result.role as any) ?? 'deaf_user',
+              approvalStatus: (result.approvalStatus as any) ?? null,
+              fullName:       result.fullName ?? undefined,
+              isAdmin:        result.isAdmin ?? false,
+              avatarUrl:      result.avatarUrl ?? null,
             },
           });
           // AuthGate will redirect to /(tabs)

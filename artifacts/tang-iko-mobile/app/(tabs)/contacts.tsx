@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
@@ -48,23 +49,6 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 async function fetchContacts(token: string): Promise<Contact[]> {
-  if (__DEV__) {
-    await new Promise((r) => setTimeout(r, 600));
-    return [
-      {
-        id: 'mock-1', name: 'Indifreke Imeh',    phone: '+2348031234567',
-        userId: 'u1', avatarUrl: null, role: 'interpreter', addedAt: new Date().toISOString(),
-      },
-      {
-        id: 'mock-2', name: 'Utene-Abasi Umoh',  phone: '+2348039876543',
-        userId: 'u2', avatarUrl: null, role: 'interpreter', addedAt: new Date().toISOString(),
-      },
-      {
-        id: 'mock-3', name: 'Aniekeme Effiong',  phone: '+2348055544433',
-        userId: 'u3', avatarUrl: null, role: 'deaf_user',   addedAt: new Date().toISOString(),
-      },
-    ];
-  }
   const res = await fetch(`${BASE_URL}/contacts`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -74,18 +58,6 @@ async function fetchContacts(token: string): Promise<Contact[]> {
 }
 
 async function addContact(phone: string, token: string): Promise<Contact> {
-  if (__DEV__) {
-    await new Promise((r) => setTimeout(r, 700));
-    return {
-      id: `mock-${Date.now()}`,
-      name: phone,
-      phone,
-      userId: null,
-      avatarUrl: null,
-      role: null,
-      addedAt: new Date().toISOString(),
-    };
-  }
   const res = await fetch(`${BASE_URL}/contacts/add`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -97,10 +69,6 @@ async function addContact(phone: string, token: string): Promise<Contact> {
 }
 
 async function deleteContact(contactId: string, token: string): Promise<void> {
-  if (__DEV__) {
-    await new Promise((r) => setTimeout(r, 400));
-    return;
-  }
   const res = await fetch(`${BASE_URL}/contacts/${contactId}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
@@ -206,11 +174,15 @@ function AddContactModal({
 function ContactCard({
   contact,
   onDelete,
+  onAudioCall,
+  onVideoCall,
   colors,
 }: {
-  contact:  Contact;
-  onDelete: (c: Contact) => void;
-  colors:   ReturnType<typeof import('@/hooks/useColors').useColors>;
+  contact:     Contact;
+  onDelete:    (c: Contact) => void;
+  onAudioCall: (c: Contact) => void;
+  onVideoCall: (c: Contact) => void;
+  colors:      ReturnType<typeof import('@/hooks/useColors').useColors>;
 }) {
   const bg       = avatarColor(contact.name);
   const initials = contact.name
@@ -234,22 +206,53 @@ function ContactCard({
         </Text>
         <Text style={[styles.cardPhone, { color: colors.textMuted }]}>{contact.phone}</Text>
         {contact.role ? (
-          <Text style={[styles.cardRole, { color: colors.primary }]}>
+          <Text style={[styles.cardRole, { color: '#008A44' }]}>
             {ROLE_LABELS[contact.role] ?? contact.role}
           </Text>
         ) : null}
+
+        {/* Call action buttons */}
+        <View style={styles.callBtns}>
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              onAudioCall(contact);
+            }}
+            style={({ pressed }) => [
+              styles.callBtn,
+              styles.audioBtn,
+              { opacity: pressed ? 0.75 : 1 },
+            ]}
+          >
+            <Feather name="phone" size={13} color="#FFFFFF" />
+            <Text style={styles.callBtnText}>Audio</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              onVideoCall(contact);
+            }}
+            style={({ pressed }) => [
+              styles.callBtn,
+              styles.videoBtn,
+              { opacity: pressed ? 0.75 : 1 },
+            ]}
+          >
+            <Feather name="video" size={13} color="#FFFFFF" />
+            <Text style={styles.callBtnText}>Video</Text>
+          </Pressable>
+        </View>
       </View>
 
-      {/* Actions */}
-      <View style={styles.cardActions}>
-        <Pressable
-          onPress={() => onDelete(contact)}
-          hitSlop={8}
-          style={({ pressed }) => [styles.deleteBtn, { opacity: pressed ? 0.6 : 1 }]}
-        >
-          <Feather name="trash-2" size={16} color="#E63946" />
-        </Pressable>
-      </View>
+      {/* Delete */}
+      <Pressable
+        onPress={() => onDelete(contact)}
+        hitSlop={8}
+        style={({ pressed }) => [styles.deleteBtn, { opacity: pressed ? 0.6 : 1 }]}
+      >
+        <Feather name="trash-2" size={16} color="#E63946" />
+      </Pressable>
     </View>
   );
 }
@@ -260,6 +263,7 @@ export default function ContactsScreen() {
   const colors       = useColors();
   const insets       = useSafeAreaInsets();
   const { session }  = useAuth();
+  const router       = useRouter();
 
   const [contacts,   setContacts]   = useState<Contact[]>([]);
   const [loading,    setLoading]    = useState(true);
@@ -322,6 +326,21 @@ export default function ContactsScreen() {
       ]
     );
   }, [session?.accessToken]);
+
+  // ── Call handlers ──────────────────────────────────────────────────────────
+  const handleAudioCall = useCallback((contact: Contact) => {
+    const roomName = `direct-${contact.id}`;
+    router.push(
+      `/call/room?roomName=${encodeURIComponent(roomName)}&category=general&participantName=${encodeURIComponent(contact.name)}&callType=audio`
+    );
+  }, [router]);
+
+  const handleVideoCall = useCallback((contact: Contact) => {
+    const roomName = `direct-${contact.id}`;
+    router.push(
+      `/call/room?roomName=${encodeURIComponent(roomName)}&category=general&participantName=${encodeURIComponent(contact.name)}&callType=video`
+    );
+  }, [router]);
 
   // ── Filter by search ───────────────────────────────────────────────────────
   const filtered = search.trim()
@@ -401,7 +420,13 @@ export default function ContactsScreen() {
             <View style={[styles.separator, { backgroundColor: colors.border }]} />
           )}
           renderItem={({ item }) => (
-            <ContactCard contact={item} onDelete={handleDelete} colors={colors} />
+            <ContactCard
+              contact={item}
+              onDelete={handleDelete}
+              onAudioCall={handleAudioCall}
+              onVideoCall={handleVideoCall}
+              colors={colors}
+            />
           )}
           ListEmptyComponent={() => (
             <View style={styles.empty}>
@@ -474,7 +499,7 @@ const styles = StyleSheet.create({
   // Card
   card: {
     flexDirection: 'row',
-    alignItems:    'center',
+    alignItems:    'flex-start',
     gap:           12,
     paddingVertical:   14,
     paddingHorizontal: 14,
@@ -487,14 +512,33 @@ const styles = StyleSheet.create({
     alignItems:     'center',
     justifyContent: 'center',
     flexShrink: 0,
+    marginTop: 2,
   },
   avatarText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
   cardInfo:   { flex: 1, gap: 2 },
   cardName:   { fontSize: 15, fontWeight: '700' },
   cardPhone:  { fontSize: 12, fontWeight: '500' },
-  cardRole:   { fontSize: 11, fontWeight: '600', marginTop: 2 },
-  cardActions: { gap: 10 },
-  deleteBtn:  { padding: 4 },
+  cardRole:   { fontSize: 11, fontWeight: '600', marginTop: 1 },
+
+  // Call buttons
+  callBtns: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+  },
+  callBtn: {
+    flexDirection:  'row',
+    alignItems:     'center',
+    gap:            5,
+    borderRadius:   8,
+    paddingHorizontal: 10,
+    paddingVertical:    6,
+  },
+  audioBtn: { backgroundColor: '#008A44' },
+  videoBtn: { backgroundColor: '#F97316' },
+  callBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+
+  deleteBtn: { padding: 4, marginTop: 4 },
 
   // Empty state
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
