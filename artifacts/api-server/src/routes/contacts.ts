@@ -25,14 +25,30 @@ async function ensureTable() {
   if (tableReady) return;
   await pool.query(`
     CREATE TABLE IF NOT EXISTS contacts (
-      id          UUID    PRIMARY KEY DEFAULT gen_random_uuid(),
-      owner_id    TEXT    NOT NULL,
-      contact_name TEXT   NOT NULL,
-      contact_phone TEXT  NOT NULL,
-      contact_user_id TEXT,
-      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      id               UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      owner_id         TEXT        NOT NULL,
+      contact_name     TEXT        NOT NULL,
+      contact_phone    TEXT        NOT NULL,
+      contact_user_id  UUID,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       UNIQUE(owner_id, contact_phone)
     )
+  `);
+  // Migrate existing TEXT column to UUID if created by an older schema version
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'contacts'
+          AND column_name = 'contact_user_id'
+          AND data_type = 'text'
+      ) THEN
+        ALTER TABLE contacts
+          ALTER COLUMN contact_user_id TYPE UUID USING contact_user_id::uuid;
+      END IF;
+    END
+    $$;
   `);
   tableReady = true;
 }

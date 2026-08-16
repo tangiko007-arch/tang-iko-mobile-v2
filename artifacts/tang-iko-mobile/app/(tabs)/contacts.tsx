@@ -21,6 +21,7 @@ import { useAuth } from '@/context/AuthContext';
 // ─── API ──────────────────────────────────────────────────────────────────────
 
 import { authedFetch, BASE_URL } from '@/services/apiClient';
+import { createCall } from '@/services/callApi';
 
 export interface Contact {
   id:        string;
@@ -172,13 +173,17 @@ function ContactCard({
   onDelete,
   onAudioCall,
   onVideoCall,
+  audioLoading,
+  videoLoading,
   colors,
 }: {
-  contact:     Contact;
-  onDelete:    (c: Contact) => void;
-  onAudioCall: (c: Contact) => void;
-  onVideoCall: (c: Contact) => void;
-  colors:      ReturnType<typeof import('@/hooks/useColors').useColors>;
+  contact:      Contact;
+  onDelete:     (c: Contact) => void;
+  onAudioCall:  (c: Contact) => void;
+  onVideoCall:  (c: Contact) => void;
+  audioLoading: boolean;
+  videoLoading: boolean;
+  colors:       ReturnType<typeof import('@/hooks/useColors').useColors>;
 }) {
   const bg       = avatarColor(contact.name);
   const initials = contact.name
@@ -187,6 +192,8 @@ function ContactCard({
     .join('')
     .toUpperCase()
     .slice(0, 2);
+
+  const anyLoading = audioLoading || videoLoading;
 
   return (
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -211,32 +218,44 @@ function ContactCard({
         <View style={styles.callBtns}>
           <Pressable
             onPress={() => {
+              if (anyLoading) return;
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               onAudioCall(contact);
             }}
+            disabled={anyLoading}
             style={({ pressed }) => [
               styles.callBtn,
               styles.audioBtn,
-              { opacity: pressed ? 0.75 : 1 },
+              { opacity: anyLoading ? 0.55 : pressed ? 0.75 : 1 },
             ]}
           >
-            <Feather name="phone" size={13} color="#FFFFFF" />
-            <Text style={styles.callBtnText}>Audio</Text>
+            {audioLoading ? (
+              <ActivityIndicator size="small" color="#FFFFFF" style={{ width: 13, height: 13 }} />
+            ) : (
+              <Feather name="phone" size={13} color="#FFFFFF" />
+            )}
+            <Text style={styles.callBtnText}>{audioLoading ? 'Starting…' : 'Audio'}</Text>
           </Pressable>
 
           <Pressable
             onPress={() => {
+              if (anyLoading) return;
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               onVideoCall(contact);
             }}
+            disabled={anyLoading}
             style={({ pressed }) => [
               styles.callBtn,
               styles.videoBtn,
-              { opacity: pressed ? 0.75 : 1 },
+              { opacity: anyLoading ? 0.55 : pressed ? 0.75 : 1 },
             ]}
           >
-            <Feather name="video" size={13} color="#FFFFFF" />
-            <Text style={styles.callBtnText}>Video</Text>
+            {videoLoading ? (
+              <ActivityIndicator size="small" color="#FFFFFF" style={{ width: 13, height: 13 }} />
+            ) : (
+              <Feather name="video" size={13} color="#FFFFFF" />
+            )}
+            <Text style={styles.callBtnText}>{videoLoading ? 'Starting…' : 'Video'}</Text>
           </Pressable>
         </View>
       </View>
@@ -245,6 +264,7 @@ function ContactCard({
       <Pressable
         onPress={() => onDelete(contact)}
         hitSlop={8}
+        disabled={anyLoading}
         style={({ pressed }) => [styles.deleteBtn, { opacity: pressed ? 0.6 : 1 }]}
       >
         <Feather name="trash-2" size={16} color="#E63946" />
@@ -265,6 +285,8 @@ export default function ContactsScreen() {
   const [loading,    setLoading]    = useState(true);
   const [search,     setSearch]     = useState('');
   const [addVisible, setAddVisible] = useState(false);
+  // Per-contact call loading: key = `${contactId}-audio` or `${contactId}-video`
+  const [callingKey, setCallingKey] = useState<string | null>(null);
 
   const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
@@ -324,19 +346,60 @@ export default function ContactsScreen() {
   }, [session?.accessToken]);
 
   // ── Call handlers ──────────────────────────────────────────────────────────
-  const handleAudioCall = useCallback((contact: Contact) => {
-    const roomName = `direct-${contact.id}`;
-    router.push(
-      `/call/room?roomName=${encodeURIComponent(roomName)}&category=general&participantName=${encodeURIComponent(contact.name)}&callType=audio`
-    );
-  }, [router]);
 
-  const handleVideoCall = useCallback((contact: Contact) => {
-    const roomName = `direct-${contact.id}`;
-    router.push(
-      `/call/room?roomName=${encodeURIComponent(roomName)}&category=general&participantName=${encodeURIComponent(contact.name)}&callType=video`
-    );
-  }, [router]);
+  /** Shared initiator — creates the DB call then navigates with real callId. */
+  const initiateCall = useCallback(
+    async (contact: Contact, callType: 'audio' | 'video') => {
+      const key = `${contact.id}-${callType}`;
+
+      // Prevent double-tap
+      if (callingKey !== null) return;
+
+      // Guard: contact must be a registered Tang Ikô user (has users.id)
+      if (!contact.userId) {
+        Alert.alert(
+          'Cannot call',
+          `${contact.name} is not linked to a Tang Ikô account.`
+        );
+        return;
+      }
+
+      // Guard: prevent self-call in UI (backend also rejects it)
+      if (contact.userId === session?.user.id) {
+        Alert.alert('Cannot call', 'You cannot call yourself.');
+        return;
+      }
+
+      setCallingKey(key);
+      try {
+        const call = await createCall(callType, [contact.userId]);
+        // Navigate with the real DB call ID
+        router.push({
+          pathname: '/call/room',
+          params: { callId: call.id },
+        });
+      } catch (err: unknown) {
+        Alert.alert(
+          'Call failed',
+          'Could not start the call. Please check your connection and try again.'
+        );
+        console.warn('[contacts] createCall error:', err);
+      } finally {
+        setCallingKey(null);
+      }
+    },
+    [callingKey, session?.user.id, router]
+  );
+
+  const handleAudioCall = useCallback(
+    (contact: Contact) => initiateCall(contact, 'audio'),
+    [initiateCall]
+  );
+
+  const handleVideoCall = useCallback(
+    (contact: Contact) => initiateCall(contact, 'video'),
+    [initiateCall]
+  );
 
   // ── Filter by search ───────────────────────────────────────────────────────
   const filtered = search.trim()
@@ -421,6 +484,8 @@ export default function ContactsScreen() {
               onDelete={handleDelete}
               onAudioCall={handleAudioCall}
               onVideoCall={handleVideoCall}
+              audioLoading={callingKey === `${item.id}-audio`}
+              videoLoading={callingKey === `${item.id}-video`}
               colors={colors}
             />
           )}

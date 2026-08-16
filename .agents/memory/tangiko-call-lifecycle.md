@@ -77,3 +77,29 @@ callId → getCall() → requestPermissions → fetchCallToken(callId) → Room.
 ## Mobile service
 `services/callApi.ts` — all 11 functions use `authedFetch` from `apiClient`.
 `services/liveKitClient.ts` — `fetchCallToken(callId)` now uses `authedFetch`.
+
+## FIX-008A — Call Initiation Wiring
+
+### contacts.ts backend bug (fixed)
+`contacts.contact_user_id` was created as `TEXT` but `users.id` is `UUID`.
+The `GET /contacts` LEFT JOIN failed with `operator does not exist: uuid = text`.
+Fix: added `DO $$ ... ALTER COLUMN contact_user_id TYPE UUID USING contact_user_id::uuid ... END $$` migration block inside `ensureTable()`. Runs once after CREATE TABLE IF NOT EXISTS, handles both fresh and existing databases.
+
+### contacts.tsx call initiation
+- `callingKey: string | null` state (key = `${contactId}-${callType}`) prevents double-tap
+- Guard 1: `contact.userId` null → Alert (non-registered contact)
+- Guard 2: `contact.userId === session?.user.id` → Alert (self-call)
+- Calls `createCall(callType, [contact.userId])` — real DB call before room entry
+- On success: `router.push({ pathname: '/call/room', params: { callId: call.id } })`
+- On failure: Alert + no navigation
+- `ContactCard` receives `audioLoading`/`videoLoading` props, shows ActivityIndicator + disables both buttons
+
+### Call entry points audit (FIX-008A)
+- `contacts.tsx` handleAudioCall / handleVideoCall → **WIRED** to real call creation
+- `index.tsx` InterpreterDashboard.handleAccept → mock queue (seeded SEED_REQUESTS, no real userId) — NOT wired, FCM deferred
+- `index.tsx` PatientDashboard.handleFindInterpreter → interpreter matching queue — NOT wired, FCM deferred
+- `app/room/[id].tsx` → legacy streaming room (MOCK_ROOMS), no relation to call system, not referenced by call initiation
+
+### Self-call protection (both layers)
+- UI: `contact.userId === session?.user.id` check before createCall
+- Backend: deduplicates participantIds, filters caller → 400 if empty
