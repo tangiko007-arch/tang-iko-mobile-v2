@@ -19,7 +19,7 @@ import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { SessionUser } from '@/services/authStorage';
-import { saveProfile } from '@/services/authApi';
+import { saveProfile, type SaveProfileResult } from '@/services/authApi';
 
 type Role = SessionUser['role'];
 type Gender = 'male' | 'female';
@@ -141,9 +141,11 @@ export default function RoleSelectionScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setSaving(true);
 
-    // Save profile to backend (persists to DB, sets isOnboarded = true)
+    // Save profile to backend — MUST succeed before the session is persisted locally.
+    // On failure: show a clear error, stay on this screen, do NOT navigate.
+    let result: SaveProfileResult;
     try {
-      await saveProfile(
+      result = await saveProfile(
         {
           fullName: fullName.trim(),
           role,
@@ -154,18 +156,27 @@ export default function RoleSelectionScreen() {
         accessToken ?? ''
       );
     } catch (err) {
-      console.warn('[role-selection] Profile save failed (continuing locally):', err);
+      console.error('[role-selection] Profile save failed:', err);
+      setSaving(false);
+      Alert.alert(
+        'Profile not saved',
+        'Could not save your profile. Please check your connection and try again.'
+      );
+      return; // Stay on Role Selection — user can retry
     }
 
+    // Build the local session from the backend's authoritative response,
+    // not from form state, so what is stored locally always matches the database.
+    const savedUser = result.user;
     const user: SessionUser = {
-      id:               userId ?? `local_${Date.now()}`,
-      phone:            phone ?? '',
-      role,
-      approvalStatus:   role === 'interpreter' ? 'pending_approval' : 'approved',
-      fullName:         fullName.trim(),
-      gender:           gender ?? undefined,
-      emergencyContact: emergencyContact.trim() || undefined,
-      lga:              lga!,
+      id:               savedUser.id,
+      phone:            savedUser.phone,
+      role:             savedUser.role as SessionUser['role'],
+      approvalStatus:   (savedUser.approvalStatus as SessionUser['approvalStatus']) ?? null,
+      fullName:         savedUser.fullName ?? undefined,
+      gender:           (savedUser.gender as 'male' | 'female' | undefined) ?? undefined,
+      emergencyContact: savedUser.emergencyContact ?? undefined,
+      lga:              savedUser.lga ?? undefined,
     };
 
     await saveSession({
@@ -175,7 +186,7 @@ export default function RoleSelectionScreen() {
     });
 
     setSaving(false);
-    // AuthGate handles routing to (tabs) or pending-approval based on role
+    // AuthGate handles routing to (tabs) or pending-approval based on role/approvalStatus
   };
 
   return (

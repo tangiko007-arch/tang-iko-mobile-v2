@@ -1,0 +1,538 @@
+# TANG FIX-002 — REAL PROFILE SAVING DURING ONBOARDING
+
+## OBJECTIVE
+
+Repair the onboarding/profile-save flow so that a user's selected role, LGA, name/profile information, interpreter status, and other onboarding data are **actually persisted to the real PostgreSQL database before onboarding is considered successful**.
+
+The app must never continue into the dashboard using local-only profile data when the backend save failed.
+
+This is a focused persistence repair.
+
+Do NOT work on Edit Profile yet. That will be FIX-003.
+
+---
+
+# CURRENT KNOWN PROBLEM
+
+The audit found that:
+
+```text
+artifacts/tang-iko-mobile/app/auth/role-selection.tsx
+```
+
+calls the backend profile endpoint, but if the request fails, the error is caught and only logged.
+
+The app can then save profile information locally and continue as though onboarding succeeded.
+
+This can create a dangerous mismatch:
+
+```text
+MOBILE SESSION
+role = interpreter
+LGA = Uyo
+name = Example
+
+BUT
+
+DATABASE
+role/profile may still be incomplete or unchanged
+```
+
+This must stop.
+
+---
+
+# REQUIRED FLOW
+
+The correct flow must be:
+
+```text
+User selects role/LGA/profile information
+        ↓
+Validate locally
+        ↓
+POST /api/user/profile
+        ↓
+Backend validates authenticated user
+        ↓
+Database INSERT/UPDATE succeeds
+        ↓
+Backend returns authoritative saved profile
+        ↓
+Update local AuthContext/session using backend response
+        ↓
+Navigate to correct next screen
+```
+
+If database/backend saving fails:
+
+```text
+Save fails
+   ↓
+Show clear user-facing error
+   ↓
+DO NOT update local session with unsaved profile data
+   ↓
+DO NOT navigate forward
+   ↓
+Allow user to retry
+```
+
+---
+
+# PART A — INSPECT EXISTING IMPLEMENTATION
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/auth/role-selection.tsx
+```
+
+Also inspect the existing API/session architecture:
+
+```text
+artifacts/tang-iko-mobile/services/authApi.ts
+
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+
+artifacts/tang-iko-mobile/services/authStorage.ts
+```
+
+Backend:
+
+```text
+artifacts/api-server/src/routes/user.ts
+```
+
+Do NOT redesign architecture.
+
+Use the existing:
+
+* AuthContext
+* authentication token
+* saveSession mechanism
+* `/api/user/profile`
+* PostgreSQL database
+
+---
+
+# PART B — VERIFY BACKEND PROFILE SAVE
+
+Inspect:
+
+```text
+POST /api/user/profile
+```
+
+in:
+
+```text
+artifacts/api-server/src/routes/user.ts
+```
+
+Confirm that the endpoint:
+
+1. Requires valid authentication.
+2. Uses `req.user.userId` or equivalent authenticated user ID.
+3. Does NOT trust a user ID supplied by the client.
+4. Writes onboarding profile data to the real `users` table/database.
+5. Saves all fields currently collected during onboarding.
+6. Returns the authoritative saved user/profile after successful database persistence.
+
+Fields should be based on what the current UI actually collects.
+
+Likely fields include:
+
+* display name
+* role
+* LGA
+* interpreter status where appropriate
+
+Do NOT invent new onboarding fields.
+
+---
+
+# PART C — INTERPRETER STATUS RULE
+
+Interpreter accounts must follow this rule:
+
+```text
+User selects Interpreter
+        ↓
+Profile saved to database
+        ↓
+interpreter_status = pending_approval
+        ↓
+User goes to Pending Approval
+```
+
+A normal user must NOT be able to send:
+
+```text
+interpreter_status = approved
+```
+
+from the mobile client and approve themselves.
+
+The backend must determine the appropriate interpreter status.
+
+Non-interpreter users should follow the project's existing status behaviour.
+
+Do not redesign the role system.
+
+---
+
+# PART D — FIX SILENT FAILURE
+
+Locate the current try/catch around profile saving.
+
+Remove the behaviour where failure merely logs something similar to:
+
+```typescript
+console.warn(...)
+```
+
+and continues.
+
+On backend/API failure:
+
+* stop the loading state
+* show a clear `Alert.alert(...)`
+* stay on Role Selection
+* keep the user's current selections so they can retry
+* do NOT navigate
+* do NOT overwrite persisted session profile information with unsaved values
+
+Use a concise message such as:
+
+```text
+Could not save your profile. Please check your connection and try again.
+```
+
+Do not expose raw server/database errors to the user.
+
+Logging the technical error internally is fine.
+
+---
+
+# PART E — AUTHORITATIVE BACKEND RESPONSE
+
+After `/api/user/profile` succeeds, use the **backend response**, not merely the form state, as the authoritative profile information.
+
+Example principle:
+
+```text
+Bad:
+saveSession({
+   ...session,
+   role: selectedRole,
+   lga: selectedLga
+})
+```
+
+when those values have not been confirmed by the backend.
+
+Preferred:
+
+```text
+POST profile
+→ backend returns saved user
+→ construct/update session from confirmed backend response
+→ persist session
+```
+
+Adapt this to the project's existing API response format.
+
+Do not introduce another storage system.
+
+---
+
+# PART F — NAVIGATION AFTER SUCCESS
+
+Preserve the intended routing:
+
+### Interpreter
+
+If saved role is interpreter and status is not approved:
+
+```text
+Role Selection
+→ Pending Approval
+```
+
+### Other approved/non-interpreter roles
+
+```text
+Role Selection
+→ Main Tabs/Dashboard
+```
+
+Use the current canonical Expo Router routes.
+
+Do not redesign the navigation.
+
+---
+
+# PART G — DATABASE VERIFICATION
+
+This task must prove the database is actually storing the information.
+
+Using a safe test account or development test flow:
+
+1. Complete OTP authentication.
+2. Choose a role.
+3. Choose LGA.
+4. Complete onboarding.
+5. Query/read that exact authenticated user's database row.
+6. Confirm values persisted.
+
+Then restart/reload the app and call:
+
+```text
+GET /api/user/me
+```
+
+Confirm the values returned match the database.
+
+The application must not depend only on AsyncStorage for profile identity.
+
+---
+
+# PART H — FAILURE TEST
+
+Perform a controlled failure test without damaging production configuration.
+
+For example, safely simulate or intercept a failed profile-save request in development.
+
+Verify:
+
+```text
+POST profile fails
+→ error shown
+→ user remains on Role Selection
+→ no navigation
+→ no false local profile persistence
+```
+
+Restore normal behaviour immediately after the test.
+
+Do not leave fake failure code behind.
+
+---
+
+# ALLOWED FILES
+
+Prefer changes only in:
+
+```text
+artifacts/tang-iko-mobile/app/auth/role-selection.tsx
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/api-server/src/routes/user.ts
+```
+
+Only modify `AuthContext.tsx` if genuinely required to use the existing session API correctly.
+
+Do NOT modify `authStorage.ts` unless there is a concrete persistence defect directly blocking this fix.
+
+Explain every changed file in the final report.
+
+---
+
+# DO NOT TOUCH
+
+Do not modify:
+
+* LiveKit
+* calling
+* captions
+* call history
+* contacts
+* emergency dispatch
+* booking
+* admin screens
+* interpreter approval admin UI
+* package.json
+* pnpm-lock.yaml
+* Expo SDK
+* React Native
+* EAS configuration
+* theme/design
+* database architecture/migrations
+* mock call data
+* notification infrastructure
+
+Do not refactor the 733-line role-selection file merely because it is large.
+
+Refactoring is not part of FIX-002.
+
+---
+
+# SECURITY REQUIREMENTS
+
+Verify that:
+
+* authenticated user ID comes from JWT middleware
+* client cannot save profile data for another user ID
+* client cannot make itself admin
+* client cannot self-approve interpreter status
+* no secret values are exposed
+* raw SQL remains parameterized
+* no SQL string interpolation using raw user input is introduced
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+Also verify backend starts successfully.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-002 passes only if:
+
+1. Onboarding profile data is written to PostgreSQL.
+2. Backend failure prevents navigation.
+3. Backend failure does not create false local session state.
+4. Backend response becomes authoritative local session state.
+5. Interpreter registrations become `pending_approval`.
+6. Interpreter cannot self-approve.
+7. Normal user cannot become admin.
+8. `/api/user/me` returns the saved onboarding values.
+9. Values survive app restart/session reload.
+10. TypeScript remains at zero errors.
+11. Expo Doctor remains healthy.
+12. No dependencies are changed.
+13. No unrelated functionality is modified.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-002 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+Exact list.
+
+### Root Cause
+
+Explain why onboarding could previously appear successful without database persistence.
+
+### Mobile Fix
+
+Explain exactly what changed in `role-selection.tsx`.
+
+### Backend Verification
+
+Explain what `/api/user/profile` does and whether backend changes were necessary.
+
+### Database Proof
+
+Show:
+
+* test user identifier safely masked
+* role saved
+* LGA saved
+* interpreter status if applicable
+* confirmation from `/api/user/me`
+
+Do not expose authentication tokens.
+
+### Failure Test
+
+Explain what happened when profile saving failed.
+
+### Session Behaviour
+
+Explain how the confirmed backend response is now persisted locally.
+
+### Interpreter Security
+
+Confirm a new interpreter cannot self-approve.
+
+### Admin Security
+
+Confirm registration cannot create an admin.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependency Changes
+
+None / list unexpected changes.
+
+### Backend Changes
+
+List or None.
+
+### Database Schema Changes
+
+Must be:
+
+```text
+None
+```
+
+unless an unexpected critical blocker was discovered.
+
+### Remaining Issues
+
+Report them but DO NOT fix them.
+
+---
+
+# STOP CONDITION
+
+After FIX-002 passes:
+
+STOP.
+
+Do not begin Edit Profile.
+
+Do not fix Pending Approval status checking.
+
+Do not fix Admin Approval.
+
+Do not touch LiveKit.
+
+The next controlled task will be:
+
+```text
+TANG FIX-003 — Real Edit Profile + Persistence Verification
+```
