@@ -1,0 +1,595 @@
+# TANG FIX-003 — REAL EDIT PROFILE + DATABASE PERSISTENCE
+
+## OBJECTIVE
+
+Make Edit Profile fully real and persistent.
+
+When a user changes editable profile information, the app must:
+
+```text
+Edit Profile
+→ validate fields
+→ POST /api/user/update-profile
+→ PostgreSQL update succeeds
+→ backend returns authoritative updated user
+→ AuthContext/session updates
+→ Profile screen updates immediately
+→ app restart
+→ GET /api/user/me
+→ same saved values still appear
+```
+
+No fake/local-only profile editing is allowed.
+
+---
+
+# CURRENT STATE
+
+The project already has:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/profile.tsx
+```
+
+and backend:
+
+```text
+POST /api/user/update-profile
+GET  /api/user/me
+```
+
+The previous audit indicated that the backend update endpoint already performs a partial/merge update.
+
+Do NOT replace this architecture.
+
+Use the existing real PostgreSQL-backed profile flow.
+
+---
+
+# PART 1 — INSPECT CURRENT PROFILE SCREEN
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/profile.tsx
+```
+
+Determine all fields currently editable by the UI.
+
+Do not invent additional profile fields.
+
+List the exact editable fields before changing anything.
+
+Likely examples may include:
+
+* full/display name
+* LGA
+* gender
+* language
+* avatar
+* other existing profile fields
+
+Use only what is already present in the screen and backend schema.
+
+---
+
+# PART 2 — TRACE CURRENT SAVE FLOW
+
+Trace:
+
+```text
+Edit Profile modal/form
+→ save handler
+→ API request
+→ /api/user/update-profile
+→ PostgreSQL
+→ response
+→ local state/session
+```
+
+Identify whether the current implementation:
+
+* trusts form state after save
+* re-fetches user
+* uses the backend response
+* updates AuthContext
+* updates avatar/name shown elsewhere
+* silently ignores errors
+
+Repair only defects in this flow.
+
+---
+
+# PART 3 — BACKEND MUST BE AUTHORITATIVE
+
+Inspect:
+
+```text
+artifacts/api-server/src/routes/user.ts
+```
+
+for:
+
+```text
+POST /api/user/update-profile
+```
+
+Verify:
+
+1. Authentication is required.
+2. User ID comes from the JWT.
+3. Client cannot edit another user's ID.
+4. Client cannot set `is_admin`.
+5. Client cannot self-approve interpreter status.
+6. SQL is parameterized.
+7. Only supported editable fields can be updated.
+8. Backend returns the updated database row.
+
+If these are already correct, do not modify backend code unnecessarily.
+
+---
+
+# PART 4 — SAVE FAILURE MUST NOT LIE
+
+If update fails:
+
+```text
+API/database failure
+→ stop loading
+→ show clear Alert
+→ keep Edit Profile open
+→ preserve typed values
+→ do NOT update AuthContext/session
+→ do NOT claim "Profile Updated"
+```
+
+Use a concise user-facing message such as:
+
+```text
+Could not update your profile. Please check your connection and try again.
+```
+
+Do not expose raw SQL or server errors.
+
+---
+
+# PART 5 — USE BACKEND RESPONSE
+
+After a successful profile update:
+
+Do not simply assume form state equals database state.
+
+Use the server-returned user record as the source of truth.
+
+Update the existing AuthContext/session with the confirmed fields.
+
+Preserve unchanged session fields such as:
+
+* access token
+* refresh token
+* user ID
+* role
+* interpreter approval status
+* admin status
+
+unless the backend response legitimately contains refreshed authoritative values for them.
+
+Do not create a second user/profile state system.
+
+---
+
+# PART 6 — PROFILE SCREEN MUST UPDATE IMMEDIATELY
+
+After successful save:
+
+* close the edit modal
+* update displayed name/details immediately
+* update avatar immediately if applicable
+* avoid requiring app restart just to see the edit
+* show success feedback
+
+Use the existing design language.
+
+Do NOT redesign the Profile screen.
+
+---
+
+# PART 7 — AVATAR
+
+The audit indicates avatar upload currently uses:
+
+```text
+expo-image-picker
+→ base64
+→ POST /api/user/update-profile
+```
+
+Keep this existing architecture for now.
+
+Do NOT move avatar storage to object storage in FIX-003.
+
+That is a later infrastructure improvement.
+
+Verify:
+
+* avatar edit saves successfully
+* database receives the updated avatar field
+* returned user contains the updated value
+* AuthContext/session reflects it
+* Profile screen shows it after save
+* it remains after app restart
+
+Do not increase image quality or payload size.
+
+---
+
+# PART 8 — ROLE SECURITY
+
+Edit Profile must NOT allow a normal user to change themselves into:
+
+```text
+admin
+```
+
+or self-approve:
+
+```text
+interpreter_status = approved
+```
+
+Role changes should remain governed by the existing product rules.
+
+If role is currently shown in Edit Profile, inspect whether it should actually be editable.
+
+Do not introduce a user-controlled admin field.
+
+---
+
+# PART 9 — PRODUCTION TEST USER
+
+Production currently has an empty users table.
+
+Create/use a safe real test user through the **normal registration flow** if possible.
+
+Do not manually insert a fake production user unless absolutely necessary.
+
+Preferred test:
+
+```text
+Real OTP registration
+→ onboarding
+→ profile created
+→ Edit Profile
+→ save
+→ verify database
+```
+
+Use a test phone/account controlled by the project owner.
+
+Do not expose phone number, JWT, OTP, or secrets in the report.
+
+Mask user identifiers.
+
+---
+
+# PART 10 — DATABASE PERSISTENCE TEST
+
+After updating a profile:
+
+1. Record the updated values.
+2. Query/read the exact user's PostgreSQL row.
+3. Confirm database values match.
+4. Call:
+
+```text
+GET /api/user/me
+```
+
+5. Confirm API values match.
+6. Completely reload/restart the app.
+7. Reopen Profile.
+8. Confirm the same values still display.
+
+This is mandatory.
+
+---
+
+# PART 11 — SECOND EDIT TEST
+
+Perform a second edit to the same profile.
+
+Example:
+
+```text
+Name A
+→ Name B
+→ save
+→ reopen
+→ Name B
+
+Name B
+→ Name C
+→ save
+→ restart
+→ Name C
+```
+
+This verifies UPDATE behaviour rather than only initial creation.
+
+---
+
+# PART 12 — PARTIAL UPDATE TEST
+
+Because the endpoint is intended to patch selected fields, verify changing one field does not wipe unrelated fields.
+
+Example:
+
+```text
+Existing:
+name = John
+LGA = Uyo
+gender = male
+
+Edit only:
+name = James
+```
+
+Expected:
+
+```text
+name = James
+LGA = Uyo
+gender = male
+```
+
+No unrelated fields should become null or blank.
+
+---
+
+# PART 13 — SESSION SYNCHRONIZATION
+
+After successful update, verify that the existing stored session reflects updated user-facing fields.
+
+Then ensure:
+
+```text
+saveSession(...)
+```
+
+does not accidentally overwrite:
+
+* accessToken
+* refreshToken
+* role
+* interpreterStatus
+* isAdmin
+
+with undefined values.
+
+Merge carefully using the existing session model.
+
+---
+
+# PART 14 — FOCUS REFRESH
+
+The audit identified that Profile re-fetches `/api/user/me` on focus in production but skips this in `__DEV__`.
+
+Inspect this behaviour.
+
+For FIX-003, ensure development testing is not misleading.
+
+If the `__DEV__` guard prevents correct profile refresh during development, make the smallest safe change required so Profile can refresh from the backend in development as well.
+
+Do not redesign the query architecture.
+
+---
+
+# ALLOWED FILES
+
+Prefer changes only in:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/profile.tsx
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+artifacts/api-server/src/routes/user.ts
+```
+
+Only touch files that are actually required.
+
+Do not refactor unrelated code.
+
+---
+
+# DO NOT TOUCH
+
+Do NOT modify:
+
+* LiveKit
+* call screens
+* captions
+* call history
+* interpreter dashboard
+* emergency dispatch
+* booking
+* contacts
+* admin panel
+* interpreter approval
+* package.json
+* pnpm-lock.yaml
+* app.json
+* eas.json
+* Expo SDK
+* React Native
+* database schema
+* database migrations
+* theme system
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+Verify backend still starts successfully.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-003 passes only if:
+
+1. Existing profile fields can be edited.
+2. Save writes to PostgreSQL.
+3. Backend response is authoritative.
+4. Failed save does not change local session.
+5. Profile UI updates immediately.
+6. Edited values survive app restart.
+7. `/api/user/me` returns edited values.
+8. Partial updates do not erase untouched fields.
+9. Second edit works.
+10. Avatar persistence works if avatar is part of the existing Edit Profile flow.
+11. User cannot make themselves admin.
+12. User cannot self-approve interpreter status.
+13. TypeScript remains at zero errors.
+14. Expo Doctor remains healthy.
+15. No dependency changes occur.
+16. No unrelated feature changes occur.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-003 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+Exact list.
+
+### Existing Editable Fields
+
+List the fields already supported by the UI.
+
+### Root Cause
+
+Explain any persistence/session problems discovered.
+
+### Mobile Fix
+
+Explain exactly what changed.
+
+### Backend Verification
+
+Explain whether backend changes were required.
+
+### Database Proof
+
+Show masked test-user proof of updated values.
+
+### GET /api/user/me Proof
+
+Confirm updated fields returned from production API.
+
+### Restart Test
+
+Confirm values survived a complete app restart/reload.
+
+### Second Edit Test
+
+Report result.
+
+### Partial Update Test
+
+Report result.
+
+### Avatar Test
+
+Report result if applicable.
+
+### Session Synchronization
+
+Explain how updated backend data is merged into the existing authenticated session.
+
+### Security
+
+Confirm:
+
+* cannot self-create admin
+* cannot self-approve interpreter
+* cannot edit another user
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependencies
+
+None / unexpected list.
+
+### Backend Changes
+
+List or None.
+
+### Database Schema Changes
+
+Must be:
+
+```text
+None
+```
+
+### Remaining Issues
+
+Report but DO NOT fix.
+
+---
+
+# STOP CONDITION
+
+After FIX-003 passes:
+
+STOP.
+
+Do not begin Pending Approval.
+
+Do not fix Admin Approval.
+
+Do not touch LiveKit.
+
+Next task:
+
+```text
+TANG FIX-004 — REAL INTERPRETER PENDING-APPROVAL STATUS REFRESH
+```

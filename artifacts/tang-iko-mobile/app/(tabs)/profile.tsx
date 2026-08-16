@@ -73,7 +73,8 @@ function EditProfileModal({ visible, initial, onClose, onSave, colors }: EditPro
       await onSave({ fullName: fullName.trim(), lga: lga.trim(), state: state.trim() });
       onClose();
     } catch (err: any) {
-      Alert.alert('Error', err?.message ?? 'Could not save. Try again.');
+      console.warn('[EditProfileModal] save failed:', err?.message);
+      Alert.alert('Profile update failed', 'Could not update your profile. Please check your connection and try again.');
     } finally {
       setSaving(false);
     }
@@ -174,7 +175,7 @@ export default function ProfileScreen() {
   // ── Re-fetch user profile every time screen gains focus ───────────────────
   useFocusEffect(
     useCallback(() => {
-      if (!session?.accessToken || __DEV__) return;
+      if (!session?.accessToken) return;
       fetchCurrentUser(session.accessToken)
         .then(async (fresh) => {
           if (!session) return;
@@ -264,10 +265,10 @@ export default function ProfileScreen() {
           ...session,
           user: {
             ...session.user,
-            fullName: fields.fullName,
-            lga:      fields.lga,
-            state:    fields.state,
-            isAdmin:  result.user.isAdmin ?? session.user.isAdmin,
+            fullName: result.user.fullName ?? fields.fullName,
+            lga:      result.user.lga      ?? fields.lga,
+            state:    result.user.state    ?? fields.state,
+            isAdmin:  result.user.isAdmin  ?? session.user.isAdmin,
           },
         });
       }
