@@ -219,8 +219,8 @@ router.post('/verify-otp', async (req, res) => {
   // ── Helper: issue tokens once OTP is confirmed ───────────────────────────
   async function issueSession() {
     const userInfo = await upsertUser(normalisedPhone);
-    const accessToken  = signJwt(userInfo.userId, normalisedPhone);
-    const refreshToken = signJwt(userInfo.userId, normalisedPhone, '90d');
+    const accessToken  = signJwt(userInfo.userId, normalisedPhone, 'access');
+    const refreshToken = signJwt(userInfo.userId, normalisedPhone, 'refresh');
     return { ...userInfo, accessToken, refreshToken };
   }
 
@@ -290,11 +290,70 @@ router.post('/verify-otp', async (req, res) => {
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
-function signJwt(userId: string, phone: string, expiresIn = '30d'): string {
-  const secret = process.env.JWT_SECRET;
+
+/**
+ * Sign a JWT with an explicit tokenType claim.
+ * Access tokens expire in 30 days; refresh tokens in 90 days.
+ * The tokenType claim prevents the two token types being interchanged:
+ *   requireAuth  → rejects refresh tokens
+ *   /auth/refresh → rejects access tokens
+ */
+function signJwt(userId: string, phone: string, tokenType: 'access' | 'refresh' = 'access'): string {
+  const secret    = process.env.JWT_SECRET;
   if (!secret) throw new Error('JWT_SECRET not configured');
-  return jwt.sign({ sub: userId, userId, phone }, secret, { expiresIn } as object);
+  const expiresIn = tokenType === 'access' ? '30d' : '90d';
+  return jwt.sign({ sub: userId, userId, phone, tokenType }, secret, { expiresIn } as object);
 }
+
+// ── POST /api/auth/refresh ─────────────────────────────────────────────────
+
+const RefreshSchema = z.object({ refreshToken: z.string().min(1) });
+
+router.post('/refresh', async (req, res) => {
+  const parsed = RefreshSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'refreshToken is required' });
+    return;
+  }
+
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    res.status(500).json({ error: 'Server misconfigured — JWT_SECRET not set' });
+    return;
+  }
+
+  try {
+    const payload = jwt.verify(parsed.data.refreshToken, secret) as {
+      userId:     string;
+      phone:      string;
+      tokenType?: string;
+    };
+
+    // Only accept refresh tokens — reject access tokens and legacy untyped tokens
+    if (payload.tokenType !== 'refresh') {
+      res.status(401).json({ error: 'Unauthorized — invalid token type' });
+      return;
+    }
+
+    // Confirm the user still exists
+    const { rows } = await pool.query(
+      'SELECT id, phone FROM users WHERE id = $1',
+      [payload.userId]
+    );
+    if (!rows.length) {
+      res.status(401).json({ error: 'Unauthorized — user not found' });
+      return;
+    }
+
+    const user           = rows[0];
+    const accessToken    = signJwt(user.id, user.phone, 'access');
+    const refreshToken   = signJwt(user.id, user.phone, 'refresh');
+
+    res.json({ accessToken, refreshToken });
+  } catch {
+    res.status(401).json({ error: 'Unauthorized — invalid or expired refresh token' });
+  }
+});
 
 export { signJwt };
 export default router;

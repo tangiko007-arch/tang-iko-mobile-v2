@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -11,6 +12,7 @@ import {
   getAuthSession,
   saveAuthSession,
 } from '@/services/authStorage';
+import { configureApiClient } from '@/services/apiClient';
 
 interface AuthContextValue {
   session: AuthSession | null;
@@ -25,17 +27,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  // Stable ref so apiClient.getSession() always reads the latest session value
+  // without a stale closure. Updated immediately in saveSession/signOut so that
+  // any API call made in the same tick sees the fresh tokens.
+  const sessionRef = useRef<AuthSession | null>(null);
+
   useEffect(() => {
-    // Wrap the entire boot sequence so a native storage error (e.g. SecureStore
-    // not available in a certain build environment) never produces an unhandled
-    // promise rejection that crashes the root component.
     (async () => {
       try {
         const s = await getAuthSession();
+        sessionRef.current = s;
         setSession(s);
       } catch (err) {
-        // Storage unavailable or corrupt — treat as signed-out, not a crash.
         console.warn('[AuthContext] Session read failed, defaulting to signed-out:', err);
+        sessionRef.current = null;
         setSession(null);
       } finally {
         setIsLoading(false);
@@ -44,14 +49,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveSession = useCallback(async (s: AuthSession) => {
+    // Update ref immediately so any subsequent API call in the same tick
+    // (e.g. the retry in authedFetch) uses the fresh access token.
+    sessionRef.current = s;
     await saveAuthSession(s);
     setSession(s);
   }, []);
 
   const signOut = useCallback(async () => {
+    sessionRef.current = null;
     await clearAuthSession();
     setSession(null);
   }, []);
+
+  // Wire the shared API client once. saveSession and signOut are stable
+  // (useCallback with no deps), so this effect runs exactly once on mount.
+  useEffect(() => {
+    configureApiClient({
+      getSession:  () => sessionRef.current,
+      saveSession,
+      signOut,
+    });
+  }, [saveSession, signOut]);
 
   return (
     <AuthContext.Provider value={{ session, isLoading, saveSession, signOut }}>

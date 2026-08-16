@@ -27,9 +27,7 @@ const INTERPRETER_TABS: { id: ApprovalStatus; label: string }[] = [
   { id: 'rejected',         label: 'Rejected' },
 ];
 
-// EXPO_PUBLIC_DOMAIN is a full origin (e.g. "https://mobiles.tangiko.com").
-const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
-const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
+import { authedFetch, BASE_URL } from '@/services/apiClient';
 
 // ─── Interpreter candidate type (matches GET /api/admin/interpreter-candidates) ─
 
@@ -42,10 +40,8 @@ interface InterpreterCandidate {
   appliedAt:      string;
 }
 
-async function fetchInterpreterCandidates(token: string): Promise<InterpreterCandidate[]> {
-  const res = await fetch(`${BASE_URL}/admin/interpreter-candidates`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+async function fetchInterpreterCandidates(_token: string): Promise<InterpreterCandidate[]> {
+  const res = await authedFetch(`${BASE_URL}/admin/interpreter-candidates`);
   if (!res.ok) throw new Error('Failed to fetch interpreter candidates');
   const data = await res.json();
   return (data.candidates ?? []) as InterpreterCandidate[];
@@ -73,26 +69,22 @@ const ROLE_LABELS: Record<string, string> = {
 
 // ─── API helpers ──────────────────────────────────────────────────────────────
 
-async function approveInterpreter(id: string, token: string): Promise<void> {
-  const res = await fetch(`${BASE_URL}/admin/interpreters/${id}/approve`, {
+async function approveInterpreter(id: string, _token: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/admin/interpreters/${id}/approve`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error('Failed to approve');
 }
 
-async function rejectInterpreter(id: string, token: string): Promise<void> {
-  const res = await fetch(`${BASE_URL}/admin/interpreters/${id}/reject`, {
+async function rejectInterpreter(id: string, _token: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/admin/interpreters/${id}/reject`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error('Failed to reject');
 }
 
-async function fetchAdminUsers(token: string): Promise<AdminUser[]> {
-  const res = await fetch(`${BASE_URL}/admin/users`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+async function fetchAdminUsers(_token: string): Promise<AdminUser[]> {
+  const res = await authedFetch(`${BASE_URL}/admin/users`);
   if (!res.ok) throw new Error('Failed to fetch users');
   const data = await res.json();
   return data.users as AdminUser[];

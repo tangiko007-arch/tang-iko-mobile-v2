@@ -1,0 +1,624 @@
+# TANG FIX-006 — TOKEN REFRESH + GLOBAL 401 HANDLING
+
+## OBJECTIVE
+
+Implement a real refresh-token flow so authenticated users do not suddenly lose API access when the 30-day access token expires.
+
+The current app stores both:
+
+```text
+accessToken
+refreshToken
+```
+
+but only the access token is used.
+
+Fix the complete lifecycle:
+
+```text
+API request
+→ access token valid
+→ request succeeds
+```
+
+If expired:
+
+```text
+API request
+→ 401
+→ use refreshToken
+→ POST /api/auth/refresh
+→ backend validates refresh token
+→ backend issues fresh accessToken + refreshToken
+→ save new tokens
+→ retry original request once
+→ request succeeds
+```
+
+If refresh also fails:
+
+```text
+refresh fails
+→ clear session
+→ sign user out
+→ return to login
+```
+
+---
+
+# PART 1 — INSPECT CURRENT AUTH ARCHITECTURE
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/tang-iko-mobile/services/authStorage.ts
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+artifacts/api-server/src/routes/auth.ts
+artifacts/api-server/src/middleware/requireAuth.ts
+```
+
+Determine:
+
+* how access tokens are signed
+* how refresh tokens are currently generated
+* how refresh tokens are stored
+* whether refresh tokens already have a different expiry
+* whether a refresh endpoint already exists
+* whether API requests use fetch wrappers or separate helpers
+
+Do not redesign authentication unless necessary.
+
+---
+
+# PART 2 — BACKEND REFRESH ENDPOINT
+
+If not already present, add:
+
+```text
+POST /api/auth/refresh
+```
+
+Input:
+
+```json
+{
+  "refreshToken": "..."
+}
+```
+
+Do NOT accept userId from client.
+
+Backend must:
+
+1. Validate the refresh token cryptographically.
+2. Confirm it is specifically a refresh token, not an access token.
+3. Identify the user from the validated token.
+4. Confirm the user still exists.
+5. Confirm the account is still active/allowed.
+6. Issue a new access token.
+7. Issue a new refresh token.
+8. Return both tokens.
+
+Preferred response:
+
+```json
+{
+  "accessToken": "...",
+  "refreshToken": "..."
+}
+```
+
+Do not return secrets or internal JWT signing details.
+
+---
+
+# PART 3 — TOKEN TYPE SAFETY
+
+Access and refresh JWTs must not be interchangeable.
+
+Ensure token payloads contain a claim such as:
+
+```text
+tokenType = access
+tokenType = refresh
+```
+
+or the project's existing equivalent.
+
+`requireAuth` must only accept an access token.
+
+`/api/auth/refresh` must only accept a refresh token.
+
+Do not allow:
+
+```text
+access token → refresh endpoint
+refresh token → normal protected API
+```
+
+---
+
+# PART 4 — REFRESH EXPIRY
+
+Preserve current access-token expiry unless there is an actual bug.
+
+If access token is currently:
+
+```text
+30 days
+```
+
+do not shorten or lengthen it in this task unless required.
+
+Refresh token should have an intentional longer lifetime.
+
+Use the existing architecture if already defined.
+
+If the refresh token currently has no distinct expiry, choose a sensible existing project-compatible expiry and document it in the final report.
+
+Do not expose JWT_SECRET.
+
+---
+
+# PART 5 — SHARED MOBILE REFRESH LOGIC
+
+Do NOT add refresh logic independently to every screen.
+
+Inspect how API helpers are currently implemented.
+
+Create or use a shared API request mechanism so that protected requests can follow:
+
+```text
+request with access token
+→ if not 401: return normally
+→ if 401: attempt refresh
+→ persist new tokens
+→ retry request ONCE
+```
+
+Prevent infinite retry loops.
+
+Do not retry continuously.
+
+---
+
+# PART 6 — SINGLE REFRESH FOR CONCURRENT 401s
+
+If several API requests fail with 401 at the same time, do not send multiple simultaneous refresh requests.
+
+Implement a simple shared refresh promise/lock so:
+
+```text
+Request A → 401
+Request B → 401
+Request C → 401
+
+        ↓
+
+ONE refresh request
+
+        ↓
+
+all waiting requests use new token
+```
+
+Keep implementation simple.
+
+---
+
+# PART 7 — SESSION UPDATE
+
+When refresh succeeds:
+
+```text
+new accessToken
+new refreshToken
+```
+
+must be persisted using the existing:
+
+```text
+AuthContext
+authStorage
+```
+
+Preserve all user/session fields:
+
+* id
+* phone
+* role
+* approvalStatus
+* isAdmin
+* fullName
+* avatar
+* profile fields
+
+Only replace the tokens.
+
+---
+
+# PART 8 — REFRESH FAILURE
+
+If refresh token is:
+
+* expired
+* invalid
+* malformed
+* revoked
+* user no longer exists
+
+then:
+
+```text
+clear persisted session
+→ signOut
+→ AuthGate
+→ phone/login flow
+```
+
+Show a friendly message such as:
+
+```text
+Your session has expired. Please sign in again.
+```
+
+Do not leave a stale authenticated UI with broken API calls.
+
+---
+
+# PART 9 — UPDATE EXISTING API HELPERS
+
+Inspect all protected API call sites, including:
+
+```text
+authApi.ts
+bookingApi.ts
+contacts
+profile
+admin
+pending approval
+emergency
+calls
+```
+
+Do not refactor unrelated business logic.
+
+Route protected API requests through the shared authenticated request mechanism where practical.
+
+Do not change public endpoints unnecessarily.
+
+---
+
+# PART 10 — FIX PENDING APPROVAL 401 BEHAVIOUR
+
+FIX-004 currently signs the interpreter out immediately when `/api/user/me` returns 401.
+
+After FIX-006, that flow should become:
+
+```text
+GET /api/user/me
+→ access token expired
+→ refresh
+→ retry /api/user/me
+→ current approval status returned
+```
+
+Only sign out if refresh fails.
+
+Do not alter the approval-status behaviour itself.
+
+---
+
+# PART 11 — FIX ADMIN 401 BEHAVIOUR
+
+Admin API calls must receive the same refresh protection.
+
+Example:
+
+```text
+Admin opens approvals
+→ access token expired
+→ refresh once
+→ retry candidates call
+→ real list loads
+```
+
+Do not silently downgrade or remove admin authorization.
+
+---
+
+# PART 12 — SECURITY TESTS
+
+Test:
+
+### Valid refresh token
+
+Expected:
+
+```text
+POST /api/auth/refresh → 200
+new accessToken
+new refreshToken
+```
+
+### Access token sent as refresh token
+
+Expected:
+
+```text
+401
+```
+
+### Invalid refresh token
+
+Expected:
+
+```text
+401
+```
+
+### Expired refresh token
+
+Expected:
+
+```text
+401
+```
+
+### Refresh token sent to protected endpoint
+
+Expected:
+
+```text
+401
+```
+
+Do not expose raw tokens in report.
+
+---
+
+# PART 13 — MOBILE EXPIRY TEST
+
+Use a safe development mechanism to issue a very short-lived access token.
+
+Do not permanently change production expiry.
+
+Test:
+
+```text
+login
+→ access token expires
+→ open profile/admin/contacts
+→ request gets 401
+→ refresh happens
+→ original request retries
+→ request succeeds
+→ user stays logged in
+```
+
+Then test invalid refresh token:
+
+```text
+access expired
+→ refresh fails
+→ session cleared
+→ login screen
+```
+
+Restore normal expiry after testing.
+
+---
+
+# PART 14 — NO TOKEN LOGGING
+
+Audit logs to ensure:
+
+* access tokens are not printed
+* refresh tokens are not printed
+* Authorization headers are not dumped to logs
+* JWT_SECRET is never logged
+
+If Pino currently logs Authorization headers, redact them using the smallest safe logger configuration change.
+
+Do not broaden logging refactors.
+
+---
+
+# ALLOWED FILES
+
+Likely:
+
+```text
+artifacts/api-server/src/routes/auth.ts
+artifacts/api-server/src/middleware/requireAuth.ts
+
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/tang-iko-mobile/services/authStorage.ts
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+```
+
+Potentially a new small shared mobile API client file if needed:
+
+```text
+artifacts/tang-iko-mobile/services/apiClient.ts
+```
+
+Do not create multiple overlapping clients.
+
+---
+
+# DO NOT TOUCH
+
+Do not modify:
+
+* LiveKit
+* call room
+* captions
+* transcripts
+* call history
+* emergency dispatch business logic
+* bookings business logic
+* profile fields
+* admin approval behaviour
+* database schema
+* migrations
+* app.json
+* eas.json
+* Expo SDK
+* React Native
+* native modules
+* UI design
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+Verify backend tests/startup pass.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-006 passes only if:
+
+1. `/api/auth/refresh` works.
+2. Access and refresh tokens cannot be interchanged.
+3. Expired access token is refreshed automatically.
+4. Original failed API request retries once.
+5. New tokens persist.
+6. Concurrent 401s trigger one refresh request.
+7. Invalid refresh signs user out.
+8. Pending Approval works through token expiry.
+9. Admin APIs work through token expiry.
+10. No infinite retry loop.
+11. Tokens are not logged.
+12. TypeScript remains zero-error.
+13. Expo Doctor passes.
+14. No unrelated functionality changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-006 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+Exact list.
+
+### Previous Token Behaviour
+
+Explain why stored refreshToken was ineffective.
+
+### Backend Refresh Endpoint
+
+Describe request/response and token validation.
+
+### Access vs Refresh Token Security
+
+Explain how interchange is prevented.
+
+### Mobile Refresh Architecture
+
+Explain shared retry mechanism.
+
+### Concurrent 401 Handling
+
+Explain refresh locking.
+
+### Valid Refresh Test
+
+Result.
+
+### Invalid Refresh Test
+
+Result.
+
+### Expired Access Token Test
+
+Result.
+
+### Pending Approval Test
+
+Result.
+
+### Admin API Test
+
+Result.
+
+### Session Persistence
+
+Explain how only tokens are replaced.
+
+### Logging Security
+
+Confirm tokens are not logged.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependencies
+
+None / exact unexpected list.
+
+### Backend Changes
+
+Exact list.
+
+### Database Schema Changes
+
+None.
+
+### New APK Required
+
+NO.
+
+### EAS Update Required
+
+YES.
+
+### Backend Republish Required
+
+YES if backend changed.
+
+### Remaining Issues
+
+Report only.
+
+STOP after FIX-006.

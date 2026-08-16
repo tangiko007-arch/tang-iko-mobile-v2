@@ -33,7 +33,13 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   try {
     const secret = process.env.JWT_SECRET;
     if (!secret) throw new Error('JWT_SECRET not configured');
-    const payload = jwt.verify(token, secret) as AuthPayload;
+    const payload = jwt.verify(token, secret) as AuthPayload & { tokenType?: string };
+    // Explicitly reject refresh tokens — they must only be used at /api/auth/refresh.
+    // Legacy tokens without a tokenType claim are still accepted for backward compatibility.
+    if (payload.tokenType === 'refresh') {
+      res.status(401).json({ error: 'Unauthorized — refresh token cannot be used for API access' });
+      return;
+    }
     req.user = { userId: payload.userId, phone: payload.phone };
     next();
   } catch {

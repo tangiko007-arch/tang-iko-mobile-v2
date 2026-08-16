@@ -5,8 +5,7 @@
  * EXPO_PUBLIC_DOMAIN must be set via eas.json build.env for production builds.
  */
 
-const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
-const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
+import { authedFetch, BASE_URL } from '@/services/apiClient';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -92,17 +91,14 @@ export async function getAvailableInterpreters(
 /** Create a new scheduled booking session. */
 export async function createBooking(
   input: BookingInput,
-  accessToken: string
+  _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
 ): Promise<BookingResult> {
   const url = `${BASE_URL}/bookings/create`;
   console.log(`[bookingApi] POST ${url}`);
   try {
-    const res = await fetch(url, {
+    const res = await authedFetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${accessToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     if (!res.ok) {
@@ -117,13 +113,13 @@ export async function createBooking(
 }
 
 /** Fetch the authenticated user's active/upcoming bookings. */
-export async function getMyBookings(accessToken: string): Promise<MyBooking[]> {
+export async function getMyBookings(
+  _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
+): Promise<MyBooking[]> {
   const url = `${BASE_URL}/bookings/my-bookings`;
   console.log(`[bookingApi] GET ${url}`);
   try {
-    const res = await fetch(url, {
-      headers: { 'Authorization': `Bearer ${accessToken}` },
-    });
+    const res = await authedFetch(url);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new Error((body as { error?: string }).error ?? 'Failed to fetch bookings');

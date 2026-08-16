@@ -68,19 +68,14 @@ export default function PendingApprovalScreen() {
           [{ text: 'OK' }]
         );
       }
-    } catch (err: any) {
-      const msg: string = err?.message ?? '';
-      if (msg.toLowerCase().includes('unauthorized')) {
-        Alert.alert('Session expired', 'Please sign in again.', [
-          { text: 'OK', onPress: () => signOut() },
-        ]);
-      } else {
-        Alert.alert(
-          'Connection error',
-          'Could not check your approval status. Please check your connection and try again.',
-          [{ text: 'OK' }]
-        );
-      }
+    } catch {
+      // 401s are handled transparently by authedFetch (refresh → retry → sign out).
+      // Any remaining error here is a network/server failure.
+      Alert.alert(
+        'Connection error',
+        'Could not check your approval status. Please check your connection and try again.',
+        [{ text: 'OK' }]
+      );
     } finally {
       setChecking(false);
     }

@@ -6,11 +6,9 @@
  * BASE_URL resolves to the live backend.
  */
 
-// EXPO_PUBLIC_DOMAIN is a full origin (e.g. "https://mobiles.tangiko.com").
-const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
-const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
+import { authedFetch, BASE_URL } from '@/services/apiClient';
 
-if (!_origin) {
+if (!(process.env.EXPO_PUBLIC_DOMAIN ?? '')) {
   console.error(
     '[authApi] EXPO_PUBLIC_DOMAIN is not set — API calls will target ' +
     '"https://localhost/api" and fail on device. Set it in eas.json build.env.'
@@ -143,17 +141,14 @@ export async function verifyOtp(
 /** Save onboarding profile. Sets isOnboarded = true on the backend. */
 export async function saveProfile(
   input: SaveProfileInput,
-  accessToken: string
+  _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
 ): Promise<SaveProfileResult> {
   const url = `${BASE_URL}/user/profile`;
   console.log(`[authApi] POST ${url}`);
   try {
-    const res = await fetch(url, {
+    const res = await authedFetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${accessToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     if (!res.ok) {
@@ -170,17 +165,14 @@ export async function saveProfile(
 /** Update an already-onboarded user's profile (name, LGA, avatar). */
 export async function updateProfile(
   input: UpdateProfileInput,
-  accessToken: string
+  _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
 ): Promise<UpdateProfileResult> {
   const url = `${BASE_URL}/user/update-profile`;
   console.log(`[authApi] POST ${url}`);
   try {
-    const res = await fetch(url, {
+    const res = await authedFetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${accessToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     if (!res.ok) {
@@ -199,17 +191,14 @@ export async function updateProfile(
 /** Request an emergency on-ground interpreter dispatch. */
 export async function requestEmergencyInterpreter(
   input: { addressDetails?: string; latitude?: number; longitude?: number; situationDescription?: string },
-  accessToken: string
+  _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
 ): Promise<EmergencyRequestResult> {
   const url = `${BASE_URL}/emergency/request-interpreter`;
   console.log(`[authApi] POST ${url}`);
   try {
-    const res = await fetch(url, {
+    const res = await authedFetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${accessToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     if (!res.ok) {
@@ -239,13 +228,13 @@ export interface CurrentUserResult {
 }
 
 /** Fetch the current user's live profile (forces fresh isAdmin state). */
-export async function fetchCurrentUser(accessToken: string): Promise<CurrentUserResult> {
+export async function fetchCurrentUser(
+  _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
+): Promise<CurrentUserResult> {
   const url = `${BASE_URL}/user/me`;
   console.log(`[authApi] GET ${url}`);
   try {
-    const res = await fetch(url, {
-      headers: { 'Authorization': `Bearer ${accessToken}` },
-    });
+    const res = await authedFetch(url);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new Error((body as { error?: string }).error ?? 'Failed to fetch user');

@@ -20,8 +20,7 @@ import { useAuth } from '@/context/AuthContext';
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 
-const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
-const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
+import { authedFetch, BASE_URL } from '@/services/apiClient';
 
 export interface Contact {
   id:        string;
@@ -48,19 +47,17 @@ const ROLE_LABELS: Record<string, string> = {
   hearing_user:  'General / Hearing User',
 };
 
-async function fetchContacts(token: string): Promise<Contact[]> {
-  const res = await fetch(`${BASE_URL}/contacts`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+async function fetchContacts(_token: string): Promise<Contact[]> {
+  const res = await authedFetch(`${BASE_URL}/contacts`);
   if (!res.ok) throw new Error('Failed to load contacts');
   const data = await res.json();
   return data.contacts as Contact[];
 }
 
-async function addContact(phone: string, token: string): Promise<Contact> {
-  const res = await fetch(`${BASE_URL}/contacts/add`, {
+async function addContact(phone: string, _token: string): Promise<Contact> {
+  const res = await authedFetch(`${BASE_URL}/contacts/add`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phone }),
   });
   const data = await res.json();
@@ -68,10 +65,9 @@ async function addContact(phone: string, token: string): Promise<Contact> {
   return data.contact as Contact;
 }
 
-async function deleteContact(contactId: string, token: string): Promise<void> {
-  const res = await fetch(`${BASE_URL}/contacts/${contactId}`, {
+async function deleteContact(contactId: string, _token: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/contacts/${contactId}`, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error('Failed to delete contact');
 }
