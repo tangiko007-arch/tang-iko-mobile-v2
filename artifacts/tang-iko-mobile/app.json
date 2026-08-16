@@ -8,7 +8,7 @@
     "scheme": "tang-iko-mobile",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
-    "owner": "tangiko007",
+    "owner": "tangiko007s-team",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
@@ -69,7 +69,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "9f556913-ec52-4944-bab1-a3a6256ebc5d"
+        "projectId": "31195a10-e3b3-4090-8a21-3e12743a53f1"
       }
     }
   }
