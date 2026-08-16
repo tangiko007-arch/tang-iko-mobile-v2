@@ -17,7 +17,7 @@ import { useAuth } from '@/context/AuthContext';
 export default function PendingApprovalScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { session, signOut } = useAuth();
+  const { session, signOut, saveSession } = useAuth();
   const [checking, setChecking] = useState(false);
 
   const topPad = Platform.OS === 'web' ? 67 : insets.top;

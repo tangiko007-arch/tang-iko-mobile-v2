@@ -1,0 +1,335 @@
+# TANG FIX-001 — CLEAN TYPESCRIPT BASELINE
+
+## OBJECTIVE
+
+Fix ONLY the two existing TypeScript errors identified in the project audit.
+
+This is a **surgical repair task**.
+
+Do NOT redesign, refactor, upgrade, install packages, change architecture, modify the database, change APIs, change authentication behaviour, or touch unrelated files.
+
+---
+
+# CURRENT VERIFIED ERRORS
+
+The audit identified exactly these two TypeScript errors:
+
+### Error 1
+
+File:
+
+```text
+artifacts/tang-iko-mobile/app/auth/pending-approval.tsx
+```
+
+Current error:
+
+```text
+TS2304: Cannot find name 'saveSession'
+```
+
+### Error 2
+
+File:
+
+```text
+artifacts/tang-iko-mobile/app/book-interpreter.tsx
+```
+
+Current error:
+
+```text
+TS2345: "/(tabs)/" is not assignable to the Expo Router typed route union
+```
+
+---
+
+# PART A — FIX pending-approval.tsx
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/auth/pending-approval.tsx
+```
+
+and:
+
+```text
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+```
+
+Determine the correct existing AuthContext method for updating/persisting the session.
+
+The audit indicates that `saveSession` is referenced in `pending-approval.tsx` but is not currently in scope.
+
+Use the **existing AuthContext architecture**.
+
+Do NOT create a second authentication/session system.
+
+Do NOT duplicate auth storage logic.
+
+Do NOT redesign the pending-approval workflow in this task.
+
+Do NOT implement the real "Check Status" backend refresh yet — that belongs to a later fix.
+
+For FIX-001, only repair the TypeScript/scoping problem in the safest way consistent with the existing AuthContext API.
+
+If `saveSession` is already exposed by `useAuth()`, correctly obtain it from the existing context.
+
+If the existing context uses a differently named equivalent function, use that existing function instead.
+
+Do not introduce unnecessary new functions.
+
+---
+
+# PART B — FIX book-interpreter.tsx
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/book-interpreter.tsx
+```
+
+Locate the invalid navigation:
+
+```typescript
+router.replace("/(tabs)/")
+```
+
+Replace it with the correct existing typed Expo Router route that sends the user to the main dashboard/home screen.
+
+Prefer the canonical application route already used elsewhere in the project.
+
+Likely possibilities include:
+
+```typescript
+router.replace("/")
+```
+
+or another existing typed route.
+
+Do NOT guess blindly.
+
+Inspect the current Expo Router structure and use the canonical working dashboard route already used elsewhere.
+
+Do NOT change booking flow, UI, APIs, form logic, confirmation screens, dates, interpreter selection, or styling.
+
+---
+
+# FILES ALLOWED TO CHANGE
+
+Prefer changing ONLY:
+
+```text
+artifacts/tang-iko-mobile/app/auth/pending-approval.tsx
+
+artifacts/tang-iko-mobile/app/book-interpreter.tsx
+```
+
+If another file absolutely must change to resolve a genuine typing issue, explain why BEFORE including it in the final report.
+
+Do NOT modify other files unnecessarily.
+
+---
+
+# ABSOLUTELY DO NOT TOUCH
+
+Do not modify:
+
+* package.json
+* pnpm-lock.yaml
+* app.json
+* eas.json
+* Expo SDK
+* React Native version
+* Expo Router version
+* database schema
+* database tables
+* API server
+* LiveKit
+* Twilio
+* JWT implementation
+* profile saving
+* interpreter approval backend
+* admin system
+* emergency dispatch
+* contacts
+* call history
+* mock data
+* UI design
+* theme system
+* EAS Update configuration
+
+Those belong to later repair tasks.
+
+---
+
+# VALIDATION
+
+After making the two surgical fixes, run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+from the correct mobile project context.
+
+Expected result:
+
+```text
+0 TypeScript errors
+```
+
+Then run:
+
+```bash
+npx expo-doctor
+```
+
+Expected result:
+
+```text
+18/18 checks passed
+```
+
+or equivalent success with no new Expo compatibility problems.
+
+If either command introduces new errors, investigate ONLY whether your two changes caused them.
+
+Do not begin fixing unrelated pre-existing issues.
+
+---
+
+# BASIC BEHAVIOUR CHECK
+
+Verify that:
+
+1. App still boots.
+2. Authentication screens still load.
+3. Pending Approval screen still renders.
+4. Booking screen still renders.
+5. Booking confirmation can still navigate to the application's canonical main/home dashboard route.
+6. No screen design has changed.
+7. No API behaviour has changed.
+8. No dependency has changed.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-001 passes ONLY if:
+
+* `TS2304 Cannot find name 'saveSession'` is gone.
+* Invalid `"/(tabs)/"` routing TypeScript error is gone.
+* `tsc --noEmit` reports zero errors.
+* `expo-doctor` still passes.
+* No packages were installed.
+* No dependencies were changed.
+* No backend files were changed.
+* No database changes occurred.
+* No UI redesign occurred.
+* No unrelated files were modified.
+
+---
+
+# FINAL REPORT FORMAT
+
+When finished, report exactly:
+
+## TANG FIX-001 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+List every changed file.
+
+### Error 1
+
+Explain exactly how the `saveSession` issue was corrected.
+
+### Error 2
+
+State the exact canonical route used instead of `"/(tabs)/"`.
+
+### TypeScript
+
+Report the exact result of:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+### Expo Doctor
+
+Report the exact result of:
+
+```bash
+npx expo-doctor
+```
+
+### Behaviour Verification
+
+Report whether:
+
+* app boots
+* Pending Approval renders
+* Booking screen renders
+* navigation works
+
+### Dependency Changes
+
+Must say:
+
+```text
+None
+```
+
+unless something unexpected happened.
+
+### Backend Changes
+
+Must say:
+
+```text
+None
+```
+
+### Database Changes
+
+Must say:
+
+```text
+None
+```
+
+### Remaining Issues
+
+Mention issues observed but DO NOT fix them.
+
+---
+
+# STOP CONDITION
+
+Once the two errors are fixed and validation is complete:
+
+**STOP.**
+
+Do not continue into:
+
+* profile saving
+* profile editing
+* interpreter approval
+* admin repairs
+* database repairs
+* LiveKit
+* calling
+* captions
+* emergency dispatch
+* booking availability
+* call history
+* token refresh
+
+Those will be separate controlled tasks.

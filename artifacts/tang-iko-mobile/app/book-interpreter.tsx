@@ -477,7 +477,7 @@ export default function BookInterpreterScreen() {
     return (
       <ConfirmationOverlay
         result={confirmation}
-        onDone={() => router.replace('/(tabs)/')}
+        onDone={() => router.replace('/(tabs)')}
         colors={colors}
       />
     );
