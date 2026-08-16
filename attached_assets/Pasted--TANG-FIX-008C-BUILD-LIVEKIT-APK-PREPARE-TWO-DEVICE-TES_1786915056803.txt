@@ -1,0 +1,408 @@
+# TANG FIX-008C — BUILD LIVEKIT APK + PREPARE TWO-DEVICE TEST
+
+## OBJECTIVE
+
+Build the first Android APK that contains the real LiveKit/WebRTC native runtime added in FIX-008.
+
+Do NOT add features.
+
+Do NOT modify call logic unless the build exposes a genuine compile/native configuration blocker.
+
+This is primarily a build + verification task.
+
+---
+
+# PART 1 — BACKEND PRODUCTION DEPLOYMENT
+
+Before the APK test, make sure the production backend running at:
+
+```text
+https://mobiles.tangiko.com
+```
+
+contains the latest:
+
+```text
+FIX-007 call lifecycle
+FIX-008 secured /api/calls/token
+FIX-008A contacts UUID correction
+FIX-006 token refresh
+```
+
+Republish the API server if these changes are not already live.
+
+After publish verify:
+
+```text
+GET  /api/healthz                           → 200
+POST /api/calls                             → 401 without auth
+POST /api/calls/token                       → 401 without auth
+GET  /api/calls/history                     → 401 without auth
+GET  /api/contacts                          → 401 without auth
+POST /api/auth/refresh                      → 400/401 without valid refresh token
+```
+
+No relevant endpoint should return a routing 404.
+
+---
+
+# PART 2 — VERSION CHECK
+
+Inspect:
+
+```text
+app.json
+```
+
+Report current:
+
+```text
+version
+versionCode
+```
+
+If the current APK versionCode has already been incremented appropriately for the LiveKit build, do not change it.
+
+If a new APK build requires a higher Android `versionCode` than the last installed/released build, increment only the versionCode using the existing project convention.
+
+Do not change package/application identity.
+
+---
+
+# PART 3 — BUILD
+
+From the mobile project, run the configured EAS preview build:
+
+```bash
+eas build -p android --profile preview
+```
+
+Use the existing Expo project and credentials.
+
+Do not create a new Expo project.
+
+Do not switch owner/team.
+
+Do not remove LiveKit.
+
+---
+
+# PART 4 — BUILD MUST INCLUDE
+
+Verify the generated native build contains:
+
+```text
+@livekit/react-native
+@livekit/react-native-webrtc
+livekit-client
+```
+
+and the Android permissions required for:
+
+```text
+CAMERA
+RECORD_AUDIO
+INTERNET
+MODIFY_AUDIO_SETTINGS
+BLUETOOTH
+BLUETOOTH_CONNECT
+BLUETOOTH_SCAN
+```
+
+Do not add unrelated permissions.
+
+---
+
+# PART 5 — BUILD HEALTH
+
+Before/while building run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+or equivalent clean result.
+
+---
+
+# PART 6 — APK RESULT
+
+When EAS build finishes, report:
+
+* Build status
+* Build ID
+* App version
+* versionCode
+* APK artifact available: YES/NO
+
+Do not modify code after a successful build.
+
+---
+
+# PART 7 — DO NOT CLAIM MEDIA PASS
+
+Do NOT claim:
+
+```text
+Audio works
+Video works
+```
+
+just because the APK compiled.
+
+Those require two physical-device tests.
+
+Report them as:
+
+```text
+DEVICE TEST PENDING
+```
+
+until completed.
+
+---
+
+# PART 8 — TWO-DEVICE TEST PREPARATION
+
+Prepare the following exact test sequence for two Android phones.
+
+## DEVICE A
+
+Real user A.
+
+## DEVICE B
+
+Real user B.
+
+Both must:
+
+```text
+run the new LiveKit-enabled APK
+be logged in
+point to https://mobiles.tangiko.com
+have microphone permission
+have camera permission for video test
+```
+
+A and B must be two different registered users.
+
+---
+
+# PART 9 — AUDIO DEVICE TEST
+
+On Device A:
+
+```text
+Open Contacts
+→ select User B
+→ tap Audio Call
+```
+
+Verify backend creates:
+
+```text
+call_type = audio
+A = joined
+B = invited
+```
+
+Because FCM incoming-call delivery is NOT implemented yet, use a controlled development/manual mechanism to get Device B into the SAME existing callId.
+
+IMPORTANT:
+
+Do NOT create a second call for Device B.
+
+Device B must join the exact call created by Device A.
+
+Then on Device B:
+
+```text
+accept existing call
+→ same callId
+→ obtain own authorized LiveKit token
+→ join same LiveKit room
+```
+
+Verify:
+
+```text
+A hears B
+B hears A
+```
+
+Then test:
+
+```text
+A mute
+→ B cannot hear A
+
+A unmute
+→ B hears A again
+```
+
+End/leave and verify media tracks release.
+
+---
+
+# PART 10 — VIDEO DEVICE TEST
+
+Create a fresh real video call.
+
+Both devices join the SAME real callId.
+
+Verify:
+
+```text
+A sees B
+B sees A
+A hears B
+B hears A
+```
+
+Then verify:
+
+```text
+camera off/on
+mute/unmute
+front/back camera if implemented
+```
+
+End call and verify camera/microphone are released.
+
+---
+
+# PART 11 — IF TEST FAILS
+
+If audio/video fails, record:
+
+* which device
+* exact step
+* exact on-screen error
+* Metro/native log
+* API response status
+* LiveKit connection state
+* whether token request succeeded
+* whether both devices used same callId
+* whether both received same roomName
+* whether permissions were granted
+
+Do NOT perform broad refactors.
+
+Stop and report the evidence so the next fix can target the exact failure.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-008C BUILD passes if:
+
+1. Backend latest code is deployed.
+2. Native EAS Android build succeeds.
+3. APK contains LiveKit/WebRTC native modules.
+4. TypeScript is clean.
+5. Expo Doctor passes.
+6. APK is installable on Android.
+7. No unrelated feature changes occur.
+
+FIX-008 overall is only COMPLETE after:
+
+```text
+A hears B
+B hears A
+A sees B
+B sees A
+```
+
+on two real Android devices.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-008C RESULT
+
+### Status
+
+BUILD PASS / BUILD FAIL
+
+### Backend Deployment
+
+State whether latest backend is live.
+
+### Production API Checks
+
+List status codes.
+
+### App Version
+
+Exact value.
+
+### versionCode
+
+Exact value.
+
+### Build ID
+
+Exact value.
+
+### APK
+
+Available / unavailable.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Native LiveKit Packages
+
+Confirm included.
+
+### Android Permissions
+
+Confirm relevant permissions.
+
+### Two-Device Audio
+
+DEVICE TEST PENDING / PASS / FAIL
+
+### Two-Device Video
+
+DEVICE TEST PENDING / PASS / FAIL
+
+### NEW APK REQUIRED
+
+YES
+
+### EAS Update
+
+Not sufficient for pre-FIX-008 APKs.
+
+### Code Changes
+
+Exact list or None.
+
+STOP.
