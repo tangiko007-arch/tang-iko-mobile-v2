@@ -1,0 +1,529 @@
+# TANG FIX-002A — REPAIR PRODUCTION API ROUTING
+
+## OBJECTIVE
+
+Investigate and repair the production deployment issue where the live backend:
+
+```text
+https://mobiles.tangiko.com
+```
+
+has reportedly returned HTTP 404 for existing API routes including:
+
+```text
+POST /api/user/profile
+GET  /api/user/me
+POST /api/user/update-profile
+```
+
+The local development API already exposes these routes correctly.
+
+This task must determine why the production deployment is not exposing the same API router and repair ONLY that deployment/routing problem.
+
+---
+
+# CRITICAL RULE
+
+Do NOT change profile behaviour.
+
+Do NOT redesign API routes.
+
+Do NOT rename endpoints.
+
+Do NOT modify mobile UI.
+
+Do NOT work on LiveKit.
+
+Do NOT work on interpreter approval.
+
+Do NOT change the database schema.
+
+The objective is:
+
+```text
+Local working API
+=
+Production working API
+```
+
+for the existing routes.
+
+---
+
+# PART 1 — VERIFY CURRENT PRODUCTION STATE
+
+Test:
+
+```text
+GET https://mobiles.tangiko.com/api/health
+```
+
+Record:
+
+* HTTP status
+* response body
+
+Then test:
+
+```text
+GET https://mobiles.tangiko.com/api/user/me
+```
+
+without authentication.
+
+Expected result if the route exists:
+
+```text
+401 Unauthorized
+```
+
+A `401` means routing is working and authentication is blocking access correctly.
+
+A `404` means the route is not mounted or the wrong production artifact/service is receiving the request.
+
+Also safely verify:
+
+```text
+POST https://mobiles.tangiko.com/api/user/profile
+POST https://mobiles.tangiko.com/api/user/update-profile
+```
+
+without a valid token.
+
+Expected:
+
+```text
+401
+```
+
+NOT:
+
+```text
+404
+```
+
+Do not use a real user's profile data for these unauthenticated checks.
+
+---
+
+# PART 2 — INSPECT PRODUCTION SERVER ENTRY POINT
+
+Inspect:
+
+```text
+artifacts/api-server/src/index.ts
+artifacts/api-server/src/app.ts
+```
+
+Determine:
+
+* Which Express application is actually started
+* Which port it binds to
+* Whether `/api/user` router is mounted
+* Whether `/api/auth` is mounted
+* Whether `/api/contacts` is mounted
+* Whether `/api/bookings` is mounted
+* Whether `/api/calls` is mounted
+* Whether `/api/admin` is mounted
+* Whether `/api/health` is mounted
+
+Do not modify route names unless the existing application contains an actual mounting mistake.
+
+---
+
+# PART 3 — INSPECT REPLIT DEPLOYMENT
+
+Determine exactly which Replit artifact/workflow/deployment serves:
+
+```text
+https://mobiles.tangiko.com
+```
+
+Confirm that the production domain is attached to the **API server**, not accidentally to:
+
+* the Expo web app
+* a stale deployment
+* the mockup sandbox
+* another Replit artifact
+
+The monorepo contains multiple artifacts.
+
+Verify which artifact currently receives HTTP requests for `mobiles.tangiko.com`.
+
+---
+
+# PART 4 — CHECK START COMMAND
+
+Inspect the production deployment command.
+
+It must start the real Express API server from:
+
+```text
+artifacts/api-server
+```
+
+and not the Expo frontend.
+
+Confirm that the production process uses the correct workspace package.
+
+Compare against the known development workflow:
+
+```text
+pnpm --filter @workspace/api-server run dev
+```
+
+Determine the proper production command already defined in the API server package.
+
+Do not invent a new architecture if a correct production script already exists.
+
+---
+
+# PART 5 — CHECK DOMAIN / PROXY CONFIGURATION
+
+Inspect whether Replit is:
+
+* proxying `/api/*` correctly
+* rewriting requests
+* stripping `/api`
+* serving a frontend fallback before Express handles `/api`
+* routing the custom domain to the wrong port/service
+
+If there is a frontend catch-all such as:
+
+```text
+*
+```
+
+or SPA fallback, verify that it does not swallow `/api/*`.
+
+API routes must reach Express before any frontend fallback.
+
+---
+
+# PART 6 — VERIFY ROUTER REGISTRATION
+
+Inspect:
+
+```text
+artifacts/api-server/src/app.ts
+```
+
+Confirm the actual registered paths.
+
+For example, verify whether the code resembles:
+
+```typescript
+app.use('/api/user', userRouter)
+```
+
+and that `userRouter` actually contains:
+
+```text
+GET /me
+POST /profile
+POST /update-profile
+```
+
+Do not duplicate routes to hide the underlying deployment problem.
+
+---
+
+# PART 7 — DEPLOYMENT VERSION
+
+Determine whether production is running an old/stale deployment.
+
+Compare:
+
+* current Git/workspace code
+* currently deployed build/version
+* deployment logs/start timestamp where available
+
+If production simply needs redeployment using the existing correct API code, do that rather than modifying application source unnecessarily.
+
+---
+
+# PART 8 — DO NOT EXPOSE SECRETS
+
+Never print values for:
+
+* JWT_SECRET
+* TWILIO_AUTH_TOKEN
+* LIVEKIT_API_SECRET
+* database credentials
+* session secrets
+
+Environment variable names and presence/absence may be reported.
+
+---
+
+# PART 9 — PRODUCTION VERIFICATION
+
+After the repair/deployment, verify:
+
+### Health
+
+```text
+GET /api/health
+```
+
+Expected:
+
+```text
+200
+```
+
+### Protected profile route
+
+```text
+GET /api/user/me
+```
+
+without token.
+
+Expected:
+
+```text
+401
+```
+
+NOT `404`.
+
+### Profile save
+
+```text
+POST /api/user/profile
+```
+
+without token.
+
+Expected:
+
+```text
+401
+```
+
+NOT `404`.
+
+### Profile update
+
+```text
+POST /api/user/update-profile
+```
+
+without token.
+
+Expected:
+
+```text
+401
+```
+
+NOT `404`.
+
+Then, using an authorized safe test account, verify:
+
+```text
+GET /api/user/me
+```
+
+returns:
+
+```text
+200
+```
+
+with that user's database-backed profile.
+
+Do not expose the access token in the final report.
+
+---
+
+# PART 10 — REGRESSION CHECKS
+
+Verify that these existing production routes still respond correctly:
+
+```text
+/api/auth/*
+/api/contacts/*
+/api/bookings/*
+/api/interpreters/*
+/api/emergency/*
+/api/calls/*
+/api/admin/*
+```
+
+For protected endpoints, `401` without authentication is acceptable and proves the route exists.
+
+The goal is to make sure fixing `/api/user/*` did not break other routers.
+
+---
+
+# ALLOWED CHANGES
+
+Only change files/configuration that are genuinely responsible for the production routing/deployment problem.
+
+Possible areas include:
+
+```text
+artifacts/api-server/src/app.ts
+artifacts/api-server/src/index.ts
+artifacts/api-server/package.json
+Replit deployment/workflow configuration
+custom domain/service routing configuration
+```
+
+Do NOT touch mobile source unless investigation proves the mobile app is calling an incorrect URL.
+
+If mobile source must change, STOP and report the evidence first rather than modifying it automatically.
+
+---
+
+# VALIDATION
+
+Backend must start successfully.
+
+Then run mobile validation without modifying it:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+and:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-002A passes only when:
+
+1. `https://mobiles.tangiko.com/api/health` works.
+2. `/api/user/me` exists in production.
+3. `/api/user/profile` exists in production.
+4. `/api/user/update-profile` exists in production.
+5. Protected routes return `401`, not `404`, when unauthenticated.
+6. Authenticated `/api/user/me` successfully reads the real PostgreSQL user.
+7. No database schema changes occurred.
+8. No mobile UI changes occurred.
+9. No dependency upgrades occurred.
+10. Other API routers remain available.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-002A RESULT
+
+### Status
+
+PASS / FAIL
+
+### Root Cause
+
+Explain exactly why production returned 404.
+
+### Production Service
+
+State which artifact/service now serves `mobiles.tangiko.com`.
+
+### Files / Configuration Changed
+
+List everything changed.
+
+### Deployment Change
+
+Explain whether production was redeployed or routing configuration changed.
+
+### API Verification
+
+Report status codes for:
+
+```text
+GET /api/health
+GET /api/user/me
+POST /api/user/profile
+POST /api/user/update-profile
+```
+
+Do not include tokens.
+
+### Other Router Verification
+
+Report whether auth, contacts, bookings, interpreters, emergency, calls, and admin routes remain mounted.
+
+### Database Changes
+
+Must state:
+
+```text
+None
+```
+
+### Mobile Changes
+
+Must state:
+
+```text
+None
+```
+
+unless investigation proved otherwise.
+
+### Dependencies
+
+Must state:
+
+```text
+None
+```
+
+unless unexpected.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Remaining Issues
+
+Report but DO NOT fix them.
+
+---
+
+# STOP CONDITION
+
+Once production routing is repaired and verified:
+
+STOP.
+
+Do not begin Edit Profile.
+
+Do not fix Pending Approval.
+
+Do not touch LiveKit.
+
+The next task will be:
+
+```text
+TANG FIX-003 — REAL EDIT PROFILE + DATABASE PERSISTENCE
+```
