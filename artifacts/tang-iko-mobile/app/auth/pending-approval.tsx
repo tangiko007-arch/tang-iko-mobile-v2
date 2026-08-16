@@ -13,6 +13,7 @@ import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
+import { fetchCurrentUser } from '@/services/authApi';
 
 export default function PendingApprovalScreen() {
   const colors = useColors();
@@ -24,40 +25,65 @@ export default function PendingApprovalScreen() {
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
   const handleCheckStatus = async () => {
+    if (checking || !session?.accessToken) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setChecking(true);
-    await new Promise((r) => setTimeout(r, 1400));
-    setChecking(false);
+    try {
+      const fresh = await fetchCurrentUser(session.accessToken);
+      const status = fresh.approvalStatus;
 
-    if (__DEV__) {
-      // Dev shortcut: simulate admin approval so you can test the redirect flow.
-      Alert.alert(
-        '🛠 Dev Mode',
-        'Simulate approval to test the redirect to the interpreter dashboard?',
-        [
-          { text: 'Stay pending', style: 'cancel' },
-          {
-            text: 'Simulate Approve',
-            onPress: async () => {
-              if (!session) return;
-              await saveSession({
-                ...session,
-                user: { ...session.user, approvalStatus: 'approved' },
-              });
-              // AuthGate will pick up the new status and redirect to /(tabs)
-            },
+      if (status === 'approved') {
+        // Merge authoritative backend user into session; tokens preserved via spread
+        await saveSession({
+          ...session,
+          user: {
+            ...session.user,
+            fullName:       fresh.fullName       ?? session.user.fullName,
+            lga:            fresh.lga            ?? session.user.lga,
+            state:          fresh.state          ?? session.user.state,
+            avatarUrl:      fresh.avatarUrl      ?? session.user.avatarUrl,
+            role:           (fresh.role as any)  ?? session.user.role,
+            approvalStatus: 'approved',
+            isAdmin:        fresh.isAdmin        ?? session.user.isAdmin,
           },
-        ]
-      );
-      return;
+        });
+        // AuthGate observes the updated approvalStatus and routes to /(tabs)
+      } else if (status === 'pending_approval') {
+        Alert.alert(
+          'Still under review',
+          'Your application is still under review. Please check again later.',
+          [{ text: 'OK' }]
+        );
+      } else if (status === 'rejected') {
+        Alert.alert(
+          'Application not approved',
+          'Your interpreter application was not approved. Please contact support if you believe this is an error.',
+          [{ text: 'OK' }]
+        );
+      } else {
+        console.warn('[pending-approval] unexpected approvalStatus:', status);
+        Alert.alert(
+          'Status unavailable',
+          'We could not determine your application status. Please try again later.',
+          [{ text: 'OK' }]
+        );
+      }
+    } catch (err: any) {
+      const msg: string = err?.message ?? '';
+      if (msg.toLowerCase().includes('unauthorized')) {
+        Alert.alert('Session expired', 'Please sign in again.', [
+          { text: 'OK', onPress: () => signOut() },
+        ]);
+      } else {
+        Alert.alert(
+          'Connection error',
+          'Could not check your approval status. Please check your connection and try again.',
+          [{ text: 'OK' }]
+        );
+      }
+    } finally {
+      setChecking(false);
     }
-
-    // Production: call GET /api/auth/me to check current status
-    Alert.alert(
-      'Still pending',
-      'Your application is under review. You will be notified once approved.',
-      [{ text: 'OK' }]
-    );
   };
 
   const handleSignOut = () => {

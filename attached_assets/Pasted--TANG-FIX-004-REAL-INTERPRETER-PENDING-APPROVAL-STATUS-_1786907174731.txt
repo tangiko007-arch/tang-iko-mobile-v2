@@ -1,0 +1,542 @@
+# TANG FIX-004 — REAL INTERPRETER PENDING APPROVAL STATUS REFRESH
+
+## OBJECTIVE
+
+Make the Interpreter Pending Approval screen fully real.
+
+Currently, the "Check Status" button does not actually check the backend in production.
+
+Fix it so that:
+
+```text
+Interpreter registration
+→ database status = pending_approval
+→ Pending Approval screen
+→ Admin approves interpreter in database
+→ Interpreter taps Check Status
+→ GET /api/user/me
+→ backend returns approvalStatus = approved
+→ local session updates
+→ user enters main app
+```
+
+No app restart should be required.
+
+---
+
+# CURRENT KNOWN PROBLEM
+
+File:
+
+```text
+artifacts/tang-iko-mobile/app/auth/pending-approval.tsx
+```
+
+The production path currently displays a static Alert instead of re-fetching the user from the backend.
+
+The screen already has access to:
+
+```text
+session
+saveSession
+signOut
+```
+
+through `useAuth()`.
+
+FIX-001 already repaired the missing `saveSession` reference.
+
+Do not redesign this screen.
+
+---
+
+# PART 1 — INSPECT EXISTING FLOW
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/auth/pending-approval.tsx
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+```
+
+Determine the existing function used to call:
+
+```text
+GET /api/user/me
+```
+
+Prefer using the existing API helper.
+
+Do NOT create a duplicate fetch implementation if `fetchCurrentUser()` or equivalent already exists.
+
+---
+
+# PART 2 — REAL CHECK STATUS
+
+Replace the fake production Alert with a real API request.
+
+Required flow:
+
+```text
+User taps Check Status
+        ↓
+set checking/loading state
+        ↓
+GET /api/user/me using current access token
+        ↓
+Backend reads PostgreSQL
+        ↓
+Return current user
+```
+
+Then handle the status from the backend response.
+
+---
+
+# PART 3 — APPROVED INTERPRETER
+
+If backend returns:
+
+```text
+role = interpreter
+approvalStatus = approved
+```
+
+then:
+
+1. Update the existing authenticated session using the authoritative backend user response.
+2. Preserve accessToken and refreshToken.
+3. Persist the updated session using `saveSession`.
+4. Navigate/release the user to the canonical main tabs/dashboard.
+
+Do not use local assumptions.
+
+The backend response must be authoritative.
+
+---
+
+# PART 4 — STILL PENDING
+
+If backend returns:
+
+```text
+approvalStatus = pending_approval
+```
+
+then:
+
+* keep user on Pending Approval
+* stop loading state
+* show a friendly message such as:
+
+```text
+Your application is still under review. Please check again later.
+```
+
+Do not navigate.
+
+Do not change database status.
+
+---
+
+# PART 5 — REJECTED
+
+If backend returns:
+
+```text
+approvalStatus = rejected
+```
+
+then show a clear user-facing message.
+
+Example:
+
+```text
+Your interpreter application was not approved. Please contact support if you believe this is an error.
+```
+
+Stay on the Pending Approval screen unless the existing product flow specifies otherwise.
+
+Do not invent a new appeal system.
+
+---
+
+# PART 6 — OTHER STATUS VALUES
+
+Inspect the actual current backend enum/status values.
+
+Use only statuses already supported by the project.
+
+Do not invent new database values.
+
+If an unexpected value is returned:
+
+* log it safely
+* show a generic message
+* do not navigate incorrectly
+
+---
+
+# PART 7 — API FAILURE
+
+If:
+
+```text
+GET /api/user/me
+```
+
+fails due to network/server error:
+
+* stop loading
+* remain on the screen
+* show:
+
+```text
+Could not check your approval status. Please check your connection and try again.
+```
+
+Do not alter the local approval state.
+
+---
+
+# PART 8 — 401 / EXPIRED SESSION
+
+If the API returns Unauthorized because the current access token is invalid or expired:
+
+Use the project's existing auth behaviour.
+
+Do not implement token refresh in FIX-004.
+
+Do not silently pretend the user is still authenticated.
+
+If current architecture already signs out on explicit auth failure, use it.
+
+Otherwise show an appropriate session-expired message and route back to login using the existing auth architecture.
+
+Do not create new refresh-token logic here.
+
+Token refresh will be a later controlled fix.
+
+---
+
+# PART 9 — SESSION MERGE
+
+When updating the session after the backend response, preserve:
+
+```text
+accessToken
+refreshToken
+```
+
+and replace user/profile fields with backend-authoritative values.
+
+Example principle:
+
+```typescript
+await saveSession({
+  ...session,
+  user: {
+    ...session.user,
+    ...confirmedBackendUser
+  }
+});
+```
+
+Adapt to the actual SessionUser shape.
+
+Do not overwrite tokens with undefined.
+
+Do not allow client state to override backend approval status.
+
+---
+
+# PART 10 — NO CLIENT SELF-APPROVAL
+
+Verify that no mobile code can perform:
+
+```text
+approvalStatus = approved
+```
+
+locally and bypass the backend.
+
+The only accepted path is:
+
+```text
+Admin backend updates DB
+→ /api/user/me returns approved
+→ mobile reflects approved status
+```
+
+The Pending Approval screen must never manufacture an approval state.
+
+---
+
+# PART 11 — REMOVE DEV FAKE APPROVAL
+
+Inspect whether the screen contains a development-only shortcut that simulates approval.
+
+If there is a button/branch that artificially sets the interpreter to approved in `__DEV__`, remove or disable that self-approval shortcut if it could interfere with realistic testing.
+
+Do NOT remove harmless development logging.
+
+We want development and production to test the same real approval path.
+
+---
+
+# PART 12 — LOADING UX
+
+While Check Status is running:
+
+* disable repeated presses
+* show the existing loading indicator/spinner if present
+* prevent duplicate concurrent requests
+
+Do not redesign the button.
+
+---
+
+# ALLOWED FILES
+
+Prefer changes only in:
+
+```text
+artifacts/tang-iko-mobile/app/auth/pending-approval.tsx
+```
+
+Only modify:
+
+```text
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/tang-iko-mobile/context/AuthContext.tsx
+```
+
+if the required existing helper/session operation is genuinely missing.
+
+Do not touch backend unless investigation proves `/api/user/me` does not return the needed approval status.
+
+The audit and previous fixes indicate that it already does.
+
+---
+
+# DO NOT TOUCH
+
+Do NOT modify:
+
+* admin approval screen
+* LiveKit
+* calls
+* captions
+* call history
+* emergency dispatch
+* contacts
+* bookings
+* profile editing
+* role selection
+* package.json
+* pnpm-lock.yaml
+* app.json
+* eas.json
+* Expo SDK
+* React Native
+* database schema
+* migrations
+
+---
+
+# TEST SCENARIOS
+
+Test these three states using safe test data.
+
+## TEST A — Pending
+
+Database:
+
+```text
+approval_status = pending_approval
+```
+
+Expected:
+
+```text
+Check Status
+→ API 200
+→ remains on screen
+→ "still under review"
+```
+
+## TEST B — Approved
+
+Database:
+
+```text
+approval_status = approved
+```
+
+Expected:
+
+```text
+Check Status
+→ API 200
+→ session updated
+→ main dashboard
+```
+
+No app restart.
+
+## TEST C — Rejected
+
+Database:
+
+```text
+approval_status = rejected
+```
+
+Expected:
+
+```text
+Check Status
+→ API 200
+→ remains on screen
+→ rejection message
+```
+
+Restore safe test state afterwards.
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+No dependencies should change.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-004 passes only if:
+
+1. Check Status calls the real `/api/user/me`.
+2. Status comes from PostgreSQL.
+3. Pending user stays pending.
+4. Approved interpreter enters the app without restart.
+5. Rejected user receives correct feedback.
+6. API/network failure does not alter local approval.
+7. Session uses backend-authoritative approval status.
+8. Tokens are preserved.
+9. Client cannot self-approve.
+10. Fake dev approval path is removed or neutralized.
+11. TypeScript remains zero-error.
+12. Expo Doctor remains healthy.
+13. No dependency changes.
+14. No unrelated files/features changed.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-004 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+Exact list.
+
+### Previous Behaviour
+
+Explain the fake/static status behaviour.
+
+### New Check Status Flow
+
+Explain the real API/database flow.
+
+### Pending Test
+
+Result.
+
+### Approved Test
+
+Result.
+
+### Rejected Test
+
+Result.
+
+### Session Update
+
+Explain how backend user data is merged while tokens are preserved.
+
+### Self-Approval Protection
+
+Confirm mobile cannot approve itself.
+
+### Dev Shortcut
+
+State whether the fake dev approval path existed and what was done.
+
+### API Failure Test
+
+Result.
+
+### TypeScript
+
+Exact result.
+
+### Expo Doctor
+
+Exact result.
+
+### Dependencies
+
+None / unexpected list.
+
+### Backend Changes
+
+None / exact list.
+
+### Database Schema Changes
+
+None.
+
+### New APK Required
+
+NO.
+
+### EAS Update Required
+
+YES — because mobile TypeScript/JavaScript behaviour changed.
+
+### Remaining Issues
+
+Report only. Do not fix.
+
+STOP after FIX-004.
