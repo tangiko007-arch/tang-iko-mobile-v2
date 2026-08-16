@@ -1,0 +1,227 @@
+# TANG FIX-008D — REPUBLISH BACKEND + VERIFY LIVE CALL APIs
+
+## OBJECTIVE
+
+The Android LiveKit APK has already built successfully.
+
+The only current blocker to real two-device testing is that production at:
+
+```text
+https://mobiles.tangiko.com
+```
+
+is running a stale API deployment.
+
+Republish the current API server source and verify the required FIX-006/FIX-007/FIX-008/FIX-008A endpoints are live.
+
+DO NOT modify code.
+
+---
+
+# STEP 1 — REPUBLISH
+
+Publish the current API server deployment using the existing Replit deployment.
+
+The deployment must include the current source from:
+
+```text
+artifacts/api-server
+```
+
+Do not publish the Expo/mobile artifact in place of the API server.
+
+---
+
+# STEP 2 — VERIFY PRODUCTION ROUTES
+
+After Publish completes, test:
+
+```text
+GET  https://mobiles.tangiko.com/api/healthz
+POST https://mobiles.tangiko.com/api/calls
+GET  https://mobiles.tangiko.com/api/calls/history
+POST https://mobiles.tangiko.com/api/calls/token
+GET  https://mobiles.tangiko.com/api/contacts
+POST https://mobiles.tangiko.com/api/auth/refresh
+```
+
+Test protected endpoints without credentials where appropriate.
+
+Expected:
+
+```text
+GET  /api/healthz            → 200
+
+POST /api/calls              → 401
+GET  /api/calls/history      → 401
+POST /api/calls/token        → 401
+GET  /api/contacts           → 401
+
+POST /api/auth/refresh       → 400 or 401
+```
+
+The critical rule is:
+
+```text
+NONE OF THESE ROUTES MAY RETURN ROUTING 404.
+```
+
+---
+
+# STEP 3 — VERIFY CALL TOKEN SECURITY
+
+Confirm:
+
+```text
+POST /api/calls/token
+```
+
+without JWT returns:
+
+```text
+401
+```
+
+not the old 400 behaviour from the stale deployment.
+
+This proves the secured FIX-008 token route is live.
+
+---
+
+# STEP 4 — VERIFY DATABASE CALL ROUTES
+
+Using safe authenticated development/test credentials if available:
+
+Create a real call:
+
+```text
+POST /api/calls
+```
+
+Expected:
+
+```text
+201
+```
+
+Then verify:
+
+```text
+GET /api/calls/:callId
+GET /api/calls/history
+```
+
+return the real PostgreSQL-backed call.
+
+Do not expose JWTs in the report.
+
+---
+
+# STEP 5 — VERIFY REFRESH ENDPOINT
+
+Using a safe valid refresh token:
+
+```text
+POST /api/auth/refresh
+```
+
+Expected:
+
+```text
+200
+```
+
+with new access + refresh tokens.
+
+Do not print token values.
+
+---
+
+# STEP 6 — VERIFY CONTACTS FIX
+
+Using a valid account:
+
+```text
+GET /api/contacts
+```
+
+must succeed without the previous UUID/TEXT join error.
+
+Confirm the returned contact records expose:
+
+```text
+userId
+```
+
+as the linked real `users.id`.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+PASS only if:
+
+1. Production backend is republished.
+2. `/api/calls` exists.
+3. `/api/calls/history` exists.
+4. `/api/calls/token` requires authentication.
+5. `/api/auth/refresh` exists.
+6. `/api/contacts` works with UUID `contact_user_id`.
+7. No relevant route returns Express routing 404.
+8. No code changes were made.
+9. No new APK was built.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-008D RESULT
+
+### Status
+
+PASS / FAIL
+
+### Production Deployment
+
+Confirm latest backend is live.
+
+### Route Verification
+
+Show exact HTTP status for:
+
+```text
+GET /api/healthz
+POST /api/calls
+GET /api/calls/history
+POST /api/calls/token
+GET /api/contacts
+POST /api/auth/refresh
+```
+
+### Authenticated Call Test
+
+PASS / FAIL
+
+### Refresh Test
+
+PASS / FAIL
+
+### Contacts UUID Test
+
+PASS / FAIL
+
+### Code Changes
+
+None
+
+### New APK Required
+
+NO — versionCode 18 already contains LiveKit.
+
+### EAS Update Required
+
+NO for this task.
+
+STOP.
