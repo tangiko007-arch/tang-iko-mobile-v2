@@ -19,7 +19,8 @@
       "buildNumber": "2"
     },
     "android": {
-      "package": "com.tangiko007.tangiko",
+      "package": "mobiles.tangiko.com",
+      "googleServicesFile": "./google-services.json",
       "versionCode": 19,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

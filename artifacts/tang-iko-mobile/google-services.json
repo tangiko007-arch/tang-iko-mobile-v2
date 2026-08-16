@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "443681392510",
+    "project_id": "tangiko-react",
+    "storage_bucket": "tangiko-react.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:443681392510:android:117c045cfe4cd961cb952f",
+        "android_client_info": {
+          "package_name": "mobiles.tangiko.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB-2ZESU2fg4TPSD2wHQtbRnKg2SFItEW0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
