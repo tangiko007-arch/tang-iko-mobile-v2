@@ -20,13 +20,14 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { router, Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import * as Notifications from 'expo-notifications';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 import {
   setupNotificationChannel,
   requestNotificationPermissions,
   registerPushToken,
+  addIncomingCallListener,
+  addNotificationResponseListener,
 } from '@/services/notificationService';
 
 // ─── Splash screen: guard at module level ─────────────────────────────────────
@@ -212,17 +213,13 @@ function NotificationGate() {
 
   // ── Foreground listener ────────────────────────────────────────────────────
   useEffect(() => {
-    const sub = Notifications.addNotificationReceivedListener((notification) => {
-      const data = notification.request.content.data as Record<string, string> | undefined;
-      if (!data) return;
-
+    const sub = addIncomingCallListener((data) => {
       if (data.type === 'incoming_call' && data.callId) {
         // Deduplicate: same callId already being displayed
         if (shownCallId.current === data.callId) return;
         shownCallId.current = data.callId;
         router.push({ pathname: '/incoming-call', params: { callId: data.callId } });
       }
-
       if (data.type === 'call_cancelled' && data.callId) {
         // If the incoming-call screen is showing this call, go back
         if (shownCallId.current === data.callId) {
@@ -231,23 +228,18 @@ function NotificationGate() {
         }
       }
     });
-
     return () => sub.remove();
   }, []);
 
   // ── Background / terminated tap listener ──────────────────────────────────
   useEffect(() => {
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data as Record<string, string> | undefined;
-      if (!data) return;
-
+    const sub = addNotificationResponseListener((data) => {
       if (data.type === 'incoming_call' && data.callId) {
         if (shownCallId.current === data.callId) return;
         shownCallId.current = data.callId;
         router.push({ pathname: '/incoming-call', params: { callId: data.callId } });
       }
     });
-
     return () => sub.remove();
   }, []);
 
