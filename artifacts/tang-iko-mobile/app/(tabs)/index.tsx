@@ -201,6 +201,36 @@ function InterpreterDashboard() {
 
 // ─── Patient / General Dashboard ─────────────────────────────────────────────
 
+// ─── Recent Calls filter constants ───────────────────────────────────────────
+
+const RECENT_CONTACT_TABS = ['Indifreke Imeh', 'Utene-Abasi Umoh', 'ALL'] as const;
+type RecentContactTab = (typeof RECENT_CONTACT_TABS)[number];
+
+const RECENT_SUB_FILTERS = [
+  { id: 'all',      label: 'All Calls'   },
+  { id: 'missed',   label: 'Missed Calls' },
+  { id: 'incoming', label: 'Incoming'    },
+  { id: 'outgoing', label: 'Outgoing'   },
+] as const;
+type RecentSubFilter = (typeof RECENT_SUB_FILTERS)[number]['id'];
+
+function applyRecentFilters(
+  contactTab: RecentContactTab,
+  subFilter:  RecentSubFilter
+) {
+  let result = [...MOCK_CALL_HISTORY];
+  if (contactTab !== 'ALL') {
+    result = result.filter((l) => l.counterpartName === contactTab);
+  } else if (subFilter === 'missed') {
+    result = result.filter((l) => l.status === 'missed');
+  } else if (subFilter === 'incoming') {
+    result = result.filter((l) => l.direction === 'incoming');
+  } else if (subFilter === 'outgoing') {
+    result = result.filter((l) => l.direction === 'outgoing');
+  }
+  return result.slice(0, 5); // cap at 5 in dashboard preview
+}
+
 function PatientDashboard() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -209,6 +239,8 @@ function PatientDashboard() {
   const [showModal, setShowModal] = useState(false);
   const [searching, setSearching] = useState(false);
   const [lastContext, setLastContext] = useState<PreCallContext | null>(null);
+  const [recentContactTab, setRecentContactTab] = useState<RecentContactTab>('ALL');
+  const [recentSubFilter,  setRecentSubFilter]  = useState<RecentSubFilter>('all');
 
   const user = session?.user;
   const role = user?.role ?? 'deaf_user';
@@ -216,7 +248,7 @@ function PatientDashboard() {
   const initial = (user?.fullName ?? user?.phone ?? 'U').charAt(0).toUpperCase();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
-  const recentCalls = MOCK_CALL_HISTORY.slice(0, 3);
+  const recentCalls = applyRecentFilters(recentContactTab, recentSubFilter);
   const completedTotal = MOCK_CALL_HISTORY.filter((l) => l.status === 'completed').length;
   const weekCalls = MOCK_CALL_HISTORY.filter((l) => {
     const diff = (Date.now() - new Date(l.date).getTime()) / 86_400_000;
@@ -416,42 +448,145 @@ function PatientDashboard() {
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent Calls</Text>
       </View>
 
-      <View style={styles.recentList}>
-        {recentCalls.map((log) => {
-          const cat = CALL_CATEGORIES.find((c) => c.id === log.category);
+      {/* Contact filter pills */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.recentFilterRow}
+      >
+        {RECENT_CONTACT_TABS.map((tab) => {
+          const active = recentContactTab === tab;
           return (
-            <View
-              key={log.id}
-              style={[styles.recentRow, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            <Pressable
+              key={tab}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setRecentContactTab(tab);
+                setRecentSubFilter('all');
+              }}
+              style={[
+                styles.recentFilterPill,
+                {
+                  backgroundColor: active ? colors.primary : colors.surface,
+                  borderColor:     active ? colors.primary : colors.border,
+                },
+              ]}
             >
-              <View style={[styles.recentIcon, { backgroundColor: (cat?.color ?? '#888') + '22' }]}>
-                <Text style={styles.recentEmoji}>{cat?.icon ?? '📞'}</Text>
-              </View>
-              <View style={styles.recentInfo}>
-                <Text style={[styles.recentName, { color: colors.text }]} numberOfLines={1}>
-                  {log.counterpartName}
-                </Text>
-                <Text style={[styles.recentMeta, { color: colors.textMuted }]}>
-                  {cat?.label} · {formatDuration(log.durationSeconds)}
-                </Text>
-              </View>
-              {log.rating ? (
-                <StarRating value={log.rating} size={12} readonly />
-              ) : (
-                <View
-                  style={[
-                    styles.statusBadge,
-                    { backgroundColor: STATUS_COLORS[log.status] + '22' },
-                  ]}
-                >
-                  <Text style={[styles.statusBadgeText, { color: STATUS_COLORS[log.status] }]}>
-                    {STATUS_LABELS[log.status]}
-                  </Text>
-                </View>
-              )}
-            </View>
+              <Text
+                style={[
+                  styles.recentFilterPillText,
+                  { color: active ? '#FFFFFF' : colors.textMuted },
+                ]}
+              >
+                {tab}
+              </Text>
+            </Pressable>
           );
         })}
+      </ScrollView>
+
+      {/* Sub-filter chips — only shown when ALL is active */}
+      {recentContactTab === 'ALL' && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.recentSubFilterRow}
+        >
+          {RECENT_SUB_FILTERS.map((sf) => {
+            const active = recentSubFilter === sf.id;
+            return (
+              <Pressable
+                key={sf.id}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setRecentSubFilter(sf.id);
+                }}
+                style={[
+                  styles.recentSubChip,
+                  {
+                    backgroundColor: active ? colors.primary + '22' : 'transparent',
+                    borderColor:     active ? colors.primary : colors.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.recentSubChipText,
+                    { color: active ? colors.primary : colors.textMuted },
+                  ]}
+                >
+                  {sf.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      )}
+
+      <View style={styles.recentList}>
+        {recentCalls.length === 0 ? (
+          <View style={[styles.recentEmpty, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+            <Feather name="phone-missed" size={22} color={colors.textMuted} />
+            <Text style={[styles.recentEmptyText, { color: colors.textMuted }]}>
+              {recentContactTab !== 'ALL'
+                ? `No calls with ${recentContactTab}`
+                : recentSubFilter === 'all'
+                  ? 'No calls yet'
+                  : `No ${recentSubFilter} calls`}
+            </Text>
+          </View>
+        ) : (
+          recentCalls.map((log) => {
+            const cat = CALL_CATEGORIES.find((c) => c.id === log.category);
+            const isIncoming = log.direction === 'incoming';
+            return (
+              <View
+                key={log.id}
+                style={[styles.recentRow, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              >
+                <View style={[styles.recentIcon, { backgroundColor: (cat?.color ?? '#888') + '22' }]}>
+                  <Text style={styles.recentEmoji}>{cat?.icon ?? '📞'}</Text>
+                </View>
+                <View style={styles.recentInfo}>
+                  <Text style={[styles.recentName, { color: colors.text }]} numberOfLines={1}>
+                    {log.counterpartName}
+                  </Text>
+                  <View style={styles.recentMetaRow}>
+                    <Text style={[styles.recentMeta, { color: colors.textMuted }]}>
+                      {cat?.label} · {formatDuration(log.durationSeconds)}
+                    </Text>
+                    {log.direction && (
+                      <View style={[styles.dirBadge, { backgroundColor: colors.border }]}>
+                        <Feather
+                          name={isIncoming ? 'phone-incoming' : 'phone-outgoing'}
+                          size={9}
+                          color={colors.textMuted}
+                        />
+                        <Text style={[styles.dirText, { color: colors.textMuted }]}>
+                          {isIncoming ? 'In' : 'Out'}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                </View>
+                {log.rating ? (
+                  <StarRating value={log.rating} size={12} readonly />
+                ) : (
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      { backgroundColor: STATUS_COLORS[log.status] + '22' },
+                    ]}
+                  >
+                    <Text style={[styles.statusBadgeText, { color: STATUS_COLORS[log.status] }]}>
+                      {STATUS_LABELS[log.status]}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            );
+          })
+        )}
       </View>
 
       <PreCallModal
@@ -642,8 +777,42 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   queueBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
-  // Recent calls
+  // Recent calls filters
+  recentFilterRow: {
+    paddingHorizontal: 16,
+    gap: 8,
+    marginBottom: 8,
+  },
+  recentFilterPill: {
+    borderRadius: 20,
+    borderWidth: 1,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+  },
+  recentFilterPillText: { fontSize: 12, fontWeight: '700' },
+  recentSubFilterRow: {
+    paddingHorizontal: 16,
+    gap: 6,
+    marginBottom: 10,
+  },
+  recentSubChip: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+  },
+  recentSubChipText: { fontSize: 11, fontWeight: '600' },
+  // Recent calls list
   recentList: { paddingHorizontal: 16, gap: 8 },
+  recentEmpty: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+  },
+  recentEmptyText: { fontSize: 13, fontWeight: '500' },
   recentRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -660,11 +829,21 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexShrink: 0,
   },
-  recentEmoji: { fontSize: 17 },
-  recentInfo: { flex: 1 },
-  recentName: { fontSize: 13, fontWeight: '700' },
-  recentMeta: { fontSize: 11 },
-  statusBadge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
+  recentEmoji:   { fontSize: 17 },
+  recentInfo:    { flex: 1 },
+  recentName:    { fontSize: 13, fontWeight: '700' },
+  recentMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
+  recentMeta:    { fontSize: 11 },
+  dirBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    borderRadius: 8,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+  },
+  dirText:         { fontSize: 9, fontWeight: '600' },
+  statusBadge:     { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
   statusBadgeText: { fontSize: 10, fontWeight: '700' },
   // Book CTA
   bookCTA: {
