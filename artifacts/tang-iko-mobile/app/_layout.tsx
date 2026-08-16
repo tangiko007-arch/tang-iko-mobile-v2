@@ -1,12 +1,18 @@
 // ─── LiveKit globals ──────────────────────────────────────────────────────────
-// Must be called before any LiveKit APIs are used.
-// Wrapped in try/catch so Expo Go and web builds are unaffected.
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { registerGlobals } = require('@livekit/react-native') as typeof import('@livekit/react-native');
-  registerGlobals();
-} catch {
-  // Non-fatal: native LiveKit modules not linked (Expo Go / web).
+// registerGlobals() patches the JS environment with WebRTC primitives from the
+// native module (@livekit/react-native-webrtc).  It must NOT run on web because
+// requireNativeComponent is not available there, causing an uncaught crash.
+// Dynamic require keeps the native module out of the web bundle entirely.
+import { Platform } from 'react-native';
+
+if (Platform.OS !== 'web') {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { registerGlobals } = require('@livekit/react-native') as typeof import('@livekit/react-native');
+    registerGlobals();
+  } catch (e) {
+    console.warn('LiveKit native WebRTC globals not loaded:', e);
+  }
 }
 
 import React, { Component, useEffect, useState } from 'react';
