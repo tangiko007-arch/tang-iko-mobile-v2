@@ -1,0 +1,43 @@
+Act as a Principal Full-Stack Engineer executing a permanent architecture fix for persistent database storage, production auth logic, profile picture uploads, and Super Admin rights across Tang Ikô (`artifacts/tang-iko-mobile` and backend server).
+
+Execute:
+
+1. FORCE PERSISTENT DATABASE & DISABLE MOCK/DEV FALLBACKS:
+   - Ensure PostgreSQL database connection strings persist across server restarts and new APK installations.
+   - Completely REMOVE all hardcoded dev arrays, mock contacts, and sample calls from mobile frontend services (`services/bookingApi.ts`, `services/authApi.ts`, `history.tsx`, `index.tsx`).
+   - Remove __DEV__ overrides across the app so the mobile client operates strictly in real production mode against live database queries.
+
+2. ENFORCE SINGLE REGISTRATION & UNIQUE PHONE CONSTRAINT:
+   - In PostgreSQL schema (`shared/schema.ts` or database constraints):
+     * Enforce strict `UNIQUE` constraint on `users.phone`.
+   - In Auth Routes (`server/routes/auth.ts`):
+     * When a phone number verifies OTP, query existing users first. If the number already exists, log them in immediately and return their persisted profile—DO NOT prompt for onboarding or re-registration.
+
+3. HARDWARE SUPER ADMIN ACCESS FOR 08138269899:
+   - In `server/routes/auth.ts` & `server/routes/user.ts`:
+     * Create a strict phone normalizer function stripping '+234', '234', and leading '0'.
+     * If the remaining digits match '8138269899', execute a direct SQL query: `UPDATE users SET is_admin = true WHERE phone LIKE '%8138269899';`.
+     * Return `isAdmin: true` on `/api/auth/verify-otp`, `/api/user/me`, and `/api/user/update-profile`.
+   - On the Mobile Profile Screen (`profile.tsx`):
+     * Force-fetch `/api/user/me` inside a `useFocusEffect` to display the orange ADMIN panel button immediately upon navigation.
+
+4. FIX PROFILE & AVATAR SAVE PIPELINE:
+   - In Express Server (`server/app.ts`):
+     * Set `app.use(express.json({ limit: '50mb' }))` and `app.use(express.urlencoded({ limit: '50mb', extended: true }))`.
+   - In Database Schema:
+     * Ensure `users.avatar_url` is typed as `TEXT` to accommodate high-resolution base64 images without truncation.
+   - In Profile Screen (`profile.tsx`):
+     * Use `expo-image-picker` with `base64: true` and `quality: 0.4`.
+     * Update global AuthContext with the server response immediately upon successful save.
+
+5. ADMIN PANEL USER DIRECTORY:
+   - Ensure the Admin Panel (`app/admin/interpreter-approvals.tsx` / `manage-users.tsx`) fetches ALL registered users via `GET /api/admin/users`.
+   - Allow Admin user `08138269899` to see registration timestamps, full names, phone numbers, roles, and grant/revoke Admin rights or approve interpreters.
+
+6. BUMP VERSION & TRIGGER EAS BUILD:
+   - In `artifacts/tang-iko-mobile/app.json`:
+     * Set `version`: "1.1.5"
+     * Set `android.versionCode`: 16
+   - Restart the server to apply schema updates and start the build:
+     `npx eas-cli@latest build -p android --profile preview --non-interactive`
+   - Poll build status until complete and return the direct v1.1.5 APK download URL.
