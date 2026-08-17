@@ -722,21 +722,41 @@ router.post('/:id/cancel', requireAuth, validateUuidParam('id'), async (req, res
     [callId, userId]
   );
   await insertEvent(pool, callId, userId, 'call_cancelled');
+
+  // ── Move ALL non-terminal participants to 'left' ──────────────────────────
+  // This must happen synchronously (before the response) so that the duplicate-
+  // call guard in POST /api/calls immediately sees a clean state.  Without this,
+  // the caller's own 'joined' record and any 'invited'/'ringing' interpreter
+  // records remain on the cancelled call and cause a false 409 if the guard
+  // ever filters on participant_status.  Also prevents orphan rows in history.
+  await pool.query(
+    `UPDATE call_participants
+     SET participant_status = 'left', left_at = NOW()
+     WHERE call_id = $1
+       AND participant_status NOT IN ('left', 'removed')`,
+    [callId]
+  );
+
   res.json({ ok: true });
 
   // ── FCM: tell still-ringing/invited participants the call was cancelled ───
-  // Participant statuses are still invited/ringing at this point (only the
-  // call-level status changed above).  Fire-and-forget, non-blocking.
+  // Fetched AFTER the participant-status update so device-token lookup still
+  // works (user_id rows exist; we only need the ids, not the status).
+  // Fire-and-forget, non-blocking.
   setImmediate(async () => {
     try {
       const { rows: invitedParts } = await pool.query<{ user_id: string }>(
+        // status is now 'left' — query by call_id and left_at = NOW() window
+        // to find everyone who was just cancelled (left within the last 5 s)
         `SELECT user_id FROM call_participants
-         WHERE call_id = $1 AND participant_status IN ('invited', 'ringing')`,
+         WHERE call_id = $1 AND left_at >= NOW() - INTERVAL '5 seconds'`,
         [callId]
       );
-      const invitedIds = invitedParts.map((r) => r.user_id);
-      const tokens     = await getDeviceTokensForUsers(invitedIds);
-      await sendCallCancelledNotification({ deviceTokens: tokens, callId });
+      const invitedIds = invitedParts.map((r) => r.user_id).filter((id) => id !== userId);
+      if (invitedIds.length > 0) {
+        const tokens = await getDeviceTokensForUsers(invitedIds);
+        await sendCallCancelledNotification({ deviceTokens: tokens, callId });
+      }
     } catch (err) {
       console.error('[calls] FCM cancel notify error (non-fatal):', err);
     }
