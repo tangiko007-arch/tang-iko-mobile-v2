@@ -16,3 +16,4 @@
 - [TangIKO accessibility patterns](tangiko-accessibility.md) — FIX-024: live regions, accessibilityViewIsModal, loading spinner text, composite row labels, selection state, decorative props
 - [TangIKO dead-code inventory](tangiko-dead-code.md) — FIX-025: deleted files, retained preview-only items, FK scaffolding rules, streaming vs call route distinction
 - [TangIKO production deployment](tangiko-prod-deployment.md) — FIX-026: stale binary root cause, correct route paths, body-limit caveat, CORS proxy behavior, test account cleanup
+- [TangIKO EAS Update setup](tangiko-eas-update.md) — babel-preset-expo must be in devDependencies; saveProfile uses plain fetch not authedFetch during onboarding
