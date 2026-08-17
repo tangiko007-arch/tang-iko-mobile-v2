@@ -1,0 +1,640 @@
+TANG FIX-026B-DIAG-003
+FIND INTERPRETER + VIDEO CALL DIAGNOSTIC ONLY
+
+IMPORTANT:
+
+DO NOT MODIFY CODE.
+DO NOT INSTALL PACKAGES.
+DO NOT REBUILD APK.
+DO NOT CHANGE DATABASE SCHEMA.
+DO NOT FIX ANYTHING YET.
+
+FIRST DIAGNOSE EXACTLY WHY:
+
+1. A user taps "Find an Interpreter"
+2. There are approved interpreters in PostgreSQL
+3. Those approved interpreters are NOT displayed for selection
+4. Therefore the user cannot select an interpreter and start a video call
+
+We need the exact broken chain before implementing a fix.
+
+==================================================
+EXPECTED PRODUCT FLOW
+==================================================
+
+The intended NORMAL call flow is:
+
+User
+→ taps Find an Interpreter
+→ backend returns REAL approved interpreters
+→ user sees selectable interpreter list
+→ user selects interpreter
+→ user chooses/starts video call
+→ POST /api/calls creates real call
+→ selected interpreter becomes participant
+→ interpreter receives incoming-call FCM
+→ interpreter accepts
+→ both navigate using the SAME callId
+→ backend issues LiveKit tokens
+→ both join SAME LiveKit room
+→ real video + audio works
+
+This is NOT:
+
+Emergency Interpreter
+
+and NOT:
+
+Scheduled Booking availability.
+
+Do not mix these three flows.
+
+We have three distinct use cases:
+
+A. Normal immediate "Find an Interpreter"
+B. Emergency interpreter dispatch
+C. Scheduled interpreter booking
+
+Diagnose whether current code incorrectly reuses the booking endpoint
+for the normal immediate-call flow.
+
+==================================================
+PART 1 — FIND THE BUTTON
+==================================================
+
+Find the exact mobile component rendering:
+
+"Find an Interpreter"
+
+and/or:
+
+"Call an Interpreter"
+
+Likely inspect:
+
+artifacts/tang-iko-mobile/app/(tabs)/index.tsx
+artifacts/tang-iko-mobile/app/book-interpreter.tsx
+
+and any related components/routes.
+
+Report:
+
+- exact file
+- exact handler
+- exact navigation target
+- exact API function called
+
+Do NOT change it.
+
+==================================================
+PART 2 — TRACE handleFindInterpreter
+==================================================
+
+Search for:
+
+handleFindInterpreter
+Find an Interpreter
+Call an Interpreter
+findInterpreter
+availableInterpreters
+getAvailableInterpreters
+fetchAvailableInterpreters
+
+Report the complete path:
+
+button
+→ handler
+→ service/API
+→ endpoint
+→ response
+→ screen/list
+
+Determine whether handleFindInterpreter is:
+
+- fully real
+- still deferred
+- still cosmetic
+- navigating without fetching
+- using booking availability incorrectly
+- using stale seed/mock data
+- failing silently
+
+==================================================
+PART 3 — IDENTIFY THE CURRENT ENDPOINT
+==================================================
+
+Determine exactly which endpoint the NORMAL immediate-call flow uses.
+
+Check whether it calls:
+
+GET /api/interpreters/available
+
+If YES, inspect the current contract from FIX-018.
+
+FIX-018 changed that endpoint to require/use:
+
+date
+startTime
+duration
+
+for SCHEDULED BOOKING availability.
+
+Answer explicitly:
+
+Is the normal immediate "Find an Interpreter" flow calling the
+booking-specific /api/interpreters/available endpoint without those
+parameters?
+
+If yes, record:
+
+HTTP request
+HTTP status
+response body
+
+This is a likely regression, but DO NOT assume it until proven.
+
+==================================================
+PART 4 — DATABASE PROOF OF APPROVED INTERPRETERS
+==================================================
+
+Query the current production/dev database being used by the mobile app.
+
+Run a safe SELECT equivalent to:
+
+SELECT
+  id,
+  phone,
+  full_name,
+  role,
+  approval_status,
+  availability,
+  is_admin
+FROM users
+WHERE role = 'interpreter';
+
+MASK phone numbers in report.
+
+Report:
+
+total interpreters
+pending count
+approved count
+rejected count
+approved + available count
+
+Confirm at least one real approved interpreter actually exists.
+
+Do NOT use the legacy/shadow interpreters table as proof.
+
+The authoritative account must exist in:
+
+users
+
+with:
+
+role = 'interpreter'
+approval_status = 'approved'
+
+==================================================
+PART 5 — APPROVED INTERPRETER RESPONSE TEST
+==================================================
+
+Using a valid authenticated normal-user JWT, call the endpoint currently
+used by "Find an Interpreter".
+
+Record:
+
+HTTP method
+URL
+query params
+HTTP status
+safe response shape
+number of interpreters returned
+
+Do NOT expose JWT.
+
+If DB has approved interpreters but API returns none:
+
+identify exact SQL/filter causing exclusion.
+
+==================================================
+PART 6 — CHECK availability FIELD
+==================================================
+
+FIX-016/017 introduced interpreter availability for emergency work.
+
+Determine whether normal immediate calling currently requires:
+
+availability = true
+
+If YES:
+
+report whether approved interpreter accounts actually have:
+
+availability = true
+availability = false
+availability = null
+
+Determine whether a newly approved interpreter defaults to unavailable
+and therefore disappears from the immediate call list.
+
+Do NOT change the rule yet.
+
+We need to know whether:
+
+approved ≠ automatically callable
+
+because of availability filtering.
+
+==================================================
+PART 7 — SEPARATE NORMAL CALLING FROM BOOKING
+==================================================
+
+Audit whether the system currently has a dedicated endpoint for
+immediate interpreter discovery.
+
+Search backend for routes such as:
+
+/interpreters
+/interpreters/available
+/interpreters/online
+/interpreters/callable
+/interpreters/immediate
+/emergency/*
+/bookings/*
+
+Determine whether:
+
+1. a dedicated immediate-call endpoint already exists, OR
+2. the app incorrectly uses booking availability, OR
+3. no immediate interpreter-discovery endpoint exists at all.
+
+Report which is true.
+
+==================================================
+PART 8 — INTERPRETER LIST SCREEN
+==================================================
+
+Find the screen/component that SHOULD display interpreters after the
+user taps Find an Interpreter.
+
+Report whether it currently exists.
+
+Inspect whether it renders:
+
+name
+avatar
+LGA
+availability
+call/video buttons
+
+or whether the user is currently taken directly into a fake/searching
+flow.
+
+Determine whether the UI actually supports selecting between multiple
+approved interpreters.
+
+Do NOT build the screen yet.
+
+==================================================
+PART 9 — VERIFY REAL IDs
+==================================================
+
+For every interpreter candidate returned to mobile:
+
+id must be:
+
+users.id UUID
+
+not:
+
+legacy interpreters.id
+seed ID
+display name
+phone
+mock ID
+
+Confirm the exact field used when creating a call.
+
+==================================================
+PART 10 — TRACE VIDEO CALL BUTTON
+==================================================
+
+Find the exact handler invoked after selecting an interpreter and
+choosing Video Call.
+
+Trace:
+
+UI button
+→ handler
+→ createCall()
+→ POST /api/calls
+→ participantIds
+→ returned callId
+→ navigation
+→ /call/room?callId=...
+→ getCall(callId)
+→ fetchCallToken(callId)
+→ LiveKit
+
+Report every step and whether it is currently implemented.
+
+==================================================
+PART 11 — createCall PAYLOAD
+==================================================
+
+For selected Interpreter C, the expected call request is approximately:
+
+POST /api/calls
+
+{
+  "callType": "video",
+  "participantIds": ["<REAL users.id UUID>"]
+}
+
+Confirm what the mobile ACTUALLY sends.
+
+Report:
+
+callType
+participantIds count
+whether selected interpreter users.id is included
+
+Do not expose JWT.
+
+==================================================
+PART 12 — TEST CALL CREATION DIRECTLY
+==================================================
+
+Using controlled real user A and approved interpreter C:
+
+call production/dev API directly with:
+
+callType = video
+participantIds = [C users.id]
+
+Record:
+
+HTTP status
+response
+callId
+DB rows
+
+Expected DB:
+
+calls:
+call_type = video
+created_by = A
+status = calling
+
+call_participants:
+A = joined
+C = invited
+
+If direct API call fails:
+
+diagnose backend first.
+
+If direct API works but mobile fails:
+
+problem is mobile/navigation.
+
+==================================================
+PART 13 — FCM INCOMING CALL
+==================================================
+
+After real call creation:
+
+determine whether the selected interpreter has a device token in:
+
+devices
+
+If no device token exists:
+
+the interpreter will NOT receive the incoming call notification even if
+call creation succeeds.
+
+Report:
+
+interpreter device registered? YES/NO
+
+Do not expose raw FCM token.
+
+Trace whether POST /api/calls currently sends the incoming_call FCM to
+new participants.
+
+If FCM is missing from normal call creation, report it.
+
+==================================================
+PART 14 — CALL ACCEPT FLOW
+==================================================
+
+Trace interpreter side:
+
+incoming FCM
+→ incoming-call.tsx
+→ callId
+→ POST /api/calls/:id/accept
+→ /call/room?callId=...
+
+Verify callId remains exactly the same on caller and interpreter.
+
+==================================================
+PART 15 — LIVEKIT TOKEN
+==================================================
+
+For the created video call:
+
+test:
+
+POST /api/calls/token
+{ callId }
+
+as caller.
+
+Expected:
+200
+
+Test as interpreter participant.
+
+Expected:
+200
+
+Confirm backend derives:
+
+roomName = tangiko-call-<callId>
+
+Do NOT expose token.
+
+==================================================
+PART 16 — VIDEO CALL CRASH / FAILURE
+==================================================
+
+We previously observed a real Android call/video crash.
+
+Determine whether current "video call not possible" is:
+
+A. Interpreter list never appears, so call is never created
+B. Call creation fails
+C. FCM fails
+D. Accept fails
+E. Navigation fails
+F. LiveKit token fails
+G. Native LiveKit room crashes
+H. Camera permission/native WebRTC crashes
+
+Do not combine these.
+
+Report the FIRST broken stage.
+
+==================================================
+PART 17 — CURRENT APK / OTA STATUS
+==================================================
+
+Confirm current physical test APK:
+
+app version
+versionCode
+runtimeVersion
+EAS channel
+newArchEnabled
+expo-updates enabled
+LiveKit native modules present
+
+Report whether the device currently has the newest build that fixed:
+
+- expo-updates configuration
+- newArchEnabled
+- HOTFIX-001 saveProfile
+
+If not, report that before diagnosing later video-native behavior.
+
+==================================================
+PART 18 — NO FIX
+==================================================
+
+DO NOT:
+
+- add another endpoint
+- change /api/interpreters/available
+- change booking logic
+- auto-select an interpreter
+- change LiveKit
+- change FCM
+- add mocks
+- change availability semantics
+- rebuild APK
+
+until the diagnosis report is complete.
+
+==================================================
+FINAL DIAGNOSTIC REPORT
+==================================================
+
+Return:
+
+## TANG FIX-026B-DIAG-003 RESULT
+
+### Status
+DIAGNOSIS COMPLETE / INCOMPLETE
+
+### Find Interpreter Button
+File:
+Handler:
+
+### Current Navigation Flow
+
+### API Called for Immediate Interpreter Search
+
+### API Request
+
+### API Status
+
+### API Response Summary
+
+### Approved Interpreters in users Table
+Count:
+
+### Approved + Available Count
+
+### Why Approved Interpreter Is Not Displayed
+
+### Is Booking Endpoint Being Reused?
+YES/NO
+
+Explain.
+
+### Immediate Interpreter Endpoint Exists?
+YES/NO
+
+Endpoint if yes.
+
+### Interpreter Selection UI Exists?
+YES/NO
+
+### Interpreter ID Source
+users.id / legacy / mock / other
+
+### Video Call Handler
+
+### createCall Payload
+
+### Direct POST /api/calls Test
+PASS/FAIL
+
+### Call DB Proof
+
+### Interpreter FCM Device Token
+REGISTERED / NOT REGISTERED
+
+### incoming_call FCM Trigger Exists?
+YES/NO
+
+### Accept Flow
+PASS/FAIL/NOT REACHED
+
+### LiveKit Token — Caller
+PASS/FAIL/NOT REACHED
+
+### LiveKit Token — Interpreter
+PASS/FAIL/NOT REACHED
+
+### First Broken Stage
+
+Choose exactly one primary stage:
+
+DISCOVERY
+INTERPRETER SELECTION
+CALL CREATION
+FCM DELIVERY
+ACCEPT
+NAVIGATION
+LIVEKIT TOKEN
+NATIVE MEDIA
+OTHER
+
+### Secondary Issues
+
+### Current APK Compatibility
+
+### Root Cause
+
+### Recommended Smallest Fix
+Describe only.
+DO NOT implement.
+
+### Backend Change Likely?
+YES/NO
+
+### Mobile Change Likely?
+YES/NO
+
+### EAS Update Likely?
+YES/NO
+
+### New APK Likely?
+YES/NO
+
+STOP.
+
+WAIT FOR APPROVAL BEFORE IMPLEMENTING THE FIX.
