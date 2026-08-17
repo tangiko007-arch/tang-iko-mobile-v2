@@ -20,7 +20,13 @@ export const VideoView = (_props: Record<string, unknown>): React.ReactElement =
   React.createElement(View, null);
 
 // No-op audio session manager for web.
+// All methods are stubs — isLiveKitAvailable() returns false on web so these
+// are never called in production, but tsc expects the same shape as native.
 export const AudioSession = {
-  startAudioSession: async (): Promise<void> => {},
-  stopAudioSession:  async (): Promise<void> => {},
+  startAudioSession:   async (): Promise<void> => {},
+  stopAudioSession:    async (): Promise<void> => {},
+  configureAudio:      async (_config: unknown): Promise<void> => {},
+  getAudioOutputs:     async (): Promise<string[]> => [],
+  selectAudioOutput:   async (_deviceId: string): Promise<void> => {},
+  showAudioRoutePicker: async (): Promise<void> => {},
 };

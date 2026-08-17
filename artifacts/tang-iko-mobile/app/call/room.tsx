@@ -64,7 +64,7 @@ import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
 import { ContactPickerModal }   from '@/components/call/ContactPickerModal';
 
 // livekit-client is a pure JS SDK — safe to import statically on all platforms.
-import { Room, RoomEvent, Track } from 'livekit-client';
+import { Room, RoomEvent, Track, ConnectionState } from 'livekit-client';
 import type { RemoteParticipant, LocalParticipant, VideoTrack as LKVideoTrack, Participant as LKParticipant, TranscriptionSegment } from 'livekit-client';
 // Room type alias for the LiveCaptionsOverlay prop (same type, explicit alias for clarity)
 type LiveKitRoom = Room;
@@ -383,6 +383,16 @@ export default function CallRoomScreen() {
   // Bump to force re-render when local tracks change
   const [localTrackVersion,  setLocalTrackVersion]  = useState(0);
 
+  // ── FIX-014: connection state ─────────────────────────────────────────────
+  const [connectionState, setConnectionState] = useState<
+    'connecting' | 'connected' | 'reconnecting' | 'failed'
+  >('connecting');
+
+  // ── FIX-014: audio output routing ─────────────────────────────────────────
+  const [availableOutputs, setAvailableOutputs] = useState<string[]>([]);
+  const [currentOutput,    setCurrentOutput]    = useState<string | null>(null);
+  const [showOutputPicker, setShowOutputPicker] = useState(false);
+
   // ── Transcript accumulation refs (FIX-012) ────────────────────────────────
   // Only final segments are stored. Refs are used (not state) to avoid
   // triggering re-renders on every transcription event during the call.
@@ -396,11 +406,23 @@ export default function CallRoomScreen() {
   const [saveError,        setSaveError]        = useState<string | null>(null);
   const [savedCallId,      setSavedCallId]      = useState<string | null>(null);
 
-  // Duration timer
+  // ── FIX-014 refs ──────────────────────────────────────────────────────────
+  /** Prevents duplicate room.connect() if effect fires while connecting. */
+  const isConnectingRef          = useRef(false);
+  /** Set true before intentional end/leave so Disconnected handler won't double-call leave API. */
+  const intentionalDisconnectRef = useRef(false);
+  /** Persists call type for use inside event-handler closures. */
+  const callTypeRef              = useRef<'audio' | 'video'>('audio');
+  /** Ensures the duration timer starts exactly once on first connection. */
+  const timerStartedRef          = useRef(false);
+
+  // Duration timer — starts when first connected; survives reconnect without reset
   useEffect(() => {
+    if (!connected || timerStartedRef.current) return;
+    timerStartedRef.current = true;
     const id = setInterval(() => setDuration((d) => d + 1), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [connected]);
 
   // ── Sync remote participants from room ──
   const syncRemoteParticipants = useCallback(() => {
@@ -486,6 +508,11 @@ export default function CallRoomScreen() {
 
   // ── Connect / mock connection ──
   useEffect(() => {
+    // ── FIX-014: duplicate-connection guard ────────────────────────────────
+    // Prevents re-renders or navigation quirks from calling room.connect() twice.
+    if (isConnectingRef.current || roomRef.current) return;
+    isConnectingRef.current = true;
+
     let cancelled = false;
 
     (async () => {
@@ -494,7 +521,8 @@ export default function CallRoomScreen() {
           // ── Expo Go / web: show mock participants for UI preview ────────────
           await new Promise((r) => setTimeout(r, 800));
           if (!cancelled) {
-            setRemoteParticipants([]); // real participants list (empty — mocks rendered below)
+            setRemoteParticipants([]);
+            setConnectionState('connected');
             setConnected(true);
           }
           return;
@@ -507,6 +535,7 @@ export default function CallRoomScreen() {
         if (cancelled) return;
 
         const resolvedCallType = callData.callType as 'audio' | 'video';
+        callTypeRef.current    = resolvedCallType;
         const isCallHost       = callData.createdBy === session?.user.id;
         setIsHost(isCallHost);
         setHostUserId(callData.createdBy);
@@ -517,7 +546,7 @@ export default function CallRoomScreen() {
         try {
           const permResult = await requestCallPermissions(resolvedCallType);
           audioOnly = permResult.audioOnly;
-        } catch (permErr) {
+        } catch {
           if (!cancelled) {
             Alert.alert(
               'Microphone Required',
@@ -561,17 +590,62 @@ export default function CallRoomScreen() {
           .on(RoomEvent.ActiveSpeakersChanged,   (speakers) => {
             if (!cancelled) setActiveSpeakerIds(new Set(speakers.map((s) => s.identity)));
           })
-          .on(RoomEvent.Disconnected, () => {
+          // ── FIX-014: reconnection lifecycle ──────────────────────────────
+          .on(RoomEvent.Reconnecting, () => {
             if (!cancelled) {
-              console.log('[room] LiveKit room disconnected');
-              router.back();
+              console.log('[room] LiveKit reconnecting…');
+              setConnectionState('reconnecting');
+              // Do NOT setConnected(false) — keep DB poll and captions alive
             }
+          })
+          .on(RoomEvent.Reconnected, () => {
+            if (!cancelled) {
+              console.log('[room] LiveKit reconnected');
+              setConnectionState('connected');
+              syncRemoteParticipants();
+            }
+          })
+          .on(RoomEvent.Disconnected, (_reason) => {
+            if (cancelled || intentionalDisconnectRef.current) {
+              // User-initiated end/leave — handleEndOrLeave already called the API
+              return;
+            }
+            // Unexpected permanent disconnect (network totally lost beyond reconnect window)
+            console.warn('[room] LiveKit permanently disconnected. Reason:', _reason);
+            setConnectionState('failed');
+            // Keep DB consistent — mark the participant as left
+            if (callId) {
+              apiLeaveCall(callId).catch((e) =>
+                console.warn('[room] Leave API on unexpected disconnect:', e)
+              );
+            }
+            // Give user 1.8 s to read "Connection lost" before navigating away
+            setTimeout(() => { if (!cancelled) router.back(); }, 1800);
           });
 
-        // 6. Start audio session (earpiece / speaker routing)
+        // 6. Configure audio session with call-type-aware defaults (FIX-014)
+        //    Android: earpiece-first for audio calls; speaker-first for video
+        //    iOS: respected via defaultOutput field
+        await AudioSession.configureAudio({
+          android: {
+            preferredOutputList: resolvedCallType === 'audio'
+              ? ['bluetooth', 'headset', 'earpiece', 'speaker']
+              : ['bluetooth', 'headset', 'speaker', 'earpiece'],
+            audioTypeOptions: {
+              manageAudioFocus:             true,
+              audioMode:                    'inCommunication',
+              audioFocusMode:               'gain',
+              audioAttributesUsageType:     'voiceCommunication',
+              audioAttributesContentType:   'speech',
+              audioStreamType:              'voiceCall',
+            },
+          },
+          ios: { defaultOutput: resolvedCallType === 'audio' ? 'earpiece' : 'speaker' },
+        });
         await AudioSession.startAudioSession();
 
         // 7. Connect to LiveKit
+        setConnectionState('connecting');
         await room.connect(wsUrl, token, { autoSubscribe: true });
         if (cancelled) { room.disconnect(); return; }
 
@@ -583,16 +657,34 @@ export default function CallRoomScreen() {
         }
         if (cancelled) { room.disconnect(); return; }
 
-        // 9. Update state
+        // 9. Update state — mark connected
+        setConnectionState('connected');
         setLocalParticipant(room.localParticipant);
         setLkRoom(room);   // expose room instance to LiveCaptionsOverlay
         setConnected(true);
         syncRemoteParticipants();
 
+        // 10. Fetch available audio outputs and apply call-type default (FIX-014)
+        try {
+          const outputs = await AudioSession.getAudioOutputs();
+          if (!cancelled && outputs.length > 0) {
+            setAvailableOutputs(outputs);
+            // Apply preferred default based on call type
+            const preferred = resolvedCallType === 'audio' ? 'earpiece' : 'speaker';
+            const chosen    = outputs.includes(preferred) ? preferred : outputs[0];
+            await AudioSession.selectAudioOutput(chosen);
+            setCurrentOutput(chosen);
+          }
+        } catch (e) {
+          // Non-fatal — audio still works, just no output picker UI
+          console.warn('[room] Audio output init error:', e);
+        }
+
       } catch (err) {
         if (!cancelled) {
           console.error('[room] Connection error:', err);
-          Alert.alert('Connection failed', String(err), [
+          setConnectionState('failed');
+          Alert.alert('Unable to connect the call.', String(err), [
             { text: 'Leave', onPress: () => router.back() },
           ]);
         }
@@ -601,6 +693,7 @@ export default function CallRoomScreen() {
 
     return () => {
       cancelled = true;
+      isConnectingRef.current = false;
       const room = roomRef.current;
       if (room) {
         room.disconnect();
@@ -677,6 +770,9 @@ export default function CallRoomScreen() {
             } catch (e) {
               console.warn('[room] end/leave API error:', e);
             } finally {
+              // FIX-014: flag intentional disconnect BEFORE room.disconnect() so
+              // the RoomEvent.Disconnected handler does not fire a duplicate leave API call.
+              intentionalDisconnectRef.current = true;
               roomRef.current?.disconnect();
               // FIX-012: if final segments were captured, offer save before leaving.
               // Empty-segment guard (§23) prevents saving a meaningless transcript.
@@ -709,6 +805,30 @@ export default function CallRoomScreen() {
       setRemovingUserId(null);
     }
   }, [callId]);
+
+  // ── FIX-014: Audio output routing ────────────────────────────────────────
+
+  const openOutputPicker = useCallback(async () => {
+    if (!isLiveKitAvailable()) return;
+    try {
+      const outputs = await AudioSession.getAudioOutputs();
+      setAvailableOutputs(outputs);
+    } catch (e) {
+      console.warn('[room] getAudioOutputs error:', e);
+    }
+    setShowOutputPicker(true);
+  }, []);
+
+  const handleSelectOutput = useCallback(async (output: string) => {
+    try {
+      await AudioSession.selectAudioOutput(output);
+      setCurrentOutput(output);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {
+      console.warn('[room] selectAudioOutput error:', e);
+    }
+    setShowOutputPicker(false);
+  }, []);
 
   const handleAddParticipant = useCallback(async (userId: string, name: string) => {
     if (!callId) return;
@@ -768,12 +888,22 @@ export default function CallRoomScreen() {
       <SafeAreaView style={[styles.topHud, { paddingTop: topPad }]}>
         <View style={styles.topHudInner}>
           <View style={styles.roomInfo}>
-            <View style={[styles.connBadge, { backgroundColor: connected ? '#008A4433' : '#F59E0B33' }]}>
-              <View style={[styles.connDot, { backgroundColor: connected ? '#008A44' : '#F59E0B' }]} />
-              <Text style={[styles.connText, { color: connected ? '#008A44' : '#F59E0B' }]}>
-                {connected ? 'Live' : 'Connecting…'}
-              </Text>
-            </View>
+            {/* FIX-014: connection state badge */}
+            {(() => {
+              const STATE_MAP = {
+                connecting:   { bg: '#F59E0B33', dot: '#F59E0B', text: '#F59E0B', label: 'Connecting…'     },
+                connected:    { bg: '#008A4433', dot: '#008A44', text: '#008A44', label: 'Live'             },
+                reconnecting: { bg: '#F36F2133', dot: '#F36F21', text: '#F36F21', label: 'Reconnecting…'   },
+                failed:       { bg: '#E6394633', dot: '#E63946', text: '#E63946', label: 'Connection lost'  },
+              };
+              const s = STATE_MAP[connectionState];
+              return (
+                <View style={[styles.connBadge, { backgroundColor: s.bg }]}>
+                  <View style={[styles.connDot, { backgroundColor: s.dot }]} />
+                  <Text style={[styles.connText, { color: s.text }]}>{s.label}</Text>
+                </View>
+              );
+            })()}
             <Text style={styles.timer}>{mm}:{ss}</Text>
           </View>
           <View style={styles.hudRight}>
@@ -827,6 +957,24 @@ export default function CallRoomScreen() {
           onPress={switchCamera}
           accessibilityLabel="Flip camera"
           accessibilityHint="Switch between front and rear camera"
+        />
+        {/* FIX-014: audio output selector */}
+        <CallBarBtn
+          icon={
+            currentOutput === 'earpiece'  ? 'phone'      :
+            currentOutput === 'bluetooth' ? 'bluetooth'  :
+            currentOutput === 'headset'   ? 'headphones' : 'volume-2'
+          }
+          label={
+            currentOutput === 'earpiece'  ? 'Earpiece' :
+            currentOutput === 'bluetooth' ? 'BT Audio' :
+            currentOutput === 'headset'   ? 'Headset'  : 'Speaker'
+          }
+          active={currentOutput !== 'earpiece'}
+          accent="#3B82F6"
+          onPress={openOutputPicker}
+          accessibilityLabel={`Audio output: ${currentOutput ?? 'speaker'}`}
+          accessibilityHint="Change audio output device"
         />
         <CallBarBtn
           icon="edit-3"
@@ -882,6 +1030,47 @@ export default function CallRoomScreen() {
         ]}
         onSelect={handleAddParticipant}
       />
+
+      {/* ── FIX-014: Audio output picker ──────────────────────────────────── */}
+      {showOutputPicker && (
+        <Pressable
+          style={styles.outputPickerScrim}
+          onPress={() => setShowOutputPicker(false)}
+        >
+          <Pressable
+            style={[styles.outputPickerSheet, { backgroundColor: '#1E293B' }]}
+            onPress={() => {/* swallow — keep sheet open */}}
+          >
+            <View style={[styles.outputPickerHandle, { backgroundColor: '#334155' }]} />
+            <Text style={styles.outputPickerTitle}>Audio Output</Text>
+            {availableOutputs.length === 0 ? (
+              <Text style={styles.outputPickerEmpty}>No outputs detected</Text>
+            ) : (
+              availableOutputs.map((out) => {
+                const selected = currentOutput === out;
+                const icon =
+                  out === 'speaker'   ? 'volume-2'  :
+                  out === 'earpiece'  ? 'phone'      :
+                  out === 'bluetooth' ? 'bluetooth'  : 'headphones';
+                const label = out.charAt(0).toUpperCase() + out.slice(1);
+                return (
+                  <Pressable
+                    key={out}
+                    style={[styles.outputRow, selected && styles.outputRowSelected]}
+                    onPress={() => handleSelectOutput(out)}
+                  >
+                    <Feather name={icon} size={18} color={selected ? '#008A44' : '#94A3B8'} />
+                    <Text style={[styles.outputRowText, { color: selected ? '#008A44' : '#E2E8F0' }]}>
+                      {label}
+                    </Text>
+                    {selected && <Feather name="check" size={16} color="#008A44" />}
+                  </Pressable>
+                );
+              })
+            )}
+          </Pressable>
+        </Pressable>
+      )}
 
       {/* ── FIX-012: Post-call save transcript prompt ─────────────────────── */}
       <Modal
@@ -1047,6 +1236,16 @@ const styles = StyleSheet.create({
   callBar:     { position: 'absolute', bottom: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-around', paddingHorizontal: 8, paddingTop: 12, backgroundColor: 'rgba(15,23,42,0.9)', zIndex: 10 },
   callBarBtn:  { alignItems: 'center', justifyContent: 'center', width: 60, height: 60, borderRadius: 30, gap: 3 },
   callBarLabel:{ fontSize: 9, fontWeight: '600' },
+
+  // FIX-014: audio output picker
+  outputPickerScrim:  { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end', zIndex: 50 },
+  outputPickerSheet:  { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 32, gap: 4 },
+  outputPickerHandle: { width: 38, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 12 },
+  outputPickerTitle:  { color: '#FFFFFF', fontSize: 16, fontWeight: '700', marginBottom: 8 },
+  outputPickerEmpty:  { color: '#64748B', fontSize: 14, textAlign: 'center', paddingVertical: 16 },
+  outputRow:          { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, paddingHorizontal: 10, borderRadius: 10 },
+  outputRowSelected:  { backgroundColor: '#008A4418' },
+  outputRowText:      { fontSize: 15, fontWeight: '600', flex: 1 },
 
   // FIX-012: save transcript modal
   saveModalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.82)', alignItems: 'center', justifyContent: 'center', padding: 24 },

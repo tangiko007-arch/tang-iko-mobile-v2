@@ -1,0 +1,673 @@
+# TANG FIX-014 — WHATSAPP-STYLE CALL RELIABILITY & AUDIO CONTROLS
+
+## OBJECTIVE
+
+Improve the real LiveKit call experience so Tang Ikô behaves reliably during normal Android calling conditions.
+
+FIX-014 must focus on:
+
+* speaker / earpiece / Bluetooth audio routing
+* mute reliability
+* camera on/off reliability
+* front/back camera switching
+* LiveKit reconnection
+* temporary network loss
+* clean disconnect
+* call-state synchronization
+* preventing duplicate joins/connections
+
+Do NOT redesign the whole call system.
+
+Do NOT add new major features.
+
+---
+
+# PART 1 — INSPECT CURRENT CALL IMPLEMENTATION
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/services/liveKitClient.ts
+artifacts/tang-iko-mobile/services/callApi.ts
+artifacts/tang-iko-mobile/services/liveKitComponents.native.ts
+```
+
+Also inspect:
+
+```text
+package.json
+app.json
+```
+
+Determine what LiveKit/React Native audio-session APIs are already available.
+
+Do not add another RTC/audio library unless absolutely necessary.
+
+---
+
+# PART 2 — AUDIO OUTPUT ROUTING
+
+Implement reliable selection between available Android audio outputs.
+
+At minimum support:
+
+```text
+Earpiece
+Speaker
+Bluetooth
+```
+
+where the device and Android version support them.
+
+If wired headset routing is already exposed by the existing audio-session layer, support it too.
+
+Do NOT present Bluetooth as available when no Bluetooth audio device is connected.
+
+---
+
+# PART 3 — DEFAULT AUDIO ROUTE
+
+For AUDIO calls:
+
+Prefer:
+
+```text
+earpiece
+```
+
+by default where appropriate.
+
+For VIDEO calls:
+
+Prefer:
+
+```text
+speaker
+```
+
+by default.
+
+Preserve any existing correct product behavior if already implemented.
+
+---
+
+# PART 4 — AUDIO ROUTE UI
+
+Add/use a compact audio route control in the existing call controls.
+
+Examples:
+
+```text
+Speaker
+Earpiece
+Bluetooth
+```
+
+or an icon/menu.
+
+Do not redesign the call screen.
+
+Current selected route must be visually clear.
+
+---
+
+# PART 5 — BLUETOOTH
+
+If a Bluetooth headset/earbuds are connected:
+
+User should be able to select Bluetooth audio.
+
+When Bluetooth disconnects during a call:
+
+fall back safely to:
+
+```text
+speaker or earpiece
+```
+
+according to call type/current architecture.
+
+Do not crash or leave audio silent.
+
+---
+
+# PART 6 — MUTE
+
+Verify:
+
+```text
+Mute ON
+→ local microphone track disabled
+→ other participants cannot hear user
+
+Mute OFF
+→ same track resumes
+```
+
+Do not accidentally create multiple microphone tracks after repeated toggles.
+
+Rapid mute/unmute must remain stable.
+
+---
+
+# PART 7 — VIDEO CAMERA ON/OFF
+
+For video calls:
+
+```text
+Camera OFF
+→ local camera publication disabled
+→ microphone continues
+
+Camera ON
+→ camera resumes
+```
+
+Do not reconnect to the entire LiveKit room merely to toggle the camera.
+
+---
+
+# PART 8 — FRONT/BACK CAMERA
+
+Camera switch must use the existing LiveKit/native track correctly.
+
+Test:
+
+```text
+front
+→ back
+→ front
+```
+
+multiple times.
+
+Do not create duplicate camera publications.
+
+Do not leave the previous camera active.
+
+---
+
+# PART 9 — LIVEKIT CONNECTION STATE
+
+Listen to the appropriate LiveKit room connection events.
+
+Represent states such as:
+
+```text
+connecting
+connected
+reconnecting
+disconnected
+```
+
+Use actual SDK events.
+
+Do not simulate connection states with arbitrary timers.
+
+---
+
+# PART 10 — RECONNECTING UI
+
+If network temporarily drops:
+
+```text
+Connected
+→ Reconnecting…
+```
+
+should be visible without immediately ending the call.
+
+If LiveKit reconnects:
+
+```text
+Reconnecting…
+→ Connected
+```
+
+Call UI/media should recover.
+
+Do not navigate away merely because of a brief interruption.
+
+---
+
+# PART 11 — NETWORK INTERRUPTION TEST
+
+Test on a real Android phone:
+
+```text
+active call
+→ disable Wi-Fi/mobile data briefly
+→ restore network
+```
+
+Expected:
+
+* call enters reconnecting
+* app does not crash
+* room reconnects if within LiveKit reconnect window
+* microphone/video resume
+* participant list recovers
+
+Report observed behavior.
+
+---
+
+# PART 12 — PERMANENT DISCONNECT
+
+If reconnection permanently fails:
+
+show a clear state such as:
+
+```text
+Connection lost
+```
+
+Then safely:
+
+```text
+mark call failed or leave as appropriate
+→ disconnect room
+→ release mic/camera
+→ navigate away
+```
+
+Use the existing FIX-007 call lifecycle.
+
+Do not leave the database call forever marked connected.
+
+---
+
+# PART 13 — CALL DATABASE SYNCHRONIZATION
+
+LiveKit state and PostgreSQL state must not silently diverge.
+
+Examples:
+
+If call successfully connects:
+
+```text
+call.status = connected
+```
+
+must already reflect backend lifecycle.
+
+If call permanently fails:
+
+use:
+
+```text
+failed
+```
+
+where appropriate.
+
+If user intentionally ends:
+
+```text
+completed
+```
+
+or leaves participant-level state.
+
+Do not mark a network glitch as completed unless the call actually ends.
+
+---
+
+# PART 14 — END VS LEAVE
+
+Preserve group-call behavior.
+
+Ordinary participant:
+
+```text
+Leave
+→ POST /api/calls/:id/leave
+→ disconnect self
+```
+
+Authorized host:
+
+```text
+End call
+→ POST /api/calls/:id/end
+→ call completed
+```
+
+Do not accidentally terminate a group call for everyone when one ordinary participant exits.
+
+---
+
+# PART 15 — CLEANUP
+
+On any final exit:
+
+* disconnect LiveKit room
+* stop AudioSession
+* stop microphone track
+* stop camera track
+* remove event listeners
+* clear reconnect timers/state
+* prevent state updates after unmount
+
+No camera indicator should remain active after the call ends.
+
+No microphone should remain captured.
+
+---
+
+# PART 16 — DUPLICATE CONNECTION PROTECTION
+
+Ensure navigation/re-render cannot cause:
+
+```text
+Room.connect()
+Room.connect()
+```
+
+twice for the same call.
+
+Use existing refs/state to guarantee one active room instance per call screen.
+
+---
+
+# PART 17 — APP BACKGROUND / FOREGROUND
+
+During an active call:
+
+Test:
+
+```text
+foreground
+→ background
+→ foreground
+```
+
+Determine current Android behavior.
+
+Audio should continue if the existing native setup supports it.
+
+If video is paused by Android/LiveKit while backgrounded, ensure it resumes safely.
+
+Do not add a brand-new Android foreground service in this task unless the current call architecture fundamentally requires it.
+
+If full WhatsApp-like background call continuity requires another native service, REPORT it for a later fix rather than silently expanding scope.
+
+---
+
+# PART 18 — INCOMING AUDIO ROUTE
+
+When user accepts an incoming audio call:
+
+verify output route is initialized correctly.
+
+It must not unexpectedly blast audio through speaker if earpiece is intended.
+
+For incoming video call:
+
+speaker behavior may be appropriate.
+
+Use consistent call-type rules.
+
+---
+
+# PART 19 — ACTIVE SPEAKER
+
+Preserve existing active-speaker detection.
+
+Audio-route changes/reconnections must not break:
+
+```text
+RoomEvent.ActiveSpeakersChanged
+```
+
+or participant highlighting.
+
+---
+
+# PART 20 — GROUP CALL RELIABILITY
+
+Test with at least three participants if possible.
+
+During A+B+C call:
+
+* A mutes/unmutes
+* B switches audio output
+* C disables camera
+* one participant temporarily loses network
+* remaining participants stay connected
+
+Group call must not collapse because one participant reconnects.
+
+---
+
+# PART 21 — PERMISSION REVOCATION
+
+If microphone/camera permission becomes unavailable:
+
+handle gracefully.
+
+Do not crash.
+
+Do not repeatedly request permission in a tight loop.
+
+---
+
+# PART 22 — CALL TIMER
+
+If a call timer exists:
+
+start duration from authoritative connected state.
+
+Do not count the ringing period as connected-call duration.
+
+After reconnect:
+
+timer should continue logically, not reset to zero.
+
+---
+
+# PART 23 — ERROR MESSAGES
+
+User-facing errors should be concise.
+
+Examples:
+
+```text
+Unable to connect the call.
+Bluetooth device disconnected.
+Camera unavailable.
+Microphone unavailable.
+Connection lost.
+```
+
+Do not show raw LiveKit stack traces.
+
+Log technical errors safely for diagnostics.
+
+---
+
+# PART 24 — REAL DEVICE TEST MATRIX
+
+Run on real Android hardware.
+
+### AUDIO 1-TO-1
+
+Test:
+
+```text
+A ↔ B
+```
+
+* earpiece
+* speaker
+* Bluetooth if available
+* mute/unmute
+* temporary network loss
+* restore network
+* end call
+
+### VIDEO 1-TO-1
+
+Test:
+
+* speaker
+* mute
+* camera off/on
+* front/back camera
+* temporary network loss
+* reconnect
+* end
+
+### GROUP
+
+If available:
+
+```text
+A + B + C
+```
+
+test independent controls and reconnect.
+
+---
+
+# PART 25 — DO NOT IMPLEMENT
+
+Do not implement in FIX-014:
+
+* transcript changes
+* speech-to-text changes
+* call history redesign
+* booking
+* emergency dispatch
+* admin dashboard
+* recording
+* screen sharing
+* new group-call architecture
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+If backend changed, validate backend TypeScript too.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-014 passes only if:
+
+1. Speaker route works.
+2. Earpiece route works.
+3. Bluetooth route works when available.
+4. Mute/unmute is stable.
+5. Camera on/off is stable.
+6. Front/back switch is stable.
+7. Temporary network loss triggers reconnect rather than immediate failure.
+8. Successful reconnect restores media.
+9. Permanent disconnect cleans up correctly.
+10. Call DB status remains consistent.
+11. Group participant leaving does not end others.
+12. Duplicate LiveKit connections do not occur.
+13. Mic/camera are released after exit.
+14. TypeScript = 0 errors.
+15. Expo Doctor passes.
+16. No unrelated feature changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-014 RESULT
+
+### Status
+
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### Audio Routing Architecture
+
+### Speaker Test
+
+### Earpiece Test
+
+### Bluetooth Test
+
+### Mute Test
+
+### Camera Toggle Test
+
+### Camera Switch Test
+
+### Reconnect Architecture
+
+### Network Loss Test
+
+### Permanent Disconnect Test
+
+### Background/Foreground Test
+
+### Group Reliability Test
+
+### Database State Synchronization
+
+### Cleanup Test
+
+### Duplicate Connection Protection
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies Added
+
+Exact list / None.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+State YES/NO and exact reason.
+
+### EAS Update
+
+State YES/NO.
+
+### Backend Republish
+
+State YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-015.
