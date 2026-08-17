@@ -3,17 +3,25 @@
  *
  * All data is loaded from the real backend (PostgreSQL).
  * EXPO_PUBLIC_DOMAIN must be set via eas.json build.env for production builds.
+ *
+ * FIX-018:
+ *  - getAvailableInterpreters now requires auth (uses authedFetch)
+ *  - MyBooking includes scheduledStart, scheduledEnd, isUpcoming
+ *  - getMyBookings returns all bookings (past + upcoming)
  */
 
 import { authedFetch, BASE_URL } from '@/services/apiClient';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+/** A real Tang Ikô user who is an approved interpreter, free for the slot. */
 export interface Interpreter {
   id: string;
-  name: string;
+  name: string;           // users.full_name
   avatarUrl: string | null;
-  rating: number;
+  lga: string | null;
+  state: string | null;
+  rating: number;         // from shadow interpreters row if available, else 0
   totalReviews: number;
   languages: string[];
   specialty: string;
@@ -28,7 +36,7 @@ export interface BookingInput {
   purpose: string;
   bookingDate: string;   // YYYY-MM-DD
   startTime: string;     // HH:MM
-  duration: number;      // minutes
+  duration: number;      // minutes (1-480)
   description?: string;
   specialRequests?: string;
 }
@@ -56,31 +64,46 @@ export interface MyBooking {
   duration: number;
   status: string;
   createdAt: string;
+  scheduledStart: string | null;  // ISO string TIMESTAMPTZ
+  scheduledEnd: string | null;    // ISO string TIMESTAMPTZ
+  isUpcoming: boolean;
   interpreter: {
     id: string;
     name: string;
-    rating: number;
     avatarUrl: string | null;
   };
 }
 
 // ─── API calls ────────────────────────────────────────────────────────────────
 
-/** Fetch interpreters available for a given date/time/duration. */
+/**
+ * Fetch real approved interpreters who are free for the given slot.
+ * Auth required — uses authedFetch so the JWT is included.
+ */
 export async function getAvailableInterpreters(
   date: string,
   startTime: string,
-  duration: number
+  duration: number,
+  language?: string,
+  serviceType?: string,
 ): Promise<Interpreter[]> {
-  const url = `${BASE_URL}/interpreters/available?date=${encodeURIComponent(date)}&startTime=${encodeURIComponent(startTime)}&duration=${duration}`;
+  const params = new URLSearchParams({
+    date,
+    startTime,
+    duration: String(duration),
+  });
+  if (language)    params.set('language', language);
+  if (serviceType) params.set('serviceType', serviceType);
+
+  const url = `${BASE_URL}/interpreters/available?${params.toString()}`;
   console.log(`[bookingApi] GET ${url}`);
   try {
-    const res = await fetch(url);
+    const res = await authedFetch(url);
     if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error((body as { error?: string }).error ?? 'Failed to fetch interpreters');
+      const body = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(body.error ?? `Server error ${res.status}`);
     }
-    const data = (await res.json()) as { interpreters: Interpreter[] };
+    const data = await res.json() as { interpreters: Interpreter[] };
     return data.interpreters;
   } catch (err) {
     console.error(`[bookingApi] getAvailableInterpreters FAILED — ${String(err)}`);
@@ -102,8 +125,8 @@ export async function createBooking(
       body: JSON.stringify(input),
     });
     if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error((body as { error?: string }).error ?? 'Failed to create booking');
+      const body = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(body.error ?? `Server error ${res.status}`);
     }
     return res.json() as Promise<BookingResult>;
   } catch (err) {
@@ -112,7 +135,7 @@ export async function createBooking(
   }
 }
 
-/** Fetch the authenticated user's active/upcoming bookings. */
+/** Fetch all bookings for the authenticated user (upcoming + past). */
 export async function getMyBookings(
   _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
 ): Promise<MyBooking[]> {
@@ -121,10 +144,10 @@ export async function getMyBookings(
   try {
     const res = await authedFetch(url);
     if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error((body as { error?: string }).error ?? 'Failed to fetch bookings');
+      const body = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(body.error ?? `Server error ${res.status}`);
     }
-    const data = (await res.json()) as { bookings: MyBooking[] };
+    const data = await res.json() as { bookings: MyBooking[] };
     return data.bookings;
   } catch (err) {
     console.error(`[bookingApi] getMyBookings FAILED — ${String(err)}`);

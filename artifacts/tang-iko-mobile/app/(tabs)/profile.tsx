@@ -409,6 +409,15 @@ export default function ProfileScreen() {
               router.push('/transcripts');
             }}
           />
+          <SettingsRow
+            icon="calendar"
+            label="My Bookings"
+            colors={colors}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              router.push('/my-bookings');
+            }}
+          />
         </View>
 
         {/* Admin Panel — visible only to real admin users */}

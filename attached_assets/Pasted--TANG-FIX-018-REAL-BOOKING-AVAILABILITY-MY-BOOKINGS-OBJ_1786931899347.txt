@@ -1,0 +1,971 @@
+# TANG FIX-018 — REAL BOOKING AVAILABILITY + MY BOOKINGS
+
+## OBJECTIVE
+
+Make interpreter booking fully real and PostgreSQL-backed.
+
+The original audit found that booking was only partially real:
+
+* booking creation existed
+* `GET /api/interpreters/available` existed
+* `GET /api/bookings/my-bookings` existed
+* but date/time/duration filters were ignored
+* five seeded interpreters were returned regardless of availability
+* users could not properly see their own bookings in the app
+
+FIX-018 must repair all of that.
+
+Required experience:
+
+```text
+User chooses:
+date
+start time
+duration
+service type
+language
+
+→ backend checks real approved interpreters
+→ backend removes unavailable / already-booked interpreters
+→ user selects interpreter
+→ booking saved in PostgreSQL
+→ user sees booking confirmation
+→ booking appears in My Bookings
+```
+
+No fake availability.
+
+No seeded-only interpreter list.
+
+No double-booking.
+
+---
+
+# PART 1 — INSPECT CURRENT BOOKING ARCHITECTURE
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/book-interpreter.tsx
+artifacts/tang-iko-mobile/services/bookingApi.ts
+
+artifacts/api-server/src/routes/bookings.ts
+artifacts/api-server/src/routes/interpreters.ts
+```
+
+Also inspect:
+
+```text
+users
+bookings
+interpreter availability fields
+```
+
+in the current PostgreSQL schema/runtime SQL.
+
+Do not redesign before understanding what already exists.
+
+---
+
+# PART 2 — REMOVE SEEDED INTERPRETERS FROM PRODUCTION AVAILABILITY
+
+The previous audit found that `routes/interpreters.ts` upserted five seed interpreters and returned them regardless of real users.
+
+Production availability must come from real registered Tang Ikô users only.
+
+Eligible booking interpreters must be:
+
+```text
+role = interpreter
+approval_status = approved
+```
+
+and satisfy any existing active/availability rule.
+
+Do not return:
+
+* seed-only fake interpreters
+* pending interpreters
+* rejected interpreters
+* ordinary users
+* suspended interpreters where applicable
+
+If seed rows remain on disk/database for development, they must not power production booking results.
+
+---
+
+# PART 3 — REAL INTERPRETER IDENTITY
+
+Booking must use the real interpreter:
+
+```text
+users.id
+```
+
+UUID.
+
+Do not book against:
+
+```text
+seed id
+display name
+phone number
+mock id
+```
+
+The selected interpreter displayed in the UI must correspond to a real database user.
+
+---
+
+# PART 4 — DATE/TIME/DURATION QUERY
+
+Repair:
+
+```text
+GET /api/interpreters/available
+```
+
+so it genuinely uses:
+
+```text
+date
+startTime
+duration
+```
+
+and any current service/language parameters.
+
+Convert the requested booking into a real time interval:
+
+```text
+requestedStart
+requestedEnd
+```
+
+using the project's existing timezone/date conventions.
+
+Do not ignore query parameters.
+
+---
+
+# PART 5 — BOOKING OVERLAP LOGIC
+
+An interpreter is unavailable if an existing active booking overlaps the requested interval.
+
+Use correct interval overlap logic:
+
+```text
+existingStart < requestedEnd
+AND
+existingEnd > requestedStart
+```
+
+Do not only compare identical start times.
+
+Example:
+
+```text
+Existing booking:
+10:00–11:00
+
+Requested:
+10:30–11:30
+
+→ conflict
+```
+
+Also:
+
+```text
+Existing:
+10:00–11:00
+
+Requested:
+11:00–12:00
+
+→ no overlap
+```
+
+unless the product intentionally requires buffer time.
+
+Do not invent buffer time in FIX-018.
+
+---
+
+# PART 6 — ACTIVE BOOKING STATUSES
+
+Only relevant active booking statuses should block availability.
+
+Examples might include:
+
+```text
+pending
+confirmed
+accepted
+```
+
+depending on current schema.
+
+Statuses such as:
+
+```text
+cancelled
+rejected
+completed
+```
+
+should not block future availability.
+
+Use actual project status values.
+
+Do not invent unnecessary new statuses.
+
+---
+
+# PART 7 — REAL AVAILABILITY STATUS
+
+Emergency availability and booking availability are not necessarily identical.
+
+Inspect current `users.availability` semantics.
+
+If it represents emergency/on-duty status only, do not misuse it as the sole booking schedule.
+
+For booking eligibility, at minimum require:
+
+```text
+approved interpreter
+not already booked for that interval
+```
+
+If existing product rules require availability ON for bookings too, preserve them.
+
+Document the rule clearly.
+
+---
+
+# PART 8 — LANGUAGE FILTER
+
+If the booking screen allows a language selection, filter interpreters using real stored language/dialect data where such data exists.
+
+Do not claim language matching if the database does not currently store it reliably.
+
+If the field is unavailable, report that gap rather than returning fake compatibility.
+
+---
+
+# PART 9 — SERVICE TYPE
+
+If booking supports different service types, preserve the existing values.
+
+Examples could include:
+
+```text
+video
+audio
+in-person
+```
+
+or other current values.
+
+Do not invent new service types.
+
+Availability must respect any existing service-type capability field if one exists.
+
+If none exists, do not fake it.
+
+---
+
+# PART 10 — REAL AVAILABLE INTERPRETER RESPONSE
+
+Return only fields needed by the mobile booking UI.
+
+Example:
+
+```text
+id
+fullName
+avatarUrl
+lga
+state
+languages
+availability
+```
+
+Use actual existing fields.
+
+Never return:
+
+* JWTs
+* internal secrets
+* admin fields unnecessarily
+* private account data unrelated to booking
+
+---
+
+# PART 11 — BOOKING CREATION
+
+Repair/verify:
+
+```text
+POST /api/bookings/create
+```
+
+Required flow:
+
+```text
+authenticated user
+→ validate interpreter
+→ validate requested date/time/duration
+→ confirm interpreter is still available
+→ create booking
+```
+
+CRITICAL:
+
+The backend must re-check availability during creation.
+
+Do not trust the earlier availability search result.
+
+---
+
+# PART 12 — DOUBLE-BOOKING RACE CONDITION
+
+Two users may try to book the same interpreter at nearly the same time.
+
+The backend must prevent:
+
+```text
+User A books interpreter X at 10:00
+User B books interpreter X at 10:00
+both succeed
+```
+
+Use the safest architecture available in the current PostgreSQL setup.
+
+At minimum:
+
+```text
+transaction
+→ availability/conflict check
+→ insert
+```
+
+Prefer DB-level protection if reasonably achievable.
+
+If a full exclusion constraint is out of scope for the current lazy-schema architecture, implement transaction locking safely and report the limitation.
+
+Exactly one overlapping booking should succeed.
+
+The other should receive:
+
+```text
+409 Interpreter is no longer available for that time.
+```
+
+or equivalent.
+
+---
+
+# PART 13 — AUTHORIZATION
+
+The requester user ID must come from JWT.
+
+Do not accept:
+
+```text
+userId
+```
+
+from the mobile body as booking owner.
+
+The client may supply only booking-related inputs.
+
+---
+
+# PART 14 — VALIDATE INTERPRETER
+
+Before creating booking, verify selected interpreter:
+
+```text
+exists
+role = interpreter
+approval_status = approved
+```
+
+Do not permit booking an ordinary account by guessing its UUID.
+
+---
+
+# PART 15 — PAST BOOKINGS
+
+Reject bookings in the past.
+
+Use server-side validation.
+
+Do not rely only on the mobile date picker.
+
+Return a clear validation response.
+
+---
+
+# PART 16 — DURATION VALIDATION
+
+Validate duration against current product rules.
+
+Do not allow:
+
+```text
+0 minutes
+negative duration
+absurdly large values
+```
+
+Use the current UI's offered duration values where possible.
+
+Do not invent arbitrary business restrictions beyond the current product.
+
+---
+
+# PART 17 — MOBILE SEARCH FLOW
+
+In:
+
+```text
+book-interpreter.tsx
+```
+
+the user selects:
+
+```text
+date
+time
+duration
+...
+```
+
+Then the app should fetch real available interpreters using those actual selections.
+
+Do not load all interpreters first and pretend they are available.
+
+---
+
+# PART 18 — REFRESH AVAILABILITY WHEN SELECTION CHANGES
+
+When user changes:
+
+```text
+date
+start time
+duration
+```
+
+availability results must refresh.
+
+Avoid excessive API calls while the user is still editing.
+
+Use explicit Search/Continue or modest debouncing consistent with the current UI.
+
+Do not redesign the booking flow.
+
+---
+
+# PART 19 — EMPTY AVAILABILITY STATE
+
+If no interpreter is genuinely free:
+
+show:
+
+```text
+No interpreter is available for this time.
+```
+
+Provide the existing UI path to change date/time.
+
+Do not display seeded interpreters as fallback.
+
+---
+
+# PART 20 — BOOKING SUCCESS
+
+After successful backend creation:
+
+show the existing confirmation UI with authoritative response data.
+
+Include where available:
+
+```text
+booking ID
+interpreter name
+date
+time
+duration
+status
+```
+
+Do not construct fake confirmation from form state if the backend returns normalized values.
+
+---
+
+# PART 21 — MY BOOKINGS
+
+Wire the existing:
+
+```text
+getMyBookings()
+```
+
+to real UI.
+
+Provide a visible:
+
+```text
+My Bookings
+```
+
+section/entry.
+
+Prefer the existing dashboard/profile design rather than creating a new primary tab unnecessarily.
+
+---
+
+# PART 22 — BOOKING LIST
+
+Show real bookings for the authenticated user.
+
+At minimum:
+
+```text
+interpreter name
+date/time
+duration
+service type
+status
+```
+
+Newest/upcoming ordering should make sense.
+
+Prefer:
+
+```text
+upcoming first
+past later
+```
+
+if existing data supports it.
+
+---
+
+# PART 23 — UPCOMING VS PAST
+
+Separate or visually distinguish:
+
+```text
+Upcoming
+Past
+```
+
+without major redesign.
+
+An upcoming booking should not disappear just because the user navigated away.
+
+Data must come from PostgreSQL on reload.
+
+---
+
+# PART 24 — BOOKING DETAIL
+
+If existing booking UI has detail capability, wire it to real data.
+
+At minimum a booking row should be understandable without opening raw IDs.
+
+Do not build a large new scheduling subsystem.
+
+---
+
+# PART 25 — BOOKING STATUS
+
+Use actual backend status.
+
+Do not show everything as:
+
+```text
+Confirmed
+```
+
+if database says something else.
+
+Map actual statuses to user-friendly text.
+
+---
+
+# PART 26 — CANCELLATION
+
+Inspect whether booking cancellation already exists.
+
+If a real endpoint already exists, wire it.
+
+If no cancellation endpoint exists, report it as a remaining issue rather than silently inventing a broad cancellation policy in this task.
+
+FIX-018's core scope is:
+
+```text
+availability
+creation
+viewing
+```
+
+---
+
+# PART 27 — INTERPRETER'S BOOKING VIEW
+
+Inspect whether interpreters currently have any way to see bookings assigned to them.
+
+If an existing endpoint/UI exists, ensure it is real.
+
+If not, do not expand FIX-018 into a full interpreter calendar unless it is a small necessary addition.
+
+Report it for a later scheduling improvement if needed.
+
+---
+
+# PART 28 — DATABASE TIME CONSISTENCY
+
+Ensure booking timestamps use a consistent representation.
+
+Prefer:
+
+```text
+TIMESTAMPTZ / UTC storage
+```
+
+with device-local display.
+
+Do not store ambiguous locale-formatted strings such as:
+
+```text
+"10:30 AM, Aug 17"
+```
+
+as the authoritative DB datetime.
+
+---
+
+# PART 29 — TEST A — AVAILABLE INTERPRETER
+
+Interpreter B:
+
+```text
+approved
+no overlapping booking
+```
+
+User A searches:
+
+```text
+date X
+10:00
+60 minutes
+```
+
+Expected:
+
+```text
+B appears
+```
+
+---
+
+# PART 30 — TEST B — OVERLAP
+
+Create booking for B:
+
+```text
+10:00–11:00
+```
+
+Search:
+
+```text
+10:30–11:30
+```
+
+Expected:
+
+```text
+B does NOT appear
+```
+
+---
+
+# PART 31 — TEST C — ADJACENT TIME
+
+Existing:
+
+```text
+10:00–11:00
+```
+
+Search:
+
+```text
+11:00–12:00
+```
+
+Expected:
+
+```text
+B appears
+```
+
+---
+
+# PART 32 — TEST D — RACE CONDITION
+
+Users A and C simultaneously attempt to book B for same overlapping interval.
+
+Expected:
+
+```text
+one succeeds
+one receives 409
+```
+
+Only one DB booking exists.
+
+---
+
+# PART 33 — TEST E — MY BOOKINGS
+
+A creates real booking.
+
+Then:
+
+```text
+restart/reload app
+→ My Bookings
+```
+
+Expected:
+
+```text
+same booking present
+```
+
+---
+
+# PART 34 — TEST F — CANCELLED BOOKING DOESN'T BLOCK
+
+If cancellation status already exists:
+
+Set overlapping booking to cancelled.
+
+Search same interval.
+
+Expected:
+
+```text
+interpreter available
+```
+
+---
+
+# PART 35 — REMOVE SEED LOGIC
+
+Search booking/interpreter paths for:
+
+```text
+seed
+mock
+fake
+sample
+upsert
+```
+
+that create booking-availability interpreters artificially.
+
+Remove production dependence.
+
+Do not delete unrelated demo assets unless safe.
+
+---
+
+# PART 36 — SECURITY TESTS
+
+Unauthenticated:
+
+```text
+create booking → 401
+my bookings → 401
+```
+
+Invalid interpreter UUID:
+
+```text
+→ 404/400
+```
+
+Non-interpreter UUID:
+
+```text
+→ reject
+```
+
+Past datetime:
+
+```text
+→ 400
+```
+
+Overlapping booking:
+
+```text
+→ 409
+```
+
+---
+
+# PART 37 — DO NOT TOUCH
+
+Do not modify:
+
+* LiveKit
+* emergency dispatch
+* transcript system
+* call history
+* admin dashboard
+* profile saving
+* native notification stack
+* database migration-system redesign
+* accessibility overhaul
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+for mobile.
+
+Run API-server TypeScript.
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+or current equivalent.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-018 passes only if:
+
+1. Production availability uses real registered interpreters.
+2. Seed interpreters no longer drive availability.
+3. Date filter is real.
+4. Time filter is real.
+5. Duration filter is real.
+6. Overlap detection works.
+7. Adjacent non-overlapping booking works.
+8. Backend rechecks availability during creation.
+9. Race-condition double booking is prevented.
+10. Selected interpreter is real `users.id`.
+11. Only approved interpreters are bookable.
+12. Past bookings are rejected.
+13. Real booking persists in PostgreSQL.
+14. User can see My Bookings.
+15. Booking survives restart/reload.
+16. No fake confirmation/list data.
+17. TypeScript = 0 errors.
+18. Expo Doctor passes.
+19. No unrelated functionality changed.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-018 RESULT
+
+### Status
+
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### Previous Booking Behaviour
+
+### Real Interpreter Source
+
+### Availability Query
+
+### Overlap Logic
+
+### Booking Creation
+
+### Double-Booking Protection
+
+### Race Test
+
+### My Bookings
+
+### Upcoming/Past Display
+
+### Booking Status
+
+### Database Proof
+
+### Restart Test
+
+### Seed/Mock Removal
+
+### Security Tests
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / exact list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO with reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-019.
