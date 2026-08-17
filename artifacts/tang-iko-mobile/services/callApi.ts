@@ -79,6 +79,7 @@ export interface CallHistoryItem {
   connectedAt:     string | null;
   endedAt:         string | null;
   durationSeconds: number | null;
+  hasTranscript:   boolean;
   participants:    CallParticipant[];
 }
 

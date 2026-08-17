@@ -31,6 +31,10 @@ function NativeTabLayout() {
         <Icon sf={{ default: 'slider.horizontal.3', selected: 'slider.horizontal.3' }} />
         <Label>Settings</Label>
       </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="history">
+        <Icon sf={{ default: 'clock.arrow.trianglehead.counterclockwise.rotate.90', selected: 'clock.arrow.trianglehead.counterclockwise.rotate.90' }} />
+        <Label>History</Label>
+      </NativeTabs.Trigger>
     </NativeTabs>
   );
 }
@@ -127,10 +131,18 @@ function ClassicTabLayout() {
             ),
         }}
       />
-      {/* History is still accessible at /(tabs)/history but hidden from the tab bar */}
       <Tabs.Screen
         name="history"
-        options={{ href: null }}
+        options={{
+          title: 'History',
+          tabBarAccessibilityLabel: 'Call history tab',
+          tabBarIcon: ({ color }) =>
+            isIOS ? (
+              <SymbolView name="clock.arrow.trianglehead.counterclockwise.rotate.90" tintColor={color} size={22} />
+            ) : (
+              <Feather name="clock" size={22} color={color} />
+            ),
+        }}
       />
     </Tabs>
   );

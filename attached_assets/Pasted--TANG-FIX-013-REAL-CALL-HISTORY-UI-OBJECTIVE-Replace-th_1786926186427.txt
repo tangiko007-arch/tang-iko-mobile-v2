@@ -1,0 +1,612 @@
+# TANG FIX-013 — REAL CALL HISTORY UI
+
+## OBJECTIVE
+
+Replace the remaining mock call-history system with real PostgreSQL-backed call history.
+
+Current backend already exposes:
+
+```text
+GET /api/calls/history
+```
+
+from FIX-007.
+
+Current mobile history screen still relies on:
+
+```text
+MOCK_CALL_HISTORY = []
+```
+
+FIX-013 must make call history fully real.
+
+---
+
+# REQUIRED EXPERIENCE
+
+User opens Call History:
+
+```text
+GET /api/calls/history
+→ real calls from PostgreSQL
+→ newest first
+→ incoming/outgoing
+→ audio/video
+→ completed/missed/declined/cancelled/failed
+→ participant names
+→ date/time
+→ duration where available
+```
+
+No mock history in production.
+
+---
+
+# PART 1 — INSPECT CURRENT HISTORY IMPLEMENTATION
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/history.tsx
+artifacts/tang-iko-mobile/data/mockCallHistory.ts
+artifacts/tang-iko-mobile/services/callApi.ts
+artifacts/api-server/src/routes/calls.ts
+```
+
+Determine the exact response shape of:
+
+```text
+GET /api/calls/history
+```
+
+Do not redesign the backend if its existing response already contains enough information.
+
+---
+
+# PART 2 — REMOVE PRODUCTION MOCK DEPENDENCY
+
+The production history screen must no longer import/use:
+
+```text
+MOCK_CALL_HISTORY
+```
+
+If the mock file becomes unused, leave it as dead code for now unless deletion is completely safe.
+
+Do not delete unrelated files unnecessarily.
+
+---
+
+# PART 3 — USE EXISTING callApi
+
+Use:
+
+```text
+getCallHistory()
+```
+
+from:
+
+```text
+services/callApi.ts
+```
+
+If already implemented.
+
+If the helper is incomplete, make the smallest correction necessary.
+
+All protected calls must continue using:
+
+```text
+authedFetch
+```
+
+from FIX-006.
+
+---
+
+# PART 4 — HISTORY LOAD
+
+On screen load/focus:
+
+```text
+set loading
+→ GET /api/calls/history
+→ render real rows
+```
+
+Refresh when screen gains focus so a call that just ended appears without app restart.
+
+If pull-to-refresh already fits the current screen architecture, wire it to the same API call.
+
+Do not redesign the navigation.
+
+---
+
+# PART 5 — DIRECTION
+
+Each history row must show:
+
+```text
+Incoming
+Outgoing
+```
+
+based on authenticated user vs `created_by`.
+
+Use backend-provided direction if already returned.
+
+Do not infer using display names.
+
+---
+
+# PART 6 — CALL TYPE
+
+Show:
+
+```text
+Audio Call
+Video Call
+```
+
+or existing iconography.
+
+Use the real database `callType`.
+
+Do not infer from UI route history.
+
+---
+
+# PART 7 — FINAL STATUS
+
+Support all current call states:
+
+```text
+completed
+missed
+declined
+cancelled
+failed
+```
+
+and any other existing final states.
+
+Display user-friendly wording.
+
+Examples:
+
+```text
+Missed audio call
+Declined video call
+Cancelled call
+Completed call
+Failed call
+```
+
+Do not merge all failures into "Completed."
+
+---
+
+# PART 8 — MISSED CALL LOGIC
+
+Preserve the backend's existing effective status logic.
+
+A recipient whose incoming call was cancelled before acceptance may appear as:
+
+```text
+missed
+```
+
+while the caller sees:
+
+```text
+cancelled / outgoing
+```
+
+Do not overwrite this with client assumptions.
+
+---
+
+# PART 9 — PARTICIPANT NAMES
+
+For one-to-one calls, show the other participant's name.
+
+For group calls, show:
+
+```text
+John, Mary +2
+```
+
+or another concise existing UI style.
+
+Use real participant profiles.
+
+Do not display UUIDs unless data is genuinely missing.
+
+---
+
+# PART 10 — GROUP CALLS
+
+History must support calls with:
+
+```text
+2
+3
+4
+5+
+```
+
+participants.
+
+Do not assume exactly one remote participant.
+
+---
+
+# PART 11 — DATE/TIME
+
+Show meaningful call date/time from backend timestamps.
+
+Use existing device-local formatting conventions.
+
+Do not store reformatted date strings in database.
+
+---
+
+# PART 12 — DURATION
+
+For completed calls with:
+
+```text
+connectedAt
+endedAt
+```
+
+show a calculated duration.
+
+Example:
+
+```text
+04:32
+```
+
+If call never connected:
+
+do not display misleading duration.
+
+---
+
+# PART 13 — HISTORY DETAIL
+
+When a user taps a history item, provide a simple real call detail view or existing detail interaction.
+
+At minimum show:
+
+```text
+participants
+call type
+direction
+final status
+date/time
+duration
+```
+
+Do not build a huge new call analytics screen.
+
+If the current UI already has a details modal, wire it to real data.
+
+---
+
+# PART 14 — CALL BACK
+
+If the existing history UI has Audio/Video callback buttons:
+
+Use real user IDs.
+
+For a one-to-one call:
+
+```text
+tap Call Back
+→ createCall(...)
+→ new callId
+→ /call/room
+```
+
+Do not reuse the old callId.
+
+A callback creates a NEW call.
+
+For group callback, defer unless current product design already supports it.
+
+Do not invent a complex group-redial workflow.
+
+---
+
+# PART 15 — SAVED TRANSCRIPT INDICATOR
+
+FIX-012 now provides saved transcripts.
+
+If a history call has a saved transcript or the app can cheaply check one:
+
+show:
+
+```text
+Transcript saved
+```
+
+or a document icon.
+
+Tapping it may route to:
+
+```text
+/transcript/<callId>
+```
+
+Do not require transcript existence checks for every row if it causes excessive API traffic.
+
+Prefer extending history response with a lightweight:
+
+```text
+hasTranscript
+```
+
+boolean if necessary.
+
+Use the smallest efficient approach.
+
+---
+
+# PART 16 — DELETE HISTORY?
+
+Do NOT add call-history deletion in this task unless already part of the product.
+
+Call records are operational records and distinct from user-controlled transcript deletion.
+
+Transcript deletion must NOT delete the call itself.
+
+---
+
+# PART 17 — EMPTY STATE
+
+If authenticated user genuinely has no calls:
+
+show:
+
+```text
+No calls yet
+```
+
+or existing design.
+
+Do not populate with fake calls.
+
+---
+
+# PART 18 — ERROR STATE
+
+If API fails:
+
+* stop loading
+* keep existing data if already loaded
+* show a retry option or user-friendly message
+
+Do not silently substitute mock history.
+
+---
+
+# PART 19 — SECURITY
+
+The backend history endpoint must return only calls where the authenticated user is/was a participant.
+
+Verify:
+
+```text
+User A history
+→ A's calls only
+```
+
+A random user must not receive another user's calls.
+
+Do not trust mobile filtering as security.
+
+---
+
+# PART 20 — ADMIN
+
+Do not expose all user call history to ordinary Admin through this user screen.
+
+Admin operational reporting is a separate task.
+
+---
+
+# PART 21 — HISTORY TAB
+
+The original audit reported:
+
+```text
+(tabs)/history
+```
+
+exists but was hidden with:
+
+```text
+href: null
+```
+
+Decide based on the existing current navigation design whether Call History should now be reachable.
+
+If there is already a History entry elsewhere, preserve that.
+
+If there is no user-accessible entry at all, expose the existing History tab or add the smallest existing-style navigation entry.
+
+Do not redesign the whole tab bar unnecessarily.
+
+---
+
+# PART 22 — REAL TEST DATA
+
+Use real test calls:
+
+1. completed audio call
+2. completed video call
+3. missed incoming call
+4. declined incoming call
+5. cancelled outgoing call
+6. group call
+7. call with saved transcript
+
+Verify all appear correctly.
+
+---
+
+# PART 23 — RESTART TEST
+
+End a real call.
+
+Restart app.
+
+Open History.
+
+Call must still appear.
+
+This proves PostgreSQL is authoritative.
+
+---
+
+# PART 24 — NO MOCK FALLBACK
+
+Production/native app must never use:
+
+```text
+MOCK_CALL_HISTORY
+```
+
+if real API fails.
+
+Failure must remain a visible failure/empty/error state.
+
+---
+
+# VALIDATION
+
+Run mobile TypeScript:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run API server TypeScript if changed.
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-013 passes only if:
+
+1. History loads from PostgreSQL.
+2. No production mock history.
+3. Incoming/outgoing shown correctly.
+4. Audio/video shown correctly.
+5. Completed/missed/declined/cancelled/failed shown correctly.
+6. Group calls supported.
+7. Participant names displayed.
+8. Date/time displayed.
+9. Duration shown where valid.
+10. New calls appear after completion.
+11. Calls survive app restart.
+12. Empty state uses no fake data.
+13. Security remains participant-scoped.
+14. Saved transcript can be reached where appropriate.
+15. TypeScript = 0 errors.
+16. Expo Doctor passes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-013 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Previous History Behaviour
+
+### API Used
+
+### History Data Shape
+
+### Incoming/Outgoing
+
+### Status Mapping
+
+### Group Calls
+
+### Participant Display
+
+### Duration
+
+### Transcript Integration
+
+### History Navigation
+
+### Real Call Tests
+
+### Restart Test
+
+### Security
+
+### Mock Data
+
+Confirm production no longer uses MOCK_CALL_HISTORY.
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+NO unless native code unexpectedly changes.
+
+### EAS Update
+
+YES if mobile JS changed.
+
+### Backend Republish
+
+YES only if backend/history response changed.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin call audio-route/Bluetooth polish yet.

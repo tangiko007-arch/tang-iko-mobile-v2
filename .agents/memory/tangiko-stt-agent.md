@@ -1,6 +1,6 @@
 ---
-name: TangIKO Transcription Agent (FIX-011) + Transcript Storage (FIX-012)
-description: Architecture and correctness rules for the LiveKit transcription agent, real-time caption overlay, and persistent transcript storage
+name: TangIKO Transcription Agent (FIX-011) + Transcript Storage (FIX-012) + History UI (FIX-013)
+description: Architecture and correctness rules for the LiveKit transcription agent, real-time caption overlay, persistent transcript storage, and real call history screen
 ---
 
 ## FIX-011: LiveKit Transcription Agent
@@ -52,7 +52,7 @@ transcript_segments (
 )
 ```
 
-### API Routes (all in calls.ts or transcripts.ts)
+### API Routes
 - `POST /api/calls/:id/transcript` — save; participant-only; empty-segments rejected (min 1); dedup by segment_id
 - `GET /api/calls/:id/transcript` — fetch with segments ordered by sequence_number; participant-only
 - `GET /api/transcripts` — list for authenticated user; newest first; preview text + participant names
@@ -76,6 +76,42 @@ transcript_segments (
 - `app/transcript/[callId].tsx` — viewer; fetches by callId; grouped by speaker; delete with confirmation
 - `app/transcripts.tsx` — list screen; pull-to-refresh; delete confirmation; accessed from Profile tab
 - Profile tab → "Saved Transcripts" SettingsRow → `/transcripts`
+
+## FIX-013: Real Call History UI
+
+### History Screen — `app/(tabs)/history.tsx`
+
+**Fully real data** — no mock. Connects to `GET /api/calls/history` via existing `getCallHistory()` from `callApi.ts`.
+
+**Key behaviours:**
+- `useFocusEffect` from `expo-router` (NOT `@react-navigation/native` — not installed) → refetches on every tab focus
+- `RefreshControl` → pull-to-refresh
+- Loading spinner on first load; error banner (with retry) keeps existing rows visible on refresh failure
+- NEVER falls back to mock data on error (§24)
+
+**Data shape** (`CallHistoryItem`):
+- `callId, callType, status, effectiveStatus, direction, myStatus, createdAt, connectedAt, endedAt, durationSeconds, hasTranscript, participants`
+- `hasTranscript` added via `EXISTS(SELECT 1 FROM call_transcripts WHERE call_id=c.id)` in the backend SQL
+- `effectiveStatus` = 'missed' when incoming + call was cancelled + my_status was invited/ringing (computed server-side)
+- `direction` = 'outgoing' if `created_by === myUserId`, else 'incoming' (computed server-side)
+
+**Status labels/colors** — all 5 supported:
+- completed → green, missed → amber, declined → red, cancelled → slate, failed → dark red
+
+**Participant display:**
+- Filter out self by userId
+- 1-to-1: other person's `fullName ?? phone`
+- Group: "Name1, Name2 +N" format
+
+**Duration:** from `durationSeconds` field; only shown when > 0; formatted as `MM:SS`
+
+**Detail sheet:** tapping a row opens a bottom sheet with participants, direction, status, date, duration, transcript link, and "Audio Call Back" / "Video Call Back" buttons
+
+**Callback:** `createCall(callType, [otherUserId])` → `router.push('/call/room', { callId })` — NEW call ID, 1-to-1 only (group deferred)
+
+**Tab navigation:** History tab is now visible in ClassicTabLayout (Feather `clock` icon) and NativeTabs. Profile tab also has a "Call History" SettingsRow.
+
+**hasTranscript badge:** Feather `file-text` icon in row; tapping routes to `/transcript/:callId` (bypasses detail sheet)
 
 ### @types/express v5 breaking change
 `req.params[key]` is `string | string[]` — fix: `const { id } = req.params as Record<string, string>;`

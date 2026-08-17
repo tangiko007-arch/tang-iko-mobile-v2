@@ -319,6 +319,9 @@ router.get('/history', requireAuth, async (req, res) => {
        c.ended_at,
        my_p.participant_status AS my_status,
        EXTRACT(EPOCH FROM (c.ended_at - c.connected_at))::int AS duration_seconds
+     , EXISTS(
+         SELECT 1 FROM call_transcripts ct WHERE ct.call_id = c.id
+       ) AS has_transcript
      FROM calls c
      JOIN call_participants my_p ON my_p.call_id = c.id AND my_p.user_id = $1
      ORDER BY c.created_at DESC
@@ -365,6 +368,7 @@ router.get('/history', requireAuth, async (req, res) => {
       connectedAt:     row.connected_at ?? null,
       endedAt:         row.ended_at     ?? null,
       durationSeconds: row.duration_seconds ?? null,
+      hasTranscript:   row.has_transcript  ?? false,
       participants:    (participantsByCall[row.call_id] ?? []).map(formatParticipant),
     };
   });

@@ -392,6 +392,15 @@ export default function ProfileScreen() {
           <SettingsRow icon="zap"         label="Stream Quality"  colors={colors} />
           <SettingsRow icon="help-circle" label="Help & Support"  colors={colors} />
           <SettingsRow
+            icon="clock"
+            label="Call History"
+            colors={colors}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              router.push('/(tabs)/history');
+            }}
+          />
+          <SettingsRow
             icon="file-text"
             label="Saved Transcripts"
             colors={colors}
