@@ -590,6 +590,12 @@ export default function CallRoomScreen() {
         const { token, wsUrl } = await fetchCallToken(callId);
         if (cancelled) return;
 
+        // HOTFIX-002: Guard against empty token/wsUrl — prevents entering
+        // native WebRTC initialization with invalid data (would SIGABRT).
+        if (!token || !wsUrl) {
+          throw new Error('Call setup failed: server did not return connection credentials.');
+        }
+
         // 4. Create and configure the LiveKit room
         const room = new Room({
           adaptiveStream: true,

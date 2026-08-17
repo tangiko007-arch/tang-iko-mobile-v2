@@ -16,18 +16,25 @@
  */
 
 import Constants, { ExecutionEnvironment } from 'expo-constants';
-import { Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import { authedFetch, BASE_URL } from '@/services/apiClient';
 
 // ─── Availability flag ────────────────────────────────────────────────────────
 //
-// Returns true in any native dev-client or standalone build.
-// Returns false in Expo Go (storeClient) and web — native WebRTC is not linked
-// in those environments.
+// Returns true only when:
+//   1. Not running in a web or Expo Go context.
+//   2. Both native modules are actually linked in the binary.
+//      (HOTFIX-002: guards against silent linking failures that would
+//       otherwise let the call path proceed into unlinked native code.)
 export function isLiveKitAvailable(): boolean {
   if (Platform.OS === 'web') return false;
   // ExecutionEnvironment.StoreClient = Expo Go
-  return Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
+  if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient) return false;
+  // Verify native modules are present — avoids proceeding into call
+  // initialization if the binary was built without them linked correctly.
+  if (!NativeModules.LivekitReactNativeModule) return false;
+  if (!NativeModules.WebRTCModule) return false;
+  return true;
 }
 
 // ─── Sign-language-optimised video config ─────────────────────────────────────

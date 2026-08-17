@@ -1,13 +1,11 @@
 /**
- * liveKitGlobals.ts
+ * liveKitGlobals.ts  (web / Expo Go fallback)
  *
- * TypeScript base — used by `tsc --noEmit` for type resolution.
- * Metro NEVER uses this file at runtime; it always prefers the
- * platform-specific variant:
- *   .native.ts → Android / iOS
- *   .web.ts    → Expo Web / Replit preview
- *
- * The signature here must match both platform variants exactly.
+ * No-op on platforms where @livekit/react-native-webrtc is not bundled.
  */
 
-export function initializeLiveKitGlobals(): void {}
+export let globalsRegistered = false;
+
+export function initializeLiveKitGlobals(): void {
+  // No-op — WebRTC globals are not needed outside native builds.
+}

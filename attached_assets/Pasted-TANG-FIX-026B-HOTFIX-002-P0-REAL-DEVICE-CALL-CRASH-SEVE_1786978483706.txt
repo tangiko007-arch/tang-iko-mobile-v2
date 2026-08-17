@@ -1,0 +1,518 @@
+TANG FIX-026B-HOTFIX-002 — P0 REAL-DEVICE CALL CRASH
+
+SEVERITY: P0
+SOURCE: Physical Android device
+STATUS: REPRODUCED
+
+REAL DEVICE EVIDENCE
+
+On the current Android APK:
+
+1. Tang Ikô launches successfully.
+2. Dashboard loads.
+3. Tap "Call an Interpreter".
+4. Pre-Call Context opens normally.
+5. Continue into the interpreter/call flow.
+6. Screen becomes blank/dark.
+7. Android displays:
+
+   "Tang Ikô has stopped"
+
+8. Android terminates the application.
+
+This is a native/process-level crash.
+
+STOP all further FIX-026B testing until this is resolved.
+
+DO NOT redesign the call UI.
+DO NOT remove LiveKit.
+DO NOT disable video calling.
+DO NOT replace real calling with mocks.
+DO NOT catch the error merely to hide the crash.
+
+We need the actual Android crash root cause.
+
+==================================================
+PART 1 — REPRODUCE WITH ANDROID LOGS
+==================================================
+
+Reproduce on a physical Android device or obtain logs from the failing
+device.
+
+Capture:
+
+adb logcat
+
+around the exact crash.
+
+Filter/search for:
+
+FATAL EXCEPTION
+AndroidRuntime
+ReactNativeJS
+LiveKit
+WebRTC
+Camera
+AudioRecord
+AudioTrack
+SecurityException
+IllegalStateException
+UnsatisfiedLinkError
+NoSuchMethodError
+requireNativeComponent
+SIGABRT
+SIGSEGV
+
+Report the FIRST meaningful fatal exception and its stack trace.
+
+Do not diagnose from UI behaviour alone.
+
+==================================================
+PART 2 — IDENTIFY EXACT CRASH BOUNDARY
+==================================================
+
+Trace the navigation sequence beginning from:
+
+Call an Interpreter
+→ Pre-Call Context
+→ Find Interpreter
+→ call creation
+→ /call/room
+→ LiveKit initialization
+→ permissions
+→ Room.connect()
+→ microphone publication
+→ camera publication
+
+Determine the exact last successful operation before Android crashes.
+
+Add temporary safe diagnostic logs if necessary.
+
+Do not log:
+
+JWTs
+LiveKit tokens
+refresh tokens
+OTP codes
+API secrets.
+
+==================================================
+PART 3 — CHECK CURRENT NATIVE BUILD
+==================================================
+
+Confirm the installed APK version:
+
+app version
+versionCode
+runtimeVersion
+
+Confirm that this APK actually contains:
+
+@livekit/react-native
+@livekit/react-native-webrtc
+livekit-client
+expo-updates
+
+Confirm native versions exactly.
+
+Do not rely only on package.json.
+
+Inspect the EAS build that produced the installed APK.
+
+==================================================
+PART 4 — LIVEKIT GLOBAL INITIALIZATION
+==================================================
+
+Audit:
+
+services/liveKitGlobals.native.ts
+services/liveKitComponents.native.ts
+app/_layout.tsx
+app/call/room.tsx
+services/liveKitClient.ts
+
+Verify:
+
+registerGlobals()
+
+executes exactly once BEFORE any LiveKit/WebRTC functionality is used.
+
+Verify no duplicate initialization occurs after navigation.
+
+Verify no web stub is resolving in Android.
+
+==================================================
+PART 5 — ANDROID PERMISSIONS
+==================================================
+
+Inspect the final Android manifest from the installed build.
+
+Confirm:
+
+android.permission.INTERNET
+android.permission.CAMERA
+android.permission.RECORD_AUDIO
+android.permission.MODIFY_AUDIO_SETTINGS
+android.permission.BLUETOOTH_CONNECT
+android.permission.BLUETOOTH_SCAN
+
+Then inspect runtime permission handling.
+
+Before enabling microphone/camera, verify permission has actually been
+granted.
+
+A denied permission must show a controlled message.
+
+It must NEVER crash the process.
+
+==================================================
+PART 6 — DETERMINE AUDIO VS VIDEO BOUNDARY
+==================================================
+
+Test separately:
+
+A. Audio-only call
+B. Video call
+
+Record whether:
+
+Audio crashes
+Video crashes
+Both crash
+
+If only video crashes, inspect camera initialization first.
+
+If both crash, inspect shared LiveKit/WebRTC/audio initialization first.
+
+Do not assume the video subsystem is responsible until this comparison
+is performed.
+
+==================================================
+PART 7 — AUDIOSESSION
+==================================================
+
+FIX-014 introduced:
+
+AudioSession.configureAudio()
+AudioSession.startAudioSession()
+getAudioOutputs()
+selectAudioOutput()
+
+Audit these calls against the EXACT installed
+@livekit/react-native version.
+
+Verify every method exists at runtime on Android.
+
+Check whether configureAudio() is receiving supported option values.
+
+A TypeScript PASS does NOT prove that the native implementation accepts
+those values.
+
+Temporarily isolate each AudioSession operation if necessary to find
+the crashing native call.
+
+==================================================
+PART 8 — CAMERA INITIALIZATION
+==================================================
+
+For video calls verify:
+
+setCameraEnabled(true)
+
+does not execute before:
+
+Room.connect()
+runtime CAMERA permission
+LiveKit participant initialization
+
+Check facingMode configuration.
+
+Check front/back camera availability.
+
+Check whether the physical device exposes the requested camera source.
+
+Failure must be handled without process termination.
+
+==================================================
+PART 9 — LIVEKIT CONNECTION
+==================================================
+
+Verify the production sequence:
+
+POST /api/calls
+→ real callId
+→ POST /api/calls/token
+→ token
+→ wsUrl
+→ new Room()
+→ room.connect(wsUrl, token)
+
+Verify:
+
+callId is valid UUID
+wsUrl is valid
+token isn't empty
+token corresponds to tangiko-call-{callId}
+
+Do not expose the token in the report.
+
+If API/token acquisition fails, the app must display an error rather
+than entering native media initialization with invalid data.
+
+==================================================
+PART 10 — NEW ARCHITECTURE COMPATIBILITY
+==================================================
+
+The current Android build previously reported:
+
+newArchEnabled: true
+
+Check compatibility of the EXACT installed versions of:
+
+Expo SDK
+React Native
+@livekit/react-native
+@livekit/react-native-webrtc
+
+with React Native New Architecture.
+
+Use the fatal Android stack trace as the deciding evidence.
+
+Do NOT randomly disable New Architecture.
+
+If the crash is proven to be New Architecture related, document the
+evidence before changing configuration.
+
+==================================================
+PART 11 — ERROR BOUNDARY
+==================================================
+
+JS-level call setup failures must not result in a blank screen.
+
+If:
+
+token request fails
+getCall fails
+permissions fail
+Room.connect rejects
+microphone initialization rejects
+camera initialization rejects
+AudioSession rejects
+
+show a controlled:
+
+"Call could not be started"
+
+screen/Alert and allow the user to return safely.
+
+This is secondary protection.
+
+It is NOT a substitute for fixing a native fatal exception.
+
+==================================================
+PART 12 — REAL DEVICE TEST
+==================================================
+
+After fixing, test on the SAME physical Android device.
+
+TEST A — AUDIO
+
+User A
+→ Call an Interpreter
+→ Audio call
+→ room opens
+→ microphone starts
+→ no Android crash
+
+TEST B — VIDEO
+
+User A
+→ Call an Interpreter
+→ Video call
+→ room opens
+→ camera preview appears
+→ microphone starts
+→ no Android crash
+
+Keep each connected for at least 60 seconds.
+
+==================================================
+PART 13 — TWO DEVICE TEST
+==================================================
+
+After single-device crash is resolved:
+
+Device A calls Device B.
+
+Verify:
+
+A joins
+B accepts
+B joins same callId
+audio A→B
+audio B→A
+
+Then video:
+
+A sees B
+B sees A
+A hears B
+B hears A
+
+No crash on either device.
+
+==================================================
+PART 14 — REGRESSION
+==================================================
+
+Verify:
+
+mute/unmute
+camera off/on
+front/back camera
+speaker
+earpiece
+Bluetooth if available
+captions
+People sheet
+end call
+
+None may crash the app.
+
+==================================================
+PART 15 — VALIDATION
+==================================================
+
+Run:
+
+Mobile TypeScript
+API TypeScript
+Transcription Agent TypeScript
+Expo Doctor
+
+Expected:
+
+0 TypeScript errors
+18/18 Expo Doctor
+
+==================================================
+APK / OTA DECISION
+==================================================
+
+This is important.
+
+If the fix changes ONLY JS/TS and uses native APIs already present in
+the installed binary:
+
+EAS Update may be sufficient.
+
+If the fix changes ANY of:
+
+native package versions
+app.json native permissions
+newArchEnabled
+Expo config plugins
+AndroidManifest
+LiveKit/WebRTC native dependencies
+native Android code
+
+A NEW APK IS REQUIRED.
+
+Do not publish an OTA and claim success if the crash originates from
+native binary incompatibility.
+
+==================================================
+ACCEPTANCE CRITERIA
+==================================================
+
+PASS only when:
+
+1. Actual Android fatal exception identified.
+2. Exact crashing operation identified.
+3. Root cause fixed rather than hidden.
+4. Audio call opens on physical Android.
+5. Video call opens on physical Android.
+6. App remains alive for at least 60 seconds.
+7. Camera works.
+8. Microphone works.
+9. End call returns safely.
+10. Two-device test completed or explicitly marked pending.
+11. TypeScript = 0 errors.
+12. Expo Doctor = 18/18.
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+## TANG FIX-026B-HOTFIX-002 RESULT
+
+### Status
+
+### Severity
+P0
+
+### Device
+
+### Installed App Version
+
+### versionCode
+
+### Runtime Version
+
+### Reproduction
+
+### Android Fatal Exception
+
+### Fatal Stack Trace Summary
+
+### Exact Crash Boundary
+
+### Root Cause
+
+### Files Changed
+
+### LiveKit Finding
+
+### WebRTC Finding
+
+### AudioSession Finding
+
+### Camera Finding
+
+### Permission Finding
+
+### New Architecture Finding
+
+### Backend / Token Finding
+
+### Audio Real-Device Test
+PASS / FAIL / NOT TESTED
+
+### Video Real-Device Test
+PASS / FAIL / NOT TESTED
+
+### 60-Second Stability Test
+PASS / FAIL / NOT TESTED
+
+### Two-Device Test
+PASS / FAIL / NOT TESTED
+
+### TypeScript
+
+### Expo Doctor
+
+### Backend Republish Required
+YES / NO
+
+### EAS Update Required
+YES / NO
+
+### NEW APK REQUIRED
+YES / NO
+
+### Can FIX-026B Continue?
+YES / NO
+
+STOP.

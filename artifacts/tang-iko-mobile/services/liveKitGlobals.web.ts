@@ -1,13 +1,12 @@
 /**
  * liveKitGlobals.web.ts
  *
- * Metro resolves this file for the Expo Web / Replit preview bundle.
- * Native LiveKit WebRTC is intentionally unavailable on web — this is
- * a deliberate no-op so the app can boot and render normally without
- * @livekit/react-native-webrtc ever entering the web bundle.
+ * No-op on the web target. @livekit/react-native-webrtc is never bundled
+ * for web; WebRTC is available natively in browsers.
  */
 
+export let globalsRegistered = false;
+
 export function initializeLiveKitGlobals(): void {
-  // No-op on web. Native WebRTC globals are only needed in the
-  // Android / iOS native build (see liveKitGlobals.native.ts).
+  // No-op on web.
 }
