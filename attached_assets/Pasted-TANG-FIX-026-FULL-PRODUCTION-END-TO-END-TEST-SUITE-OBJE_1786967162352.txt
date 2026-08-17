@@ -1,0 +1,1342 @@
+TANG FIX-026 — FULL PRODUCTION END-TO-END TEST SUITE
+
+OBJECTIVE
+
+Run a complete production-grade end-to-end validation of Tang Ikô.
+
+This fix is TESTING + DEFECT DISCOVERY.
+
+Do NOT add new features.
+
+Do NOT redesign screens.
+
+Do NOT silently fix broad issues during the test run.
+
+If a defect is found:
+1. capture exact evidence
+2. classify severity
+3. fix only if it is small, surgical, and clearly within existing behavior
+4. otherwise report it for FIX-027 or a blocking hotfix
+
+The system under test must be the real production architecture:
+
+Android app
+→ production API
+→ PostgreSQL
+→ FCM
+→ LiveKit
+→ transcription agent
+→ object storage
+
+No mocks.
+No seeded production fallbacks.
+No fake success states.
+
+--------------------------------------------------
+PART 1 — FREEZE TEST ENVIRONMENT
+--------------------------------------------------
+
+Record:
+
+App version
+versionCode
+EAS build ID
+Android package
+API base URL
+backend deployment timestamp/build
+LiveKit project/environment
+transcription agent status
+database environment
+FCM project
+object storage environment
+
+Do not test against mixed dev/prod components without clearly identifying them.
+
+--------------------------------------------------
+PART 2 — VERIFY PRODUCTION BACKEND FIRST
+--------------------------------------------------
+
+Before mobile testing, verify production API is current.
+
+Check:
+
+GET /api/healthz
+
+Protected endpoint without JWT:
+→ 401
+
+Admin endpoint with normal JWT:
+→ 403
+
+No required route should return routing 404.
+
+Verify latest routes exist for:
+
+auth refresh/logout
+calls
+call history
+transcripts
+emergency
+bookings
+admin
+avatar
+interpreter bookings
+
+--------------------------------------------------
+PART 3 — STARTUP / ENVIRONMENT SECURITY
+--------------------------------------------------
+
+Confirm production backend:
+
+NODE_ENV=production
+
+Required env validation passes.
+
+No development OTP bypass active.
+
+No weak JWT fallback active.
+
+Helmet/security headers enabled.
+
+CORS allow-list active.
+
+Rate limiting active.
+
+Do not print secrets.
+
+--------------------------------------------------
+PART 4 — TEST ACCOUNTS
+--------------------------------------------------
+
+Prepare real accounts:
+
+USER A
+normal/deaf or hearing user
+
+USER B
+normal second user
+
+INTERPRETER C
+approved interpreter
+
+INTERPRETER D
+approved interpreter if available
+
+ADMIN
+existing authorized admin
+
+OPTIONAL USER E
+non-admin security test account
+
+Keep credentials/tokens out of final report.
+
+Use masked IDs.
+
+--------------------------------------------------
+PART 5 — CLEAN BASELINE
+--------------------------------------------------
+
+Before testing:
+
+Record existing DB counts for:
+
+users
+calls
+call_participants
+bookings
+emergency_requests
+call_transcripts
+
+Do not delete production user data casually.
+
+If a dedicated production-test subset exists, use it.
+
+--------------------------------------------------
+PART 6 — REGISTRATION TEST
+--------------------------------------------------
+
+Register a brand-new normal user.
+
+Verify:
+
+OTP sent
+OTP verified
+no production 123456 bypass
+profile onboarding works
+role saves
+is_admin = false
+session created
+refresh token session created
+
+Restart app.
+
+User remains correctly authenticated or can log in normally according to product design.
+
+--------------------------------------------------
+PART 7 — OTP ABUSE TEST
+--------------------------------------------------
+
+Repeat send OTP enough times to verify:
+
+429 eventually occurs
+
+Repeat bad verification attempts:
+
+429 / temporary block eventually occurs
+
+Do not spam real SMS excessively.
+
+Use the minimum requests necessary.
+
+--------------------------------------------------
+PART 8 — ADMIN ESCALATION TEST
+--------------------------------------------------
+
+Newly registered user:
+
+attempt profile body containing:
+
+isAdmin=true
+is_admin=true
+
+Expected:
+DB remains false
+
+Attempt admin endpoint:
+403
+
+PASS required.
+
+--------------------------------------------------
+PART 9 — PROFILE TEST
+--------------------------------------------------
+
+Edit:
+
+full name
+state
+LGA
+
+Verify:
+
+backend returns authoritative values
+UI updates immediately
+restart app
+values persist
+
+--------------------------------------------------
+PART 10 — AVATAR STORAGE TEST
+--------------------------------------------------
+
+Upload a real image.
+
+Verify:
+
+image compressed
+POST /api/user/avatar succeeds
+users.avatar_url contains object-storage URL/path
+NOT data:image;base64
+
+Restart app.
+
+Avatar still loads.
+
+Replace avatar.
+
+New image appears.
+
+Old object cleaned up if architecture supports it.
+
+--------------------------------------------------
+PART 11 — AVATAR FAILURE TEST
+--------------------------------------------------
+
+Trigger an upload failure where practical.
+
+Expected:
+
+old avatar remains
+DB unchanged
+session unchanged
+clear error shown
+
+--------------------------------------------------
+PART 12 — CONTACT TEST
+--------------------------------------------------
+
+User A adds User B as contact.
+
+Verify real:
+
+users.id link
+contacts row
+contact appears after restart
+
+Remove/re-add if current product supports it.
+
+No mock contact appears.
+
+--------------------------------------------------
+PART 13 — 1-TO-1 AUDIO CALL
+--------------------------------------------------
+
+Use two physical Android devices if possible.
+
+A calls B.
+
+Verify chain:
+
+POST /api/calls
+real callId
+B receives FCM incoming call
+B rings/vibrates
+B accepts
+same callId
+same LiveKit room
+A hears B
+B hears A
+
+PASS requires actual media.
+
+Do not infer from compile success.
+
+--------------------------------------------------
+PART 14 — AUDIO CONTROLS
+--------------------------------------------------
+
+During A↔B call test:
+
+mute/unmute
+earpiece
+speaker
+Bluetooth if available
+
+Verify each control changes real audio behavior.
+
+--------------------------------------------------
+PART 15 — CALL CANCELLATION
+--------------------------------------------------
+
+A calls B.
+
+Before B answers:
+
+A cancels.
+
+Expected:
+
+caller history = Cancelled
+recipient history = Missed
+B incoming UI closes
+notification cleared
+DB status correct
+
+--------------------------------------------------
+PART 16 — CALL DECLINE
+--------------------------------------------------
+
+A calls B.
+
+B declines.
+
+Expected:
+
+A sees Declined
+B sees Declined
+call status correct
+no LiveKit room join by B
+history consistent
+
+--------------------------------------------------
+PART 17 — VIDEO CALL
+--------------------------------------------------
+
+A calls B video.
+
+Verify:
+
+A sees B
+B sees A
+both hear each other
+
+Test:
+
+camera off/on
+front/back
+mute/unmute
+
+--------------------------------------------------
+PART 18 — NETWORK RECONNECT
+--------------------------------------------------
+
+During active call:
+
+temporarily disable network on one device
+restore it
+
+Expected:
+
+Reconnecting
+then Connected
+
+Media resumes.
+
+If permanent disconnect occurs:
+DB does not stay incorrectly connected forever.
+
+--------------------------------------------------
+PART 19 — BACKGROUND / FOREGROUND
+--------------------------------------------------
+
+During active call:
+
+background app
+wait briefly
+foreground app
+
+Verify:
+
+no crash
+audio behavior documented
+camera resumes safely
+
+If Android background audio stops after longer suspension:
+record as known limitation if foreground service still absent.
+
+Do not hide it.
+
+--------------------------------------------------
+PART 20 — GROUP CALL
+--------------------------------------------------
+
+Use 3 devices/accounts if available.
+
+A+B connected.
+
+A adds C.
+
+Verify:
+
+C receives invitation
+C accepts
+same callId
+same LiveKit room
+A hears B+C
+B hears A+C
+C hears A+B
+
+Video group test if practical.
+
+--------------------------------------------------
+PART 21 — GROUP LEAVE
+--------------------------------------------------
+
+C leaves.
+
+Expected:
+
+A+B remain connected
+C status = left
+call remains connected
+
+--------------------------------------------------
+PART 22 — GROUP REMOVE
+--------------------------------------------------
+
+Host removes C.
+
+Expected:
+
+C kicked from LiveKit
+C cannot get new call token
+A+B continue
+
+--------------------------------------------------
+PART 23 — LIVE CAPTIONS
+--------------------------------------------------
+
+During real call:
+
+A speaks clear English phrase.
+
+Verify B sees real transcription.
+
+B speaks.
+
+Verify A sees B's transcription.
+
+Check speaker attribution.
+
+No mock caption content.
+
+--------------------------------------------------
+PART 24 — CAPTION FAILURE TOLERANCE
+--------------------------------------------------
+
+If transcription agent can be safely paused/restarted:
+
+verify call continues even when captions fail.
+
+Caption failure must not end media call.
+
+--------------------------------------------------
+PART 25 — TRANSCRIPT SAVE
+--------------------------------------------------
+
+End a call with real final captions.
+
+Choose:
+
+Save Transcript
+
+Verify:
+
+call_transcripts row
+transcript_segments rows
+final segments only
+speaker attribution
+no raw audio/video stored
+
+--------------------------------------------------
+PART 26 — TRANSCRIPT VIEW
+--------------------------------------------------
+
+Restart app.
+
+Profile → Saved Transcripts.
+
+Open saved transcript.
+
+Verify persisted content and chronological order.
+
+--------------------------------------------------
+PART 27 — TRANSCRIPT DELETE
+--------------------------------------------------
+
+Delete transcript.
+
+Verify:
+
+confirmation shown
+DB transcript deleted
+segments cascade-delete
+restart app
+transcript does not return
+
+--------------------------------------------------
+PART 28 — TRANSCRIPT PRIVACY
+--------------------------------------------------
+
+Unrelated User E attempts transcript access.
+
+Expected:
+403
+
+Admin dashboard:
+
+may show hasTranscript
+must not show transcript text.
+
+--------------------------------------------------
+PART 29 — CALL HISTORY
+--------------------------------------------------
+
+Generate:
+
+completed audio
+completed video
+missed
+declined
+cancelled
+failed if safely testable
+group call
+
+Verify History:
+
+real participant names
+incoming/outgoing
+correct effectiveStatus
+duration where valid
+hasTranscript badge where appropriate
+
+Restart app.
+
+History persists.
+
+--------------------------------------------------
+PART 30 — EMERGENCY REQUEST
+--------------------------------------------------
+
+Requester A creates real emergency interpreter request.
+
+Verify:
+
+DB request created
+real status = searching
+approved available interpreter notified
+no fake timed match
+
+--------------------------------------------------
+PART 31 — EMERGENCY ACCEPT
+--------------------------------------------------
+
+Interpreter C accepts.
+
+Verify:
+
+atomic winner
+matched_interpreter_id = C
+real callId created
+requester receives update
+requester + interpreter enter same real call architecture
+
+--------------------------------------------------
+PART 32 — EMERGENCY RACE
+--------------------------------------------------
+
+If two approved interpreters available:
+
+C and D attempt accept simultaneously.
+
+Expected:
+
+one 200
+one 409
+
+Only one matched interpreter in DB.
+
+--------------------------------------------------
+PART 33 — EMERGENCY DECLINE
+--------------------------------------------------
+
+C declines.
+
+Request remains searchable for another interpreter.
+
+Do not mark request globally failed.
+
+--------------------------------------------------
+PART 34 — EMERGENCY CANCEL
+--------------------------------------------------
+
+Requester cancels while searching.
+
+Expected:
+
+status cancelled
+interpreter offer disappears
+stale accept fails
+
+--------------------------------------------------
+PART 35 — DUPLICATE EMERGENCY SECURITY
+--------------------------------------------------
+
+Same requester attempts second active emergency.
+
+Expected:
+
+409 / blocked
+
+No duplicate FCM spam.
+
+--------------------------------------------------
+PART 36 — INTERPRETER AVAILABILITY
+--------------------------------------------------
+
+Interpreter toggles unavailable.
+
+Create emergency request.
+
+Verify unavailable interpreter is not matched/notified.
+
+Toggle available.
+
+New request:
+interpreter becomes eligible again.
+
+--------------------------------------------------
+PART 37 — BOOKING SEARCH
+--------------------------------------------------
+
+Requester chooses future:
+
+date
+time
+duration
+
+Verify available interpreters are real registered approved users.
+
+No seed-only interpreter appears.
+
+--------------------------------------------------
+PART 38 — BOOKING OVERLAP
+--------------------------------------------------
+
+Book Interpreter C:
+
+10:00–11:00
+
+Search:
+
+10:30–11:30
+→ C unavailable
+
+Search:
+
+11:00–12:00
+→ C available
+
+PASS.
+
+--------------------------------------------------
+PART 39 — BOOKING CREATE
+--------------------------------------------------
+
+Create real booking.
+
+Verify:
+
+PostgreSQL row
+scheduled_start
+scheduled_end
+requester
+interpreter
+status pending
+
+Requester My Bookings shows it.
+
+Interpreter receives booking_request FCM.
+
+--------------------------------------------------
+PART 40 — INTERPRETER BOOKING ACCEPT
+--------------------------------------------------
+
+Interpreter opens My Schedule.
+
+Accept booking.
+
+Verify:
+
+status accepted
+Requester My Bookings updates
+FCM booking_accepted delivered
+
+--------------------------------------------------
+PART 41 — BOOKING REJECT
+--------------------------------------------------
+
+Create another booking.
+
+Interpreter rejects.
+
+Verify:
+
+status rejected
+slot becomes available again
+requester receives update
+
+--------------------------------------------------
+PART 42 — BOOKING CANCEL
+--------------------------------------------------
+
+Requester cancels pending or future accepted booking.
+
+Verify:
+
+status cancelled
+interpreter notified
+slot released
+
+--------------------------------------------------
+PART 43 — BOOKING RESCHEDULE
+--------------------------------------------------
+
+Requester reschedules future booking.
+
+Verify:
+
+transactional update
+new time shown
+old time released
+accepted booking returns to pending if current rule requires re-approval
+interpreter receives reschedule notification
+
+--------------------------------------------------
+PART 44 — BOOKING CONFLICT
+--------------------------------------------------
+
+Attempt conflicting reschedule.
+
+Expected:
+409
+
+Original booking unchanged.
+
+--------------------------------------------------
+PART 45 — ADMIN DASHBOARD
+--------------------------------------------------
+
+Admin logs in.
+
+Verify real:
+
+users count
+approved/pending interpreters
+active calls
+emergency counts
+upcoming bookings
+
+Compare selected counts to direct SQL.
+
+--------------------------------------------------
+PART 46 — ADMIN INTERPRETER APPROVAL
+--------------------------------------------------
+
+Create/identify pending interpreter.
+
+Admin approves.
+
+Verify:
+
+approval_status = approved
+is_admin remains false
+
+Interpreter status refresh works.
+
+--------------------------------------------------
+PART 47 — ADMIN GRANT / REVOKE
+--------------------------------------------------
+
+Admin grants User E admin.
+
+Verify:
+DB true
+GET /me true
+
+Revoke E.
+
+Using E's old valid JWT:
+
+admin endpoint → 403
+
+Last-admin protection:
+409 if attempting to remove final admin
+
+--------------------------------------------------
+PART 48 — SECURITY REFRESH ROTATION
+--------------------------------------------------
+
+Refresh token A:
+
+refresh
+→ token B
+
+Reuse A:
+401
+
+Use B:
+works once
+
+Logout:
+B or current token cannot refresh afterwards according to session design
+
+PASS.
+
+--------------------------------------------------
+PART 49 — CORS
+--------------------------------------------------
+
+Approved browser origin:
+allowed
+
+unknown origin:
+rejected
+
+native/no Origin:
+allowed
+
+--------------------------------------------------
+PART 50 — UUID VALIDATION
+--------------------------------------------------
+
+Authenticated malformed UUID request on representative routes:
+
+calls
+bookings
+emergency
+admin
+transcripts
+
+Expected:
+400
+
+No raw PostgreSQL error.
+
+--------------------------------------------------
+PART 51 — BODY LIMIT
+--------------------------------------------------
+
+Oversized JSON request:
+
+413
+
+Avatar endpoint:
+provider-specific/avatar upload size guard works.
+
+--------------------------------------------------
+PART 52 — ERROR SANITIZATION
+--------------------------------------------------
+
+Force representative server errors safely.
+
+Production response must not include:
+
+stack traces
+SQL
+file paths
+database URL
+secret values
+
+--------------------------------------------------
+PART 53 — RATE LIMIT
+--------------------------------------------------
+
+Verify representative 429 behavior for:
+
+OTP
+general API / sensitive endpoint
+
+Do not exhaust production limits unnecessarily.
+
+--------------------------------------------------
+PART 54 — ACCESSIBILITY TALKBACK
+--------------------------------------------------
+
+On Android device enable TalkBack.
+
+Test at minimum:
+
+login
+OTP
+tabs
+contact call
+active call controls
+incoming call
+emergency
+booking
+interpreter schedule
+transcripts/history
+admin
+
+Record actual failures.
+
+Do not claim PASS from code inspection alone.
+
+--------------------------------------------------
+PART 55 — LARGE TEXT
+--------------------------------------------------
+
+Increase Android font size.
+
+Test:
+
+auth
+call controls
+incoming call
+booking cards
+emergency
+profile
+admin
+
+Record clipping/overlap.
+
+--------------------------------------------------
+PART 56 — AVATAR / OBJECT STORAGE SECURITY
+--------------------------------------------------
+
+Verify:
+
+storage credential not in mobile
+user cannot target another user's avatar
+new DB avatar is not base64
+
+--------------------------------------------------
+PART 57 — WEB PREVIEW
+--------------------------------------------------
+
+Run Expo/Replit web preview.
+
+Record exact result.
+
+Known possible issue:
+expo-image-manipulator web compatibility from FIX-023.
+
+If still broken:
+classify as release blocker or non-release web-only defect depending on intended production platform.
+
+Do not falsely mark healthy.
+
+--------------------------------------------------
+PART 58 — MOCK-FREE PRODUCTION
+--------------------------------------------------
+
+Verify production paths never fallback to:
+
+mockCallHistory
+mockInterpreters
+SEED_REQUESTS
+MOCK_PARTICIPANTS
+MOCK_CAPTIONS
+
+Native production must use real data.
+
+Preview-only mocks may remain platform-isolated.
+
+--------------------------------------------------
+PART 59 — DATABASE CONSISTENCY
+--------------------------------------------------
+
+After test suite inspect:
+
+orphan calls
+orphan participants
+duplicate active emergency requests
+overlapping accepted bookings
+orphan transcript segments
+broken avatar URLs
+unexpected admin accounts
+
+Report any consistency defect.
+
+--------------------------------------------------
+PART 60 — LOG REVIEW
+--------------------------------------------------
+
+Review production logs generated during testing.
+
+Confirm no:
+
+OTP
+JWT
+refresh token
+password
+storage secret
+LiveKit secret
+Firebase private credential
+
+appears.
+
+--------------------------------------------------
+PART 61 — CRASH / ERROR REVIEW
+--------------------------------------------------
+
+Record:
+
+app crashes
+JS exceptions
+native crashes
+API 5xx
+FCM failures
+LiveKit disconnect failures
+transcription worker failures
+
+Classify each.
+
+--------------------------------------------------
+PART 62 — DEFECT SEVERITY
+--------------------------------------------------
+
+Classify every discovered issue:
+
+P0 — security/data loss/app unusable
+P1 — core feature broken
+P2 — significant but workaround exists
+P3 — polish/minor
+
+FIX-027 must not proceed with unresolved P0 or P1 defects.
+
+--------------------------------------------------
+PART 63 — HOTFIX RULE
+--------------------------------------------------
+
+If a P0/P1 defect has:
+
+clear root cause
+small surgical fix
+low regression risk
+
+it may be fixed during FIX-026.
+
+After fix:
+rerun affected scenario.
+
+Do NOT turn FIX-026 into broad feature development.
+
+--------------------------------------------------
+PART 64 — FINAL PRODUCTION READINESS SCORE
+--------------------------------------------------
+
+Provide status by subsystem:
+
+Auth
+Profile
+Contacts
+1:1 Calling
+Group Calling
+Incoming Calls
+Audio Routing
+Captions
+Transcripts
+Call History
+Emergency
+Bookings
+Interpreter Dashboard
+Admin
+Security
+Accessibility
+Object Storage
+Web Preview
+
+Use:
+
+PASS
+PARTIAL
+FAIL
+NOT TESTED
+
+Do not convert untested items to PASS.
+
+--------------------------------------------------
+VALIDATION
+--------------------------------------------------
+
+Run:
+
+Mobile TypeScript
+0 errors
+
+Backend TypeScript
+0 errors
+
+Transcription agent TypeScript
+0 errors
+
+Expo Doctor
+all checks pass
+
+Backend production route smoke test
+
+Real-device Android test
+
+--------------------------------------------------
+ACCEPTANCE CRITERIA
+--------------------------------------------------
+
+FIX-026 passes only if:
+
+1. Production backend is current.
+2. Registration works end-to-end.
+3. Profile persistence works.
+4. Object-storage avatar works.
+5. Contacts work.
+6. Real 1:1 audio works on devices.
+7. Real 1:1 video works.
+8. Incoming call delivery works.
+9. Group call is physically validated where devices are available.
+10. Call states/history are consistent.
+11. Real captions work.
+12. Transcript save/view/delete works.
+13. Emergency dispatch works.
+14. Booking lifecycle works.
+15. Interpreter operations work.
+16. Admin operations work.
+17. Refresh rotation/logout security works.
+18. Production security controls pass.
+19. Accessibility has physical-device evidence.
+20. No production mock fallback exists.
+21. Logs contain no secrets.
+22. No unresolved P0 defects.
+23. No unresolved P1 defects.
+24. All untested areas are explicitly marked.
+25. Final defect list is produced.
+
+--------------------------------------------------
+FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+## TANG FIX-026 RESULT
+
+### Overall Status
+PASS / CONDITIONAL PASS / FAIL
+
+### Test Environment
+
+### App Build
+
+### Backend Deployment
+
+### Test Accounts
+Masked only.
+
+### Registration
+
+### OTP Security
+
+### Profile
+
+### Avatar/Object Storage
+
+### Contacts
+
+### 1-to-1 Audio
+
+### Audio Controls
+
+### Call Cancel
+
+### Call Decline
+
+### 1-to-1 Video
+
+### Network Reconnect
+
+### Background Behaviour
+
+### Group Calling
+
+### Incoming Calls
+
+### Live Captions
+
+### Caption Failure
+
+### Transcript Save
+
+### Transcript View
+
+### Transcript Delete
+
+### Transcript Privacy
+
+### Call History
+
+### Emergency Dispatch
+
+### Emergency Race
+
+### Emergency Cancellation
+
+### Interpreter Availability
+
+### Booking Search
+
+### Booking Overlap
+
+### Booking Creation
+
+### Interpreter Booking Accept/Reject
+
+### Booking Cancel
+
+### Booking Reschedule
+
+### Admin Dashboard
+
+### Admin Approval
+
+### Admin Grant/Revoke
+
+### Refresh Rotation
+
+### Logout Revocation
+
+### CORS
+
+### UUID Validation
+
+### Body Limits
+
+### Error Sanitization
+
+### Rate Limiting
+
+### TalkBack
+
+### Large Text
+
+### Web Preview
+
+### Mock-Free Verification
+
+### Database Consistency
+
+### Production Log Review
+
+### TypeScript
+Mobile:
+Backend:
+Agent:
+
+### Expo Doctor
+
+### Defects Found
+
+For each:
+ID
+Severity
+Subsystem
+Reproduction
+Root cause if known
+Status
+
+### P0 Defects
+Count
+
+### P1 Defects
+Count
+
+### P2 Defects
+Count
+
+### P3 Defects
+Count
+
+### Production Readiness Matrix
+
+Auth:
+Profile:
+Contacts:
+Calling:
+Group Calls:
+Incoming Calls:
+Captions:
+Transcripts:
+History:
+Emergency:
+Bookings:
+Interpreter:
+Admin:
+Security:
+Accessibility:
+Object Storage:
+Web Preview:
+
+### Can FIX-027 Begin?
+YES / NO
+
+Explain exactly why.
+
+### NEW APK REQUIRED
+YES/NO based only on hotfixes made during FIX-026.
+
+### EAS Update Required
+
+### Backend Republish Required
+
+### Remaining Blocking Issues
+
+STOP.
+
+Do not begin FIX-027.

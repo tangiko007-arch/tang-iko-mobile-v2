@@ -15,3 +15,4 @@
 - [TangIKO security hardening](tangiko-security-hardening.md) — FIX-022: rate limits, refresh sessions, CORS allow-list, helmet, UUID guards, error handler status passthrough, NODE_ENV script coupling
 - [TangIKO accessibility patterns](tangiko-accessibility.md) — FIX-024: live regions, accessibilityViewIsModal, loading spinner text, composite row labels, selection state, decorative props
 - [TangIKO dead-code inventory](tangiko-dead-code.md) — FIX-025: deleted files, retained preview-only items, FK scaffolding rules, streaming vs call route distinction
+- [TangIKO production deployment](tangiko-prod-deployment.md) — FIX-026: stale binary root cause, correct route paths, body-limit caveat, CORS proxy behavior, test account cleanup
