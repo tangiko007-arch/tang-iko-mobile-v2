@@ -1,0 +1,440 @@
+TANG FIX-026B-HOTFIX-001 — REAL DEVICE PROFILE SAVE FAILURE
+
+SEVERITY: P1
+SOURCE: Physical Android device testing
+STATUS: REPRODUCED
+
+REAL-DEVICE EVIDENCE
+
+During FIX-026B testing on a physical Android device:
+
+1. Registration/authentication reached profile setup successfully.
+2. Role selected:
+   General / Hearing User
+3. Profile details were entered.
+4. User tapped Continue.
+5. Android displayed:
+
+   "Profile not saved"
+   "Could not save your profile. Please check your connection and try again."
+
+This blocks completion of onboarding.
+
+DO NOT continue FIX-026B until this defect is fixed and retested.
+
+--------------------------------------------------
+OBJECTIVE
+--------------------------------------------------
+
+Find the exact reason the real Android app cannot save the onboarding
+profile to the production API and apply the smallest safe fix.
+
+DO NOT redesign the profile screen.
+DO NOT change the onboarding flow.
+DO NOT change unrelated architecture.
+DO NOT weaken authentication or validation.
+DO NOT use mock data.
+DO NOT hide the error and pretend the save succeeded.
+
+The profile MUST actually persist in PostgreSQL.
+
+--------------------------------------------------
+PART 1 — TRACE THE REAL REQUEST
+--------------------------------------------------
+
+Inspect the mobile code responsible for the Continue button on this
+profile/onboarding screen.
+
+Identify:
+
+- exact function called
+- exact endpoint
+- HTTP method
+- production API base URL
+- Authorization header behavior
+- Content-Type
+- exact JSON body
+- role value being sent
+- fullName value
+- gender value if present
+- phone handling
+- state value
+- LGA value
+
+Confirm the physical APK is targeting:
+
+https://mobiles.tangiko.com
+
+Do not assume.
+
+--------------------------------------------------
+PART 2 — INSPECT BACKEND CONTRACT
+--------------------------------------------------
+
+Find the backend endpoint receiving this profile request.
+
+Inspect:
+
+- route
+- middleware
+- Zod schema
+- allowed role enum
+- required fields
+- optional fields
+- state/LGA validation
+- SQL UPDATE
+- is_onboarded behavior
+- response shape
+
+Compare the mobile request field-by-field with the backend schema.
+
+Pay particular attention to the UI role:
+
+"General / Hearing User"
+
+Determine the actual internal role value being sent.
+
+The backend currently expects known role values such as:
+
+deaf_user
+doctor_nurse
+interpreter
+family_member
+hearing_user
+
+Verify that the mobile is sending:
+
+hearing_user
+
+and NOT display text such as:
+
+General / Hearing User
+general
+hearing
+general_user
+
+Do not change the backend enum merely to accommodate an incorrect
+display value.
+
+--------------------------------------------------
+PART 3 — REPRODUCE AGAINST PRODUCTION
+--------------------------------------------------
+
+Use a valid authenticated test user/session.
+
+Send the SAME payload produced by the Android app to the production
+endpoint.
+
+Record:
+
+HTTP status
+response body
+backend log entry
+
+Do NOT expose JWTs, OTPs, refresh tokens, or secrets in the report.
+
+We need the real server error.
+
+Do not diagnose this as a "connection problem" merely because the
+mobile Alert says that.
+
+--------------------------------------------------
+PART 4 — CHECK DEPLOYMENT
+--------------------------------------------------
+
+Confirm the production backend contains the current profile endpoint.
+
+Test authenticated:
+
+GET /api/user/me
+
+and the exact profile-save endpoint.
+
+Verify the latest backend deployment includes FIX-020 through FIX-023
+security/profile changes.
+
+If production is stale:
+
+STOP coding.
+
+Report:
+
+STALE BACKEND DEPLOYMENT
+
+and identify exactly which expected route/behavior proves it.
+
+--------------------------------------------------
+PART 5 — AUTH TOKEN CHECK
+--------------------------------------------------
+
+Verify the Android request has a valid access token.
+
+If profile save returns:
+
+401
+
+determine whether:
+
+- access token is missing
+- access token expired
+- authedFetch is not being used
+- refresh rotation failed
+- refreshed access token was not persisted
+
+Do NOT bypass requireAuth.
+
+--------------------------------------------------
+PART 6 — VALIDATION CHECK
+--------------------------------------------------
+
+If response is 400:
+
+capture the safe validation response.
+
+Determine exactly which field failed.
+
+Check especially:
+
+role
+fullName
+state
+lga
+gender
+
+Fix the client/backend contract mismatch at the correct layer.
+
+--------------------------------------------------
+PART 7 — SERVER ERROR CHECK
+--------------------------------------------------
+
+If response is 500:
+
+inspect production logs.
+
+Identify the exact SQL/database/server failure.
+
+Do not return stack traces or SQL details to the mobile client.
+
+Fix only the root cause.
+
+--------------------------------------------------
+PART 8 — IMPROVE MOBILE ERROR REPORTING
+--------------------------------------------------
+
+The current message:
+
+"Could not save your profile. Please check your connection and try again."
+
+is misleading when the server actually returns 400/401/403/409/500.
+
+Keep the user-facing message safe, but distinguish at least:
+
+Network failure:
+"Unable to reach Tang Ikô. Check your internet connection and try again."
+
+401/session failure:
+"Your session has expired. Please sign in again."
+
+Validation failure:
+"Some profile information could not be saved. Please check your details and try again."
+
+Server failure:
+"We couldn't save your profile right now. Please try again."
+
+Do not expose internal server errors.
+
+Log safe development diagnostics only.
+
+--------------------------------------------------
+PART 9 — DATABASE PROOF
+--------------------------------------------------
+
+After fixing, use a fresh test account.
+
+Complete the exact same profile:
+
+Role:
+General / Hearing User
+
+State:
+Akwa Ibom State
+
+LGA:
+Ini
+
+Use valid values for all other required fields.
+
+Tap Continue.
+
+Verify PostgreSQL contains the correct values:
+
+role = hearing_user
+state = expected stored state value
+lga = Ini
+is_onboarded = true
+
+Verify is_admin remains false.
+
+--------------------------------------------------
+PART 10 — REAL DEVICE RETEST
+--------------------------------------------------
+
+This part MUST NOT be marked PASS from code inspection.
+
+Install/use the corrected build/update on the same physical Android
+device.
+
+Repeat:
+
+Register/login
+→ select General / Hearing User
+→ enter profile details
+→ State: Akwa Ibom State
+→ LGA: Ini
+→ Continue
+
+Expected:
+
+NO "Profile not saved" dialog.
+
+The user proceeds to the next intended screen.
+
+Close the app completely.
+
+Reopen.
+
+Verify:
+
+profile remains saved
+role remains General / Hearing User
+state remains Akwa Ibom State
+LGA remains Ini
+onboarding does not restart
+
+--------------------------------------------------
+PART 11 — REGRESSION
+--------------------------------------------------
+
+Verify profile save still works for:
+
+deaf_user
+doctor_nurse
+interpreter
+family_member
+hearing_user
+
+At minimum, programmatically verify all five role values are accepted
+by the backend contract.
+
+Do not create five unnecessary production accounts if schema/API tests
+are sufficient.
+
+--------------------------------------------------
+PART 12 — VALIDATION
+--------------------------------------------------
+
+Run:
+
+API server TypeScript
+Mobile TypeScript
+Expo Doctor
+
+Expected:
+
+0 TypeScript errors
+18/18 Expo Doctor
+
+--------------------------------------------------
+ACCEPTANCE CRITERIA
+--------------------------------------------------
+
+PASS only when:
+
+1. Exact real-device failure root cause identified.
+2. Production HTTP status/response identified.
+3. Mobile/backend profile contract matches.
+4. hearing_user is stored correctly.
+5. Profile persists in PostgreSQL.
+6. is_onboarded becomes true.
+7. is_admin remains false.
+8. Physical Android Continue succeeds.
+9. App restart retains profile.
+10. No auth/security bypass introduced.
+11. TypeScript = 0 errors.
+12. Expo Doctor = 18/18.
+
+--------------------------------------------------
+FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+## TANG FIX-026B-HOTFIX-001 RESULT
+
+### Status
+
+### Severity
+P1
+
+### Real-Device Reproduction
+
+### Root Cause
+
+### Endpoint
+
+### Android Request Payload
+Redact sensitive information.
+
+### Production HTTP Status
+
+### Production Response
+
+### Files Changed
+
+### Backend Fix
+
+### Mobile Fix
+
+### Authentication Finding
+
+### Role Mapping
+General / Hearing User → ?
+
+### Database Proof
+
+### is_onboarded
+
+### is_admin
+
+### Real Device Retest
+PASS / FAIL / NOT YET TESTED
+
+### Restart Persistence Test
+PASS / FAIL / NOT YET TESTED
+
+### Other Role Regression Check
+
+### TypeScript
+
+### Expo Doctor
+
+### Backend Republish Required
+YES/NO
+
+### EAS Update Required
+YES/NO
+
+### New APK Required
+YES/NO
+
+### P0 Remaining
+
+### P1 Remaining
+
+### Can FIX-026B Continue?
+YES/NO
+
+STOP.
+
+Do not continue to calls, captions, emergency, or booking testing until
+this P1 onboarding blocker passes on the physical Android device.

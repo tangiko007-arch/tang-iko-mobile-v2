@@ -158,10 +158,23 @@ export default function RoleSelectionScreen() {
     } catch (err) {
       console.error('[role-selection] Profile save failed:', err);
       setSaving(false);
-      Alert.alert(
-        'Profile not saved',
-        'Could not save your profile. Please check your connection and try again.'
-      );
+      const errWithStatus = err as { status?: number };
+      const status = errWithStatus.status;
+      let message: string;
+      if (status === undefined || status === 0) {
+        // No HTTP response — network/connectivity error
+        message = 'Unable to reach Tang Ikô. Check your internet connection and try again.';
+      } else if (status === 401) {
+        // Session token missing or expired
+        message = 'Your session has expired. Please sign in again.';
+      } else if (status >= 400 && status < 500) {
+        // Validation or client error (400, 409, etc.)
+        message = 'Some profile information could not be saved. Please check your details and try again.';
+      } else {
+        // Server-side failure (500+)
+        message = "We couldn't save your profile right now. Please try again.";
+      }
+      Alert.alert('Profile not saved', message);
       return; // Stay on Role Selection — user can retry
     }
 

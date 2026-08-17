@@ -142,22 +142,36 @@ export async function verifyOtp(
 
 // ─── Profile ──────────────────────────────────────────────────────────────────
 
-/** Save onboarding profile. Sets isOnboarded = true on the backend. */
+/**
+ * Save onboarding profile. Sets isOnboarded = true on the backend.
+ *
+ * Uses a plain fetch (not authedFetch) with the explicit accessToken because
+ * this is called during onboarding — before saveSession has been called —
+ * so the AuthContext session ref is null and authedFetch would send no token.
+ *
+ * Throws an error with a `.status` property so callers can distinguish
+ * 401 / 4xx validation / 5xx server failures from network errors.
+ */
 export async function saveProfile(
   input: SaveProfileInput,
-  _accessToken: string   // kept for call-site compatibility; token injected by authedFetch
+  accessToken: string,
 ): Promise<SaveProfileResult> {
   const url = `${BASE_URL}/user/profile`;
   console.log(`[authApi] POST ${url}`);
   try {
-    const res = await authedFetch(url, {
+    const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      },
       body: JSON.stringify(input),
     });
     if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error((body as { error?: string }).error ?? 'Failed to save profile');
+      const body = await res.json().catch(() => ({}) as Record<string, unknown>);
+      const message = (body as { error?: string }).error ?? 'Failed to save profile';
+      // Attach status so the caller can show the right error message
+      throw Object.assign(new Error(message), { status: res.status });
     }
     return res.json() as Promise<SaveProfileResult>;
   } catch (err) {
