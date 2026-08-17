@@ -22,6 +22,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   Dimensions,
   FlatList,
   Modal,
@@ -696,6 +697,9 @@ export default function CallRoomScreen() {
       isConnectingRef.current = false;
       const room = roomRef.current;
       if (room) {
+        // Remove all listeners before disconnect so handlers that close over
+        // `cancelled` cannot fire after the ref is cleared (Part 15).
+        room.removeAllListeners();
         room.disconnect();
         roomRef.current = null;
       }
@@ -704,6 +708,53 @@ export default function CallRoomScreen() {
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callId]);
+
+  // ── FIX-014 Part 17: App background / foreground ──────────────────────────
+  // When the app backgrounds on Android, LiveKit's audio session continues
+  // (no foreground service is added here — per spec, report if needed).
+  // We pause the local camera track on background and resume it when the
+  // app returns to foreground, preventing a frozen frame for remote participants.
+  useEffect(() => {
+    if (!isLiveKitAvailable()) return;
+
+    const sub = AppState.addEventListener('change', async (nextState) => {
+      const lp = roomRef.current?.localParticipant;
+      if (!lp) return;
+
+      if (nextState === 'background' || nextState === 'inactive') {
+        // Pause camera only — microphone and audio session continue.
+        // This avoids a frozen video frame on remote participants' screens.
+        const camPub = lp.getTrackPublication(Track.Source.Camera);
+        if (camPub?.track && !videoOff) {
+          try {
+            await lp.setCameraEnabled(false);
+            console.log('[room] Camera paused on background');
+          } catch (e) {
+            console.warn('[room] Camera pause on background error:', e);
+          }
+        }
+      } else if (nextState === 'active') {
+        // Resume camera when returning to foreground — only if user hasn't
+        // manually toggled it off during the call.
+        const camPub = lp.getTrackPublication(Track.Source.Camera);
+        if (!videoOff && (!camPub?.track || camPub.isMuted)) {
+          try {
+            await lp.setCameraEnabled(true, {
+              facingMode: cameraFacingFront ? 'user' : 'environment',
+            });
+            setLocalTrackVersion((v) => v + 1);
+            console.log('[room] Camera resumed on foreground');
+          } catch (e) {
+            console.warn('[room] Camera resume on foreground error:', e);
+          }
+        }
+      }
+    });
+
+    return () => sub.remove();
+  // videoOff and cameraFacingFront are read inside the listener closure —
+  // re-registering on change is correct so the handler always sees current state.
+  }, [videoOff, cameraFacingFront]);
 
   // ── Control handlers ──────────────────────────────────────────────────────
 
