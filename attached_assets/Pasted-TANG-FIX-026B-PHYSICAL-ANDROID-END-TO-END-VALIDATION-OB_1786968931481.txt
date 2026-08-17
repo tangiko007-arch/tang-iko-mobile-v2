@@ -1,0 +1,1097 @@
+TANG FIX-026B — PHYSICAL ANDROID END-TO-END VALIDATION
+
+OBJECTIVE
+
+Complete the physical-device portion of FIX-026 using real Android phones and the current production backend.
+
+Do NOT add features.
+Do NOT redesign screens.
+Do NOT claim PASS from source inspection.
+
+Every PASS in this task must come from actual Android-device behavior.
+
+PREREQUISITE
+
+FIX-026A must first confirm:
+
+- latest backend deployed
+- production NODE_ENV=production
+- 123456 OTP bypass rejected
+- OTP values absent from production logs
+- OTP rate limits active
+- /auth/logout exists
+- /user/avatar exists
+- body limit returns 413
+- refresh rotation works
+- P0 = 0
+- P1 = 0
+
+If FIX-026A has not passed:
+
+STOP.
+
+Do not perform release validation against a stale/insecure backend.
+
+--------------------------------------------------
+PART 1 — TEST BUILD
+--------------------------------------------------
+
+Record:
+
+App version
+versionCode
+EAS Build ID
+Android package
+installed APK build date
+latest EAS Update channel/runtime
+production API URL
+
+Both test phones must run compatible builds.
+
+Do not mix an old pre-LiveKit APK with the current APK.
+
+--------------------------------------------------
+PART 2 — TEST DEVICES
+--------------------------------------------------
+
+Use at least:
+
+DEVICE A
+Android phone
+
+DEVICE B
+second Android phone
+
+Recommended:
+
+DEVICE C
+for 3-person group calls
+
+Optional DEVICE D
+for 4-person testing
+
+Record:
+
+Android version
+device model
+network type
+
+Do not expose IMEI or other sensitive identifiers.
+
+--------------------------------------------------
+PART 3 — TEST ACCOUNTS
+--------------------------------------------------
+
+Prepare:
+
+USER A
+normal Tang Ikô user
+
+USER B
+normal second user
+
+INTERPRETER C
+approved interpreter
+
+ADMIN
+authorized admin
+
+Optional:
+INTERPRETER D
+
+All must exist in the real production PostgreSQL environment.
+
+--------------------------------------------------
+PART 4 — REGISTRATION
+--------------------------------------------------
+
+On a real Android device:
+
+register a new normal user through the real OTP flow.
+
+Verify:
+
+OTP received
+real OTP accepted
+123456 does NOT bypass production verification
+profile onboarding completes
+role persists
+isAdmin remains false
+
+Close app.
+
+Reopen.
+
+Verify session/login behavior.
+
+--------------------------------------------------
+PART 5 — PROFILE
+--------------------------------------------------
+
+Edit:
+
+full name
+state
+LGA
+
+Verify UI updates.
+
+Restart app.
+
+Verify persisted values.
+
+--------------------------------------------------
+PART 6 — AVATAR
+--------------------------------------------------
+
+Choose a real photo.
+
+Verify:
+
+image is processed
+upload succeeds
+avatar appears immediately
+restart app
+avatar still loads
+
+Backend/DB should contain storage URL, not base64.
+
+--------------------------------------------------
+PART 7 — CONTACTS
+--------------------------------------------------
+
+User A adds User B.
+
+Verify:
+
+real contact appears
+restart app
+contact remains
+
+User ID must be real users.id.
+
+--------------------------------------------------
+PART 8 — INCOMING AUDIO CALL
+--------------------------------------------------
+
+DEVICE A:
+User A taps Audio Call on User B.
+
+Verify DEVICE B:
+
+incoming notification appears
+ring/vibration occurs
+caller name shown
+Accept and Decline available
+
+Record:
+
+foreground behavior
+background behavior
+
+--------------------------------------------------
+PART 9 — AUDIO ACCEPT
+--------------------------------------------------
+
+B accepts.
+
+Verify:
+
+same callId on A and B
+same LiveKit room
+A hears B
+B hears A
+
+This must be actual audible two-way communication.
+
+--------------------------------------------------
+PART 10 — AUDIO CONTROLS
+--------------------------------------------------
+
+Test:
+
+A mute
+B cannot hear A
+
+A unmute
+B hears A
+
+Switch:
+
+earpiece
+speaker
+
+If Bluetooth available:
+
+connect earbuds/headset
+select Bluetooth
+verify audio route
+
+--------------------------------------------------
+PART 11 — AUDIO CANCEL
+--------------------------------------------------
+
+Fresh call:
+
+A calls B
+B does not answer
+A cancels
+
+Verify:
+
+B incoming UI closes
+notification clears
+A history = Cancelled
+B history = Missed
+
+--------------------------------------------------
+PART 12 — AUDIO DECLINE
+--------------------------------------------------
+
+Fresh call:
+
+A calls B
+B declines
+
+Verify:
+
+A sees Declined
+B does not enter LiveKit room
+history shows correct state
+
+--------------------------------------------------
+PART 13 — VIDEO CALL
+--------------------------------------------------
+
+A calls B with Video.
+
+Verify:
+
+A sees B
+B sees A
+A hears B
+B hears A
+
+Test:
+
+mute/unmute
+camera off/on
+front camera
+rear camera
+front again
+
+--------------------------------------------------
+PART 14 — NETWORK RECONNECT
+--------------------------------------------------
+
+During active call:
+
+disable network on DEVICE B briefly.
+
+Verify:
+
+B shows Reconnecting
+A remains stable
+restore network
+B reconnects
+audio/video resumes
+
+If reconnect fails:
+
+record exact behavior.
+
+Do not call it PASS.
+
+--------------------------------------------------
+PART 15 — BACKGROUND / FOREGROUND
+--------------------------------------------------
+
+During active audio call:
+
+put one device in background.
+
+Wait:
+
+30 seconds
+
+Then foreground.
+
+Verify audio and call state.
+
+If practical, repeat around:
+
+60–90 seconds
+
+Record whether Android suspends audio.
+
+This specifically validates the known background-audio limitation from FIX-014.
+
+--------------------------------------------------
+PART 16 — GROUP CALL
+--------------------------------------------------
+
+Use Device A, B, C.
+
+A+B connected.
+
+A taps Add Participant.
+
+Select C.
+
+Verify:
+
+C receives invitation
+C accepts
+same callId
+same LiveKit room
+
+Verify:
+
+A hears B+C
+B hears A+C
+C hears A+B
+
+--------------------------------------------------
+PART 17 — GROUP VIDEO
+--------------------------------------------------
+
+If devices support it:
+
+run 3-person video.
+
+Verify each device sees the other participants.
+
+No duplicate participant tiles.
+
+--------------------------------------------------
+PART 18 — GROUP LEAVE
+--------------------------------------------------
+
+C leaves.
+
+Expected:
+
+A+B remain connected
+C exits
+DB participant C = left
+
+--------------------------------------------------
+PART 19 — HOST REMOVE
+--------------------------------------------------
+
+A adds C again if supported.
+
+A removes C.
+
+Verify:
+
+C is disconnected from LiveKit
+C cannot rejoin using same call
+A+B remain connected
+
+--------------------------------------------------
+PART 20 — LIVE CAPTIONS
+--------------------------------------------------
+
+During real call:
+
+A clearly says:
+
+"Good morning, can you hear me?"
+
+Verify B sees real caption matching the spoken phrase reasonably.
+
+Then B speaks.
+
+Verify A receives B caption.
+
+Check:
+
+speaker attribution
+no preview/mock text
+
+--------------------------------------------------
+PART 21 — THREE-PERSON CAPTIONS
+--------------------------------------------------
+
+A+B+C call.
+
+Each person speaks separately.
+
+Verify captions identify different speakers.
+
+Record any wrong attribution.
+
+--------------------------------------------------
+PART 22 — TRANSCRIPT SAVE
+--------------------------------------------------
+
+During a captioned call create several final segments.
+
+End call.
+
+Choose:
+
+Save Transcript
+
+Verify save confirms.
+
+--------------------------------------------------
+PART 23 — TRANSCRIPT RESTART
+--------------------------------------------------
+
+Close app completely.
+
+Reopen.
+
+Profile
+→ Saved Transcripts
+→ open transcript
+
+Verify:
+
+same real conversation text
+speaker attribution
+chronological ordering
+
+--------------------------------------------------
+PART 24 — TRANSCRIPT DELETE
+--------------------------------------------------
+
+Delete transcript.
+
+Confirm deletion.
+
+Restart app.
+
+Transcript must not return.
+
+--------------------------------------------------
+PART 25 — CALL HISTORY
+--------------------------------------------------
+
+Verify real rows exist for:
+
+completed audio
+completed video
+missed
+declined
+cancelled
+group call
+
+Check:
+
+names
+direction
+status
+duration
+transcript indicator
+
+--------------------------------------------------
+PART 26 — EMERGENCY REQUEST
+--------------------------------------------------
+
+User A creates emergency interpreter request.
+
+Verify:
+
+real Searching state
+no fake timed progression
+
+Interpreter C:
+
+receives notification/request.
+
+--------------------------------------------------
+PART 27 — EMERGENCY ACCEPT
+--------------------------------------------------
+
+C accepts.
+
+Verify:
+
+A sees real matched interpreter
+real callId created
+A and C connect using normal call architecture
+
+--------------------------------------------------
+PART 28 — EMERGENCY DECLINE
+--------------------------------------------------
+
+If Interpreter D available:
+
+C declines one request.
+
+Verify request remains available to D.
+
+D accepts.
+
+--------------------------------------------------
+PART 29 — EMERGENCY CANCEL
+--------------------------------------------------
+
+A creates request.
+
+Before acceptance:
+
+A cancels.
+
+Verify:
+
+interpreter request disappears
+stale accept cannot succeed
+
+--------------------------------------------------
+PART 30 — INTERPRETER AVAILABILITY
+--------------------------------------------------
+
+C switches:
+
+Unavailable
+
+Create emergency request.
+
+Verify C does not receive it.
+
+Switch:
+
+Available
+
+Create new request.
+
+Verify C is eligible.
+
+--------------------------------------------------
+PART 31 — BOOKING SEARCH
+--------------------------------------------------
+
+User A searches future date/time.
+
+Verify only real approved interpreters appear.
+
+No seed interpreter.
+
+--------------------------------------------------
+PART 32 — BOOKING CREATE
+--------------------------------------------------
+
+Create booking with Interpreter C.
+
+Verify:
+
+User A → My Bookings shows Pending
+C receives booking request notification
+C → My Schedule shows it
+
+--------------------------------------------------
+PART 33 — BOOKING ACCEPT
+--------------------------------------------------
+
+C accepts.
+
+Verify:
+
+User A receives notification
+My Bookings updates to Accepted/Confirmed
+
+--------------------------------------------------
+PART 34 — BOOKING REJECT
+--------------------------------------------------
+
+Create another booking.
+
+C rejects.
+
+Verify:
+
+Requester sees Rejected
+slot becomes available again
+
+--------------------------------------------------
+PART 35 — BOOKING CANCEL
+--------------------------------------------------
+
+Requester cancels upcoming booking.
+
+Verify:
+
+interpreter schedule refreshes
+status cancelled
+slot released
+
+--------------------------------------------------
+PART 36 — BOOKING RESCHEDULE
+--------------------------------------------------
+
+Create/choose upcoming booking.
+
+Reschedule to a new valid time.
+
+Verify:
+
+new time persisted
+old slot released
+interpreter sees changed request
+
+If accepted booking is rescheduled:
+
+status should return to Pending according to current rule.
+
+--------------------------------------------------
+PART 37 — ADMIN DASHBOARD
+--------------------------------------------------
+
+Login as Admin.
+
+Verify real:
+
+user metrics
+interpreter counts
+active/recent calls
+emergencies
+bookings
+
+No fake counts.
+
+--------------------------------------------------
+PART 38 — ADMIN APPROVAL
+--------------------------------------------------
+
+Use a pending interpreter.
+
+Admin approves.
+
+Verify interpreter's device:
+
+Check Status
+→ approved
+→ dashboard access
+
+is_admin remains false.
+
+--------------------------------------------------
+PART 39 — ADMIN SECURITY
+--------------------------------------------------
+
+Normal user attempts Admin route/screen.
+
+Expected:
+
+UI redirects appropriately
+backend returns 403
+
+Do not rely on UI alone.
+
+--------------------------------------------------
+PART 40 — TALKBACK
+--------------------------------------------------
+
+Enable Android TalkBack.
+
+Test:
+
+registration
+OTP
+Home
+Contacts
+History
+Profile
+incoming call
+call controls
+emergency
+booking
+interpreter schedule
+transcript
+admin
+
+Record every unlabeled/confusing control.
+
+Do not infer from code.
+
+--------------------------------------------------
+PART 41 — CALL TALKBACK
+--------------------------------------------------
+
+Verify TalkBack can identify:
+
+Mute / Unmute microphone
+Camera On / Off
+Switch Camera
+Audio Output
+Participants
+Captions
+End / Leave
+
+Connection status changes must be understandable.
+
+--------------------------------------------------
+PART 42 — LARGE TEXT
+--------------------------------------------------
+
+Set Android font size significantly larger.
+
+Test:
+
+auth screens
+Home
+incoming call
+active call
+emergency
+booking cards
+Profile
+Admin
+
+Record:
+
+clipped text
+overlap
+hidden controls
+unreachable buttons
+
+--------------------------------------------------
+PART 43 — HIGH CONTRAST
+--------------------------------------------------
+
+If the app currently exposes a high-contrast accessibility option:
+
+test it physically.
+
+If none exists:
+
+report:
+
+NOT IMPLEMENTED
+
+Do not falsely mark PASS.
+
+--------------------------------------------------
+PART 44 — FCM TOKEN
+--------------------------------------------------
+
+After logging in on Android:
+
+verify backend device table now contains token for that user.
+
+Do not expose raw push token in report.
+
+Then verify incoming call/emergency/booking notifications use it successfully.
+
+--------------------------------------------------
+PART 45 — STORAGE / PERMISSIONS
+--------------------------------------------------
+
+Test:
+
+camera permission
+microphone permission
+notification permission
+photo/media permission if required
+
+Deny once where safe.
+
+Verify app handles denial without crash.
+
+--------------------------------------------------
+PART 46 — CRASH MONITOR
+--------------------------------------------------
+
+Throughout all tests record:
+
+JS red screens
+native app crashes
+ANRs
+unexpected app exits
+LiveKit native errors
+
+P0/P1 defects must be isolated before release.
+
+--------------------------------------------------
+PART 47 — PRODUCTION LOG CORRELATION
+--------------------------------------------------
+
+After physical testing, inspect backend logs.
+
+Verify no:
+
+OTP
+JWT
+refresh token
+password
+Firebase credentials
+LiveKit secret
+storage credential
+
+was logged.
+
+--------------------------------------------------
+PART 48 — DATABASE CONSISTENCY
+--------------------------------------------------
+
+After device test run:
+
+check:
+
+orphan calls
+orphan participants
+stuck connected calls
+duplicate active emergencies
+overlapping bookings
+orphan transcripts
+unexpected admin accounts
+base64 avatars written after FIX-023
+
+Expected:
+none.
+
+--------------------------------------------------
+PART 49 — DEFECT CLASSIFICATION
+--------------------------------------------------
+
+Every issue:
+
+P0
+security/data loss/app unusable
+
+P1
+core feature broken
+
+P2
+important issue with workaround
+
+P3
+minor/polish
+
+Do not proceed to FIX-027 with unresolved P0/P1.
+
+--------------------------------------------------
+PART 50 — HOTFIX RULE
+--------------------------------------------------
+
+If P0/P1 discovered:
+
+do not make broad refactor.
+
+Return:
+
+defect
+reproduction
+root cause
+smallest fix
+
+Only implement if surgical and low-risk.
+
+Rerun failing device scenario afterward.
+
+--------------------------------------------------
+PART 51 — PRODUCTION READINESS MATRIX
+--------------------------------------------------
+
+Score:
+
+Auth
+Profile
+Avatar
+Contacts
+Incoming Calls
+Audio Calls
+Video Calls
+Group Calls
+Audio Routing
+Reconnect
+Captions
+Transcripts
+History
+Emergency
+Bookings
+Interpreter Dashboard
+Admin
+Security
+Accessibility
+FCM
+Object Storage
+
+Use only:
+
+PASS
+PARTIAL
+FAIL
+NOT TESTED
+
+--------------------------------------------------
+ACCEPTANCE CRITERIA
+--------------------------------------------------
+
+FIX-026B passes only if:
+
+1. Real registration works.
+2. FCM token registers.
+3. Incoming calls reach second Android device.
+4. 1:1 audio physically works.
+5. 1:1 video physically works.
+6. Basic audio controls work.
+7. Call cancel/decline states work.
+8. Reconnect behavior physically tested.
+9. Group call physically tested with 3 devices where available.
+10. Real captions physically tested.
+11. Transcript save/view/delete tested.
+12. History physically checked.
+13. Emergency flow physically tested.
+14. Booking lifecycle physically tested.
+15. Interpreter workflow physically tested.
+16. Admin workflow physically tested.
+17. TalkBack physically tested.
+18. Large text physically tested.
+19. No unresolved P0.
+20. No unresolved P1.
+21. Production logs safe.
+22. DB consistency healthy.
+
+--------------------------------------------------
+FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+## TANG FIX-026B RESULT
+
+### Overall Status
+PASS / CONDITIONAL PASS / FAIL
+
+### App Build
+
+### Devices
+Models/Android versions only.
+
+### Test Accounts
+Masked.
+
+### Registration
+
+### Profile
+
+### Avatar
+
+### Contacts
+
+### FCM Registration
+
+### Incoming Audio Call
+
+### Audio Call
+
+### Audio Routing
+
+### Cancel
+
+### Decline
+
+### Video Call
+
+### Camera Controls
+
+### Network Reconnect
+
+### Background Call
+
+### Group Audio
+
+### Group Video
+
+### Group Leave
+
+### Host Remove
+
+### Live Captions
+
+### Multi-Speaker Captions
+
+### Transcript Save
+
+### Transcript Restart
+
+### Transcript Delete
+
+### History
+
+### Emergency Request
+
+### Emergency Accept
+
+### Emergency Decline
+
+### Emergency Cancel
+
+### Interpreter Availability
+
+### Booking Search
+
+### Booking Create
+
+### Booking Accept
+
+### Booking Reject
+
+### Booking Cancel
+
+### Booking Reschedule
+
+### Admin Dashboard
+
+### Admin Approval
+
+### Admin Security
+
+### TalkBack
+
+### Large Text
+
+### High Contrast
+
+### Permission Handling
+
+### Production Logs
+
+### Database Consistency
+
+### Defects Found
+
+For every defect:
+ID
+Severity
+Subsystem
+Exact reproduction
+Observed
+Expected
+Status
+
+### P0 Count
+
+### P1 Count
+
+### P2 Count
+
+### P3 Count
+
+### Readiness Matrix
+
+### Can FIX-026 Close?
+YES / NO
+
+### Can FIX-027 Begin?
+YES only if:
+P0=0
+P1=0
+and critical real-device flows have PASS evidence.
+
+### NEW APK REQUIRED
+YES/NO depending on any native hotfix.
+
+### EAS Update Required
+
+### Backend Republish Required
+
+### Remaining Blocking Issues
+
+STOP.
+
+Do not begin FIX-027.
