@@ -414,6 +414,16 @@ export default function CallRoomScreen() {
   const [saveError,        setSaveError]        = useState<string | null>(null);
   const [savedCallId,      setSavedCallId]      = useState<string | null>(null);
 
+  // ── HOTFIX-005: Android permission gate ───────────────────────────────────
+  // Permissions must be explicitly granted BEFORE AudioSession.configureAudio()
+  // or room.connect() are called. On Android, requesting permissions inside the
+  // async connect flow (after the Room object exists) can crash because the
+  // WebRTC native module may try to enumerate devices during initialization.
+  // On iOS and web/Expo Go, the OS handles permissions lazily — skip the gate.
+  const [permissionStatus, setPermissionStatus] = useState<'checking' | 'granted' | 'denied'>(
+    (Platform.OS !== 'android' || !isLiveKitAvailable()) ? 'granted' : 'checking'
+  );
+
   // ── FIX-014 refs ──────────────────────────────────────────────────────────
   /** Prevents duplicate room.connect() if effect fires while connecting. */
   const isConnectingRef          = useRef(false);
@@ -435,6 +445,33 @@ export default function CallRoomScreen() {
     const id = setInterval(() => setDuration((d) => d + 1), 1000);
     return () => clearInterval(id);
   }, [connected]);
+
+  // ── HOTFIX-005: request Android permissions before entering LiveKit ────────
+  // Resolved once ('granted' or 'denied') and then never re-fires unless the
+  // user taps "Grant Permissions" which resets permissionStatus → 'checking'.
+  // Requesting here — before Room is created — avoids native crash when
+  // WebRTC tries to enumerate audio/video devices without OS permission.
+  useEffect(() => {
+    if (permissionStatus !== 'checking') return;
+    let active = true;
+    (async () => {
+      try {
+        const results = await PermissionsAndroid.requestMultiple([
+          PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+          PermissionsAndroid.PERMISSIONS.CAMERA,
+        ]);
+        if (!active) return;
+        if (results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] !== PermissionsAndroid.RESULTS.GRANTED) {
+          setPermissionStatus('denied');
+        } else {
+          setPermissionStatus('granted');
+        }
+      } catch {
+        if (active) setPermissionStatus('denied');
+      }
+    })();
+    return () => { active = false; };
+  }, [permissionStatus]);
 
   // ── Sync remote participants from room ──
   const syncRemoteParticipants = useCallback(() => {
@@ -535,6 +572,11 @@ export default function CallRoomScreen() {
 
   // ── Connect / mock connection ──
   useEffect(() => {
+    // ── HOTFIX-005: wait for Android permission gate ───────────────────────
+    // Do NOT create a Room or call AudioSession.configureAudio() until
+    // permissions are confirmed. On non-Android this is pre-set to 'granted'.
+    if (permissionStatus !== 'granted') return;
+
     // ── HOTFIX-003: guard against empty callId ─────────────────────────────
     // /call/room must never call getCall('') — that produces a 400/404 and
     // leaves the screen in a stuck state. Any navigation to this screen without
@@ -761,7 +803,7 @@ export default function CallRoomScreen() {
       AudioSession.stopAudioSession().catch(() => {});
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [callId]);
+  }, [callId, permissionStatus]);
 
   // ── FIX-014 Part 17: App background / foreground ──────────────────────────
   // When the app backgrounds on Android, LiveKit's audio session continues
@@ -970,6 +1012,53 @@ export default function CallRoomScreen() {
 
   // localTrackVersion referenced to trigger re-renders when local tracks change
   void localTrackVersion;
+
+  // ── HOTFIX-005: permission fallback screens ───────────────────────────────
+  // These render before the call UI so LiveKit never mounts without permission.
+  if (permissionStatus === 'checking') {
+    return (
+      <View style={[styles.root, { backgroundColor: '#0F172A' }]}>
+        <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+        <View style={styles.permScreen}>
+          <ActivityIndicator size="large" color="#008A44" />
+          <Text style={styles.permText}>Requesting permissions…</Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (permissionStatus === 'denied') {
+    return (
+      <View style={[styles.root, { backgroundColor: '#0F172A' }]}>
+        <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+        <View style={styles.permScreen}>
+          <Feather name="mic-off" size={44} color="#E63946" />
+          <Text style={styles.permTitle}>Permissions Required</Text>
+          <Text style={styles.permText}>
+            Microphone and camera access are required to join a call.{'\n'}
+            Please allow access and try again.
+          </Text>
+          <Pressable
+            onPress={() => setPermissionStatus('checking')}
+            style={styles.permBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Grant permissions"
+          >
+            <Feather name="unlock" size={16} color="#FFFFFF" />
+            <Text style={styles.permBtnText}>Grant Permissions</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.back()}
+            style={[styles.permBtn, styles.permBtnSecondary]}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+          >
+            <Text style={[styles.permBtnText, { color: '#94A3B8' }]}>Go Back</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.root}>
@@ -1359,6 +1448,47 @@ const styles = StyleSheet.create({
   tileFivePlus:    { width: '50%', height: SH * 0.3, borderRadius: 12, padding: 1 },
   emptyGrid:       { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   emptyGridText:   { color: '#475569', fontSize: 14 },
+
+  // HOTFIX-005: permission gate screens
+  permScreen: {
+    flex: 1,
+    alignItems:     'center',
+    justifyContent: 'center',
+    paddingHorizontal: 36,
+    gap: 16,
+  },
+  permTitle: {
+    color:      '#FFFFFF',
+    fontSize:   20,
+    fontWeight: '700',
+    textAlign:  'center',
+  },
+  permText: {
+    color:      '#94A3B8',
+    fontSize:   14,
+    lineHeight: 21,
+    textAlign:  'center',
+  },
+  permBtn: {
+    flexDirection:  'row',
+    alignItems:     'center',
+    justifyContent: 'center',
+    gap:            8,
+    backgroundColor: '#008A44',
+    borderRadius:    12,
+    paddingHorizontal: 28,
+    paddingVertical:   13,
+    minWidth: 220,
+    marginTop: 4,
+  },
+  permBtnText: {
+    color:      '#FFFFFF',
+    fontSize:   15,
+    fontWeight: '700',
+  },
+  permBtnSecondary: {
+    backgroundColor: '#1E293B',
+  },
 
   // PiP
   pip:           { position: 'absolute', width: 90, zIndex: 30, gap: 4 },
