@@ -425,7 +425,7 @@ export default function ProfileScreen() {
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              router.push('/admin/interpreters');
+              router.push('/admin/dashboard');
             }}
             style={({ pressed }) => [
               styles.adminBtn,
@@ -436,9 +436,9 @@ export default function ProfileScreen() {
               },
             ]}
           >
-            <Feather name="users" size={16} color="#F97316" />
+            <Feather name="layout" size={16} color="#F97316" />
             <Text style={[styles.adminBtnText, { color: '#F97316' }]}>
-              Admin · Interpreter Approvals
+              Admin · Dashboard
             </Text>
             {user?.isAdmin && (
               <View style={[styles.adminPill, { backgroundColor: '#F97316' }]}>

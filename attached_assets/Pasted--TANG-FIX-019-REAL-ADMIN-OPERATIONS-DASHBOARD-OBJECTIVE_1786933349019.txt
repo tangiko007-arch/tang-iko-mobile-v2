@@ -1,0 +1,839 @@
+# TANG FIX-019 — REAL ADMIN OPERATIONS DASHBOARD
+
+## OBJECTIVE
+
+Build a real PostgreSQL-backed Admin operations dashboard for Tang Ikô.
+
+Admin must be able to understand what is happening across the platform using real operational data.
+
+The dashboard should cover:
+
+```text
+users
+interpreter applications
+active / recent calls
+emergency requests
+bookings
+platform counts / status
+```
+
+No mock users.
+
+No fake counts.
+
+No seeded operational cards.
+
+Do NOT expose private transcript contents automatically.
+
+---
+
+# PART 1 — INSPECT CURRENT ADMIN ARCHITECTURE
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/admin/interpreters.tsx
+artifacts/api-server/src/routes/admin.ts
+```
+
+Search for all existing Admin routes and Admin UI.
+
+Also inspect current tables:
+
+```text
+users
+calls
+call_participants
+emergency_requests
+bookings
+call_transcripts
+```
+
+Determine what Admin capabilities already exist before writing new code.
+
+Do not duplicate working routes.
+
+---
+
+# PART 2 — ADMIN DASHBOARD ROUTE
+
+Create/use:
+
+```text
+GET /api/admin/dashboard
+```
+
+behind:
+
+```text
+requireAuth
+→ requireAdmin
+```
+
+Return real aggregate counts.
+
+Suggested metrics:
+
+```text
+totalUsers
+approvedInterpreters
+pendingInterpreters
+activeCalls
+completedCallsToday
+openEmergencyRequests
+matchedEmergencyRequests
+upcomingBookings
+bookingsToday
+```
+
+Use actual current status names.
+
+Do not invent fake metrics that the database cannot support.
+
+---
+
+# PART 3 — REAL USER COUNTS
+
+Use `users` table.
+
+Admin should be able to see:
+
+```text
+total users
+users by role
+approved interpreters
+pending interpreters
+```
+
+If account suspension/status fields exist, include:
+
+```text
+active
+suspended
+```
+
+counts.
+
+Do not infer from mobile session data.
+
+---
+
+# PART 4 — RECENT USERS
+
+Provide recent registered users.
+
+Suggested fields:
+
+```text
+id
+fullName
+phone
+role
+approvalStatus
+isAdmin
+lga
+createdAt
+```
+
+Do not return JWTs, refresh tokens, secrets, or unnecessary private data.
+
+---
+
+# PART 5 — INTERPRETER APPLICATIONS
+
+Reuse the real approval architecture from FIX-005.
+
+Admin dashboard should link to or summarize:
+
+```text
+pending interpreter applications
+approved interpreters
+rejected interpreters
+```
+
+Do not build a second interpreter approval system.
+
+---
+
+# PART 6 — CALL OPERATIONS
+
+Admin should be able to view call metadata.
+
+Use real `calls` + `call_participants`.
+
+Show:
+
+```text
+callId
+callType
+status
+createdAt
+connectedAt
+endedAt
+duration
+participant count
+```
+
+Optionally display participant names where operationally useful.
+
+Do NOT expose transcript text in this dashboard.
+
+---
+
+# PART 7 — ACTIVE CALLS
+
+Define active calls from existing states such as:
+
+```text
+calling
+ringing
+connected
+```
+
+Admin should see a live/recent list.
+
+Do not treat `completed`, `failed`, `cancelled`, `declined` as active.
+
+---
+
+# PART 8 — RECENT CALLS
+
+Provide recent completed/final calls.
+
+Suggested:
+
+```text
+completed
+failed
+cancelled
+declined
+```
+
+Display operational metadata only.
+
+Do not give Admin an automatic transcript-reading button.
+
+---
+
+# PART 9 — EMERGENCY OPERATIONS
+
+Admin should see real emergency requests.
+
+Include:
+
+```text
+request ID
+requester
+priority
+status
+matched interpreter
+createdAt
+acceptedAt
+callId
+```
+
+Use existing FIX-016 data.
+
+Support status categories such as:
+
+```text
+searching
+accepted
+connected
+completed
+cancelled
+failed
+```
+
+Use actual stored values.
+
+---
+
+# PART 10 — OPEN EMERGENCIES
+
+Highlight active emergencies:
+
+```text
+searching
+matched / accepted
+connected
+```
+
+Admin should be able to identify requests that have been waiting unusually long.
+
+Do not fabricate ETA.
+
+---
+
+# PART 11 — BOOKING OPERATIONS
+
+Admin should see real bookings.
+
+Show:
+
+```text
+booking ID
+requester
+interpreter
+scheduled start
+scheduled end
+duration
+service type
+status
+```
+
+Use real TIMESTAMPTZ fields from FIX-018.
+
+---
+
+# PART 12 — UPCOMING BOOKINGS
+
+Admin dashboard should summarize:
+
+```text
+today
+next 24 hours
+upcoming
+```
+
+if easy to derive from real timestamps.
+
+Do not create artificial calendars.
+
+---
+
+# PART 13 — ADMIN USER LIST
+
+Verify existing:
+
+```text
+GET /api/admin/users
+```
+
+returns real users.
+
+If useful, support filters:
+
+```text
+role
+approvalStatus
+search name/phone
+```
+
+Do not implement excessive search infrastructure.
+
+---
+
+# PART 14 — USER DETAIL
+
+Provide/use:
+
+```text
+GET /api/admin/users/:id
+```
+
+if it already exists.
+
+Show:
+
+```text
+profile
+role
+approval
+admin flag
+recent call metadata
+recent booking metadata
+emergency metadata
+```
+
+Do NOT return private transcript text.
+
+---
+
+# PART 15 — SUSPENSION / REACTIVATION
+
+If current admin architecture already supports user suspension/reactivation, expose it safely.
+
+If not present, do not invent a large moderation workflow unless simple and already supported by schema.
+
+Report it if missing.
+
+---
+
+# PART 16 — ADMIN CANNOT SEE EVERYTHING BY DEFAULT
+
+Operational Admin visibility does NOT mean unrestricted access to private conversation contents.
+
+Admin may see:
+
+```text
+call occurred
+participants
+duration
+status
+transcript saved: yes/no
+```
+
+Admin should NOT automatically see:
+
+```text
+transcript text
+spoken conversation
+```
+
+unless a later explicit policy grants it.
+
+---
+
+# PART 17 — TRANSCRIPT METADATA
+
+It is acceptable for Admin to see:
+
+```text
+hasTranscript = true/false
+```
+
+for operational purposes.
+
+Do not return segments/text.
+
+---
+
+# PART 18 — REAL DASHBOARD SCREEN
+
+Create/use a real Admin dashboard screen.
+
+Prefer:
+
+```text
+app/admin/dashboard.tsx
+```
+
+or existing Admin navigation architecture.
+
+Sections should be clear:
+
+```text
+Overview
+Users
+Interpreters
+Calls
+Emergencies
+Bookings
+```
+
+Do not create a dark/heavy redesign.
+
+Preserve Tang Ikô design language.
+
+---
+
+# PART 19 — OVERVIEW CARDS
+
+Use real backend counts.
+
+Examples:
+
+```text
+Users
+Pending Interpreters
+Active Calls
+Open Emergencies
+Upcoming Bookings
+```
+
+No hardcoded values.
+
+---
+
+# PART 20 — REFRESH
+
+Admin data should refresh:
+
+```text
+on screen focus
+pull-to-refresh
+```
+
+Do not poll every second.
+
+If active operations benefit from modest polling, use a reasonable interval only while dashboard is focused.
+
+---
+
+# PART 21 — ERROR STATE
+
+If one Admin endpoint fails:
+
+do not substitute mock data.
+
+Show:
+
+```text
+Could not load dashboard.
+Retry
+```
+
+Keep previously loaded real data where practical.
+
+---
+
+# PART 22 — SECURITY
+
+Every Admin endpoint must use:
+
+```text
+requireAuth
+requireAdmin
+```
+
+Test:
+
+```text
+no JWT → 401
+normal user → 403
+admin → 200
+```
+
+Do not rely on the mobile Admin screen being hidden.
+
+---
+
+# PART 23 — CLIENT ADMIN ROUTE GUARD
+
+Admin screens should verify the authenticated session has:
+
+```text
+isAdmin = true
+```
+
+and redirect ordinary users.
+
+This is UX protection only; backend remains authoritative.
+
+---
+
+# PART 24 — CALL DETAIL SECURITY
+
+Admin may inspect operational call detail.
+
+Do not issue LiveKit room tokens merely because Admin is viewing metadata.
+
+Admin is not automatically a call participant.
+
+---
+
+# PART 25 — EMERGENCY DETAIL SECURITY
+
+Admin can inspect operational emergency metadata.
+
+Do not allow Admin dashboard to accept emergency calls on behalf of an interpreter unless explicitly designed.
+
+Admin monitoring and interpreter dispatch are separate roles.
+
+---
+
+# PART 26 — BOOKING LANGUAGE GAP
+
+FIX-018 found that interpreter language data is not stored structurally in `users`.
+
+Do not fake language data in Admin.
+
+Display language only where authoritative data exists.
+
+Report the gap.
+
+---
+
+# PART 27 — INTERPRETER BOOKING VIEW GAP
+
+FIX-018 reported interpreters do not yet have a booking calendar.
+
+Do NOT build the interpreter calendar inside the Admin fix.
+
+Keep Admin booking operations separate.
+
+---
+
+# PART 28 — PAGINATION / LIMITS
+
+Do not load tens of thousands of rows.
+
+For recent lists:
+
+```text
+LIMIT 20 / 50
+```
+
+or reasonable current project conventions.
+
+If full user list supports pagination, use it.
+
+Do not overengineer.
+
+---
+
+# PART 29 — REAL TEST DATA
+
+Use development data representing:
+
+```text
+normal user
+approved interpreter
+pending interpreter
+completed call
+active call
+emergency request
+booking
+```
+
+Verify counts match direct PostgreSQL queries.
+
+---
+
+# PART 30 — COUNT VERIFICATION
+
+For each dashboard metric:
+
+```text
+API count
+=
+direct SQL count
+```
+
+Test at least:
+
+```text
+total users
+pending interpreters
+active calls
+open emergencies
+upcoming bookings
+```
+
+PASS required.
+
+---
+
+# PART 31 — CALL LIST TEST
+
+Create or use:
+
+```text
+connected call
+completed call
+failed/cancelled call
+```
+
+Admin recent-call response must distinguish them correctly.
+
+---
+
+# PART 32 — EMERGENCY TEST
+
+Create:
+
+```text
+searching emergency
+accepted emergency
+cancelled emergency
+```
+
+Admin must see actual statuses.
+
+---
+
+# PART 33 — BOOKING TEST
+
+Create upcoming booking.
+
+Verify:
+
+```text
+admin dashboard → upcoming count + real booking row
+```
+
+---
+
+# PART 34 — USER SECURITY TEST
+
+Normal user calls:
+
+```text
+GET /api/admin/dashboard
+```
+
+Expected:
+
+```text
+403
+```
+
+No data leakage.
+
+---
+
+# PART 35 — ADMIN TRANSCRIPT PRIVACY TEST
+
+Create a saved transcript.
+
+Admin dashboard may return:
+
+```text
+hasTranscript = true
+```
+
+but must NOT return:
+
+```text
+text
+segments
+speaker content
+```
+
+PASS required.
+
+---
+
+# PART 36 — DO NOT TOUCH
+
+Do not modify:
+
+```text
+LiveKit media
+captions
+transcript authorization
+emergency matching
+booking overlap logic
+profile saving
+database migration overhaul
+avatar storage
+accessibility overhaul
+```
+
+---
+
+# VALIDATION
+
+Run backend TypeScript:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run mobile TypeScript:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected all checks pass.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-019 passes only if:
+
+1. Admin dashboard uses real PostgreSQL data.
+2. No fake overview counts.
+3. Real users visible.
+4. Real interpreter statuses visible.
+5. Active/recent calls visible.
+6. Emergency operations visible.
+7. Booking operations visible.
+8. Dashboard metrics match SQL.
+9. Admin routes protected with 401/403.
+10. Ordinary users cannot access Admin data.
+11. Transcript content is not automatically exposed.
+12. Admin screens use real API data.
+13. Error states do not fall back to mocks.
+14. TypeScript = 0 errors.
+15. Expo Doctor passes.
+16. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-019 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Admin Architecture Before Fix
+
+### Dashboard Endpoint
+
+### Dashboard Metrics
+
+### User Operations
+
+### Interpreter Operations
+
+### Call Operations
+
+### Emergency Operations
+
+### Booking Operations
+
+### Transcript Privacy
+
+### Mobile Admin Dashboard
+
+### Count Verification
+
+### Security Tests
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / exact list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO and why.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-020.

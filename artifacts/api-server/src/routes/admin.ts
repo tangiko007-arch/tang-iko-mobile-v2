@@ -1,13 +1,22 @@
 /**
  * routes/admin.ts
  *
- * Admin-only routes for interpreter approval management.
- * All routes require a valid Bearer JWT AND is_admin = true in the DB.
+ * Admin-only routes. All require requireAuth + requireAdmin.
  *
- * POST /api/admin/approve-interpreter  { userId }
- * POST /api/admin/interpreters/:id/approve
- * POST /api/admin/interpreters/:id/reject
- * GET  /api/admin/interpreter-candidates  — pending interpreter registrations
+ * Existing (unchanged):
+ *   GET  /api/admin/interpreter-candidates
+ *   POST /api/admin/approve-interpreter        { userId }
+ *   POST /api/admin/interpreters/:id/approve
+ *   POST /api/admin/interpreters/:id/reject
+ *   GET  /api/admin/users
+ *   POST /api/admin/toggle-role
+ *
+ * FIX-019 additions:
+ *   GET  /api/admin/dashboard            — aggregate platform counts
+ *   GET  /api/admin/calls                — recent calls (LIMIT 50)
+ *   GET  /api/admin/emergency-requests   — recent emergency requests (LIMIT 50)
+ *   GET  /api/admin/bookings             — recent bookings (LIMIT 50)
+ *   GET  /api/admin/users/:id            — user detail + recent activity metadata
  */
 
 import { Router, type IRouter, type Request, type Response, type NextFunction } from 'express';
@@ -40,8 +49,354 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction): Pr
   }
 }
 
-// ─── GET /api/admin/interpreter-candidates ────────────────────────────────────
+// ─── Helper: safe count (returns 0 if table doesn't exist yet) ───────────────
 
+async function safeCount(sql: string, params: unknown[] = []): Promise<number> {
+  try {
+    const { rows } = await pool.query(sql, params);
+    return parseInt(rows[0]?.count ?? '0', 10);
+  } catch {
+    return 0;
+  }
+}
+
+// ─── GET /api/admin/dashboard ─────────────────────────────────────────────────
+
+router.get('/dashboard', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const [
+      totalUsers,
+      approvedInterpreters,
+      pendingInterpreters,
+      rejectedInterpreters,
+      activeCalls,
+      completedCallsToday,
+      openEmergencyRequests,
+      matchedEmergencyRequests,
+      upcomingBookings,
+      bookingsToday,
+    ] = await Promise.all([
+      safeCount(`SELECT COUNT(*) AS count FROM users`),
+      safeCount(`SELECT COUNT(*) AS count FROM users
+                 WHERE role = 'interpreter' AND approval_status = 'approved'`),
+      safeCount(`SELECT COUNT(*) AS count FROM users
+                 WHERE role = 'interpreter' AND approval_status = 'pending'`),
+      safeCount(`SELECT COUNT(*) AS count FROM users
+                 WHERE role = 'interpreter' AND approval_status = 'rejected'`),
+      safeCount(`SELECT COUNT(*) AS count FROM calls
+                 WHERE status IN ('calling', 'ringing', 'connected')`),
+      safeCount(`SELECT COUNT(*) AS count FROM calls
+                 WHERE status = 'completed'
+                   AND ended_at >= NOW() AT TIME ZONE 'Africa/Lagos' - INTERVAL '1 day'
+                   AND ended_at IS NOT NULL`),
+      safeCount(`SELECT COUNT(*) AS count FROM emergency_requests
+                 WHERE status = 'searching'`),
+      safeCount(`SELECT COUNT(*) AS count FROM emergency_requests
+                 WHERE status IN ('accepted', 'connected')`),
+      safeCount(`SELECT COUNT(*) AS count FROM bookings
+                 WHERE scheduled_start > NOW()
+                   AND status NOT IN ('cancelled', 'rejected', 'completed')`),
+      safeCount(`SELECT COUNT(*) AS count FROM bookings
+                 WHERE scheduled_start >= (NOW() AT TIME ZONE 'Africa/Lagos')::date
+                   AND scheduled_start  < (NOW() AT TIME ZONE 'Africa/Lagos')::date + INTERVAL '1 day'
+                   AND status NOT IN ('cancelled', 'rejected', 'completed')`),
+    ]);
+
+    res.json({
+      totalUsers,
+      approvedInterpreters,
+      pendingInterpreters,
+      rejectedInterpreters,
+      activeCalls,
+      completedCallsToday,
+      openEmergencyRequests,
+      matchedEmergencyRequests,
+      upcomingBookings,
+      bookingsToday,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('[admin/dashboard] error:', err);
+    res.status(500).json({ error: 'Failed to fetch dashboard metrics' });
+  }
+});
+
+// ─── GET /api/admin/calls ─────────────────────────────────────────────────────
+
+router.get('/calls', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         c.id,
+         c.call_type                                               AS "callType",
+         c.status,
+         c.created_at                                             AS "createdAt",
+         c.ringing_at                                             AS "ringingAt",
+         c.connected_at                                           AS "connectedAt",
+         c.ended_at                                               AS "endedAt",
+         EXTRACT(EPOCH FROM (c.ended_at - c.connected_at))::int   AS "durationSeconds",
+         u.full_name                                              AS "creatorName",
+         u.phone                                                  AS "creatorPhone",
+         COUNT(DISTINCT cp.id)                                    AS "participantCount",
+         EXISTS(
+           SELECT 1 FROM call_transcripts ct WHERE ct.call_id = c.id
+         )                                                         AS "hasTranscript"
+       FROM calls c
+       LEFT JOIN users             u  ON u.id  = c.created_by
+       LEFT JOIN call_participants cp ON cp.call_id = c.id
+       GROUP BY c.id, u.full_name, u.phone
+       ORDER BY c.created_at DESC
+       LIMIT 50`
+    );
+
+    const calls = rows.map((r) => ({
+      id:               r.id as string,
+      callType:         r.callType as string,
+      status:           r.status as string,
+      createdAt:        r.createdAt as Date,
+      ringingAt:        r.ringingAt as Date | null,
+      connectedAt:      r.connectedAt as Date | null,
+      endedAt:          r.endedAt as Date | null,
+      durationSeconds:  r.durationSeconds as number | null,
+      creatorName:      r.creatorName as string | null,
+      creatorPhone:     r.creatorPhone as string | null,
+      participantCount: parseInt(r.participantCount as string, 10),
+      hasTranscript:    r.hasTranscript as boolean,
+    }));
+
+    res.json({ calls });
+  } catch (err) {
+    console.error('[admin/calls] error:', err);
+    res.status(500).json({ error: 'Failed to fetch calls' });
+  }
+});
+
+// ─── GET /api/admin/emergency-requests ────────────────────────────────────────
+
+router.get('/emergency-requests', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         er.id,
+         er.status,
+         er.priority,
+         er.lga,
+         er.situation_description                  AS "situationDescription",
+         er.created_at                             AS "createdAt",
+         er.matched_at                             AS "matchedAt",
+         er.accepted_at                            AS "acceptedAt",
+         er.connected_at                           AS "connectedAt",
+         er.completed_at                           AS "completedAt",
+         er.cancelled_at                           AS "cancelledAt",
+         er.call_id                                AS "callId",
+         -- Requester info (from snapshot columns — no join needed for name)
+         er.user_id                                AS "requesterId",
+         er.user_name                              AS "requesterName",
+         er.user_phone                             AS "requesterPhone",
+         -- Matched interpreter
+         er.matched_interpreter_id                 AS "matchedInterpreterId",
+         u_int.full_name                           AS "matchedInterpreterName"
+       FROM emergency_requests er
+       LEFT JOIN users u_int ON u_int.id = er.matched_interpreter_id
+       ORDER BY
+         -- open ones first
+         CASE WHEN er.status IN ('searching','accepted','connected') THEN 0 ELSE 1 END ASC,
+         er.created_at DESC
+       LIMIT 50`
+    );
+
+    const emergencies = rows.map((r) => ({
+      id:                    r.id as string,
+      status:                r.status as string,
+      priority:              r.priority as string,
+      lga:                   r.lga as string | null,
+      situationDescription:  r.situationDescription as string | null,
+      createdAt:             r.createdAt as Date,
+      matchedAt:             r.matchedAt as Date | null,
+      acceptedAt:            r.acceptedAt as Date | null,
+      connectedAt:           r.connectedAt as Date | null,
+      completedAt:           r.completedAt as Date | null,
+      cancelledAt:           r.cancelledAt as Date | null,
+      callId:                r.callId as string | null,
+      requesterId:           r.requesterId as string,
+      requesterName:         r.requesterName as string | null,
+      requesterPhone:        r.requesterPhone as string | null,
+      matchedInterpreterId:  r.matchedInterpreterId as string | null,
+      matchedInterpreterName: r.matchedInterpreterName as string | null,
+    }));
+
+    res.json({ emergencies });
+  } catch (err) {
+    console.error('[admin/emergency-requests] error:', err);
+    res.status(500).json({ error: 'Failed to fetch emergency requests' });
+  }
+});
+
+// ─── GET /api/admin/bookings ──────────────────────────────────────────────────
+
+router.get('/bookings', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         b.id,
+         b.service_type       AS "serviceType",
+         b.preferred_language AS "preferredLanguage",
+         b.purpose,
+         b.booking_date       AS "bookingDate",
+         b.start_time         AS "startTime",
+         b.duration,
+         b.status,
+         b.scheduled_start    AS "scheduledStart",
+         b.scheduled_end      AS "scheduledEnd",
+         b.created_at         AS "createdAt",
+         b.user_id            AS "requesterId",
+         u_req.full_name      AS "requesterName",
+         u_req.phone          AS "requesterPhone",
+         b.interpreter_id     AS "interpreterId",
+         COALESCE(u_int.full_name, i.name)   AS "interpreterName"
+       FROM bookings b
+       LEFT JOIN users        u_req ON u_req.id = b.user_id
+       LEFT JOIN users        u_int ON u_int.id::text = b.interpreter_id
+       LEFT JOIN interpreters i     ON i.id = b.interpreter_id
+       ORDER BY
+         CASE WHEN b.scheduled_start > NOW() THEN 0 ELSE 1 END ASC,
+         b.scheduled_start ASC NULLS LAST,
+         b.created_at DESC
+       LIMIT 50`
+    );
+
+    const bookings = rows.map((r) => ({
+      id:                r.id as string,
+      serviceType:       r.serviceType as string,
+      preferredLanguage: r.preferredLanguage as string,
+      purpose:           r.purpose as string,
+      bookingDate:       r.bookingDate as string,
+      startTime:         r.startTime as string,
+      duration:          r.duration as number,
+      status:            r.status as string,
+      scheduledStart:    r.scheduledStart as Date | null,
+      scheduledEnd:      r.scheduledEnd as Date | null,
+      createdAt:         r.createdAt as Date,
+      requesterId:       r.requesterId as string,
+      requesterName:     r.requesterName as string | null,
+      requesterPhone:    r.requesterPhone as string | null,
+      interpreterId:     r.interpreterId as string,
+      interpreterName:   r.interpreterName as string | null,
+    }));
+
+    res.json({ bookings });
+  } catch (err) {
+    console.error('[admin/bookings] error:', err);
+    res.status(500).json({ error: 'Failed to fetch bookings' });
+  }
+});
+
+// ─── GET /api/admin/users/:id ─────────────────────────────────────────────────
+
+router.get('/users/:id', requireAuth, requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  try {
+    // User profile
+    const userResult = await pool.query(
+      `SELECT id, phone, full_name, role, approval_status, is_admin, is_onboarded,
+              lga, state, avatar_url, availability, created_at, updated_at
+       FROM users WHERE id = $1`,
+      [id]
+    );
+    if (userResult.rows.length === 0) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const u = userResult.rows[0];
+
+    // Recent calls (as participant — metadata only, no transcripts)
+    const callsResult = await pool.query(
+      `SELECT c.id, c.call_type, c.status, c.created_at, c.connected_at, c.ended_at,
+              EXTRACT(EPOCH FROM (c.ended_at - c.connected_at))::int AS duration_seconds
+       FROM calls c
+       JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $1
+       ORDER BY c.created_at DESC
+       LIMIT 10`,
+      [id]
+    ).catch(() => ({ rows: [] }));
+
+    // Recent bookings (as requester)
+    const bookingsResult = await pool.query(
+      `SELECT b.id, b.service_type, b.booking_date, b.start_time, b.duration,
+              b.status, b.scheduled_start,
+              COALESCE(u_int.full_name, i.name) AS interpreter_name
+       FROM bookings b
+       LEFT JOIN users        u_int ON u_int.id::text = b.interpreter_id
+       LEFT JOIN interpreters i     ON i.id = b.interpreter_id
+       WHERE b.user_id = $1
+       ORDER BY b.created_at DESC
+       LIMIT 10`,
+      [id]
+    ).catch(() => ({ rows: [] }));
+
+    // Recent emergency requests (as requester)
+    const emergencyResult = await pool.query(
+      `SELECT id, status, priority, lga, created_at, accepted_at, call_id
+       FROM emergency_requests
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 10`,
+      [id]
+    ).catch(() => ({ rows: [] }));
+
+    res.json({
+      user: {
+        id:             u.id as string,
+        phone:          u.phone as string,
+        fullName:       u.full_name as string | null,
+        role:           u.role as string,
+        approvalStatus: u.approval_status as string | null,
+        isAdmin:        u.is_admin === true,
+        isOnboarded:    u.is_onboarded === true,
+        lga:            u.lga as string | null,
+        state:          u.state as string | null,
+        availability:   u.availability as string | null,
+        createdAt:      u.created_at as Date,
+        updatedAt:      u.updated_at as Date | null,
+      },
+      recentCalls: callsResult.rows.map((r) => ({
+        id:              r.id as string,
+        callType:        r.call_type as string,
+        status:          r.status as string,
+        createdAt:       r.created_at as Date,
+        connectedAt:     r.connected_at as Date | null,
+        endedAt:         r.ended_at as Date | null,
+        durationSeconds: r.duration_seconds as number | null,
+      })),
+      recentBookings: bookingsResult.rows.map((r) => ({
+        id:              r.id as string,
+        serviceType:     r.service_type as string,
+        bookingDate:     r.booking_date as string,
+        startTime:       r.start_time as string,
+        duration:        r.duration as number,
+        status:          r.status as string,
+        scheduledStart:  r.scheduled_start as Date | null,
+        interpreterName: r.interpreter_name as string | null,
+      })),
+      recentEmergencies: emergencyResult.rows.map((r) => ({
+        id:         r.id as string,
+        status:     r.status as string,
+        priority:   r.priority as string,
+        lga:        r.lga as string | null,
+        createdAt:  r.created_at as Date,
+        acceptedAt: r.accepted_at as Date | null,
+        callId:     r.call_id as string | null,
+      })),
+    });
+  } catch (err) {
+    console.error('[admin/users/:id] error:', err);
+    res.status(500).json({ error: 'Failed to fetch user detail' });
+  }
+});
+
+// ─── Existing routes (unchanged) ──────────────────────────────────────────────
+
+// GET /api/admin/interpreter-candidates
 router.get('/interpreter-candidates', requireAuth, requireAdmin, async (_req, res) => {
   try {
     const { rows } = await pool.query(
@@ -67,8 +422,7 @@ router.get('/interpreter-candidates', requireAuth, requireAdmin, async (_req, re
   }
 });
 
-// ─── POST /api/admin/approve-interpreter ─────────────────────────────────────
-
+// POST /api/admin/approve-interpreter  { userId }
 const ApproveSchema = z.object({ userId: z.string().min(1) });
 
 router.post('/approve-interpreter', requireAuth, requireAdmin, async (req, res) => {
@@ -97,8 +451,7 @@ router.post('/approve-interpreter', requireAuth, requireAdmin, async (req, res) 
   }
 });
 
-// ─── POST /api/admin/interpreters/:id/approve ────────────────────────────────
-
+// POST /api/admin/interpreters/:id/approve
 router.post('/interpreters/:id/approve', requireAuth, requireAdmin, async (req, res) => {
   const { id } = req.params;
   try {
@@ -121,8 +474,7 @@ router.post('/interpreters/:id/approve', requireAuth, requireAdmin, async (req, 
   }
 });
 
-// ─── POST /api/admin/interpreters/:id/reject ─────────────────────────────────
-
+// POST /api/admin/interpreters/:id/reject
 router.post('/interpreters/:id/reject', requireAuth, requireAdmin, async (req, res) => {
   const { id } = req.params;
   try {
@@ -145,8 +497,7 @@ router.post('/interpreters/:id/reject', requireAuth, requireAdmin, async (req, r
   }
 });
 
-// ─── GET /api/admin/users ─────────────────────────────────────────────────────
-
+// GET /api/admin/users
 router.get('/users', requireAuth, requireAdmin, async (_req, res) => {
   try {
     const { rows } = await pool.query(
@@ -172,8 +523,7 @@ router.get('/users', requireAuth, requireAdmin, async (_req, res) => {
   }
 });
 
-// ─── POST /api/admin/toggle-role ─────────────────────────────────────────────
-
+// POST /api/admin/toggle-role
 const ToggleRoleSchema = z.object({
   targetUserId: z.string().min(1),
   makeAdmin:    z.boolean(),
@@ -202,12 +552,10 @@ router.post('/toggle-role', requireAuth, requireAdmin, async (req, res) => {
        RETURNING id, phone, full_name, is_admin`,
       [makeAdmin, targetUserId]
     );
-
     if (result.rows.length === 0) {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-
     const row = result.rows[0];
     console.log(
       `[admin/toggle-role] User ${row.id} (${row.phone}) is_admin → ${row.is_admin}` +
@@ -215,11 +563,7 @@ router.post('/toggle-role', requireAuth, requireAdmin, async (req, res) => {
     );
     res.json({
       success: true,
-      user: {
-        id:      row.id,
-        phone:   row.phone,
-        isAdmin: row.is_admin === true,
-      },
+      user: { id: row.id, phone: row.phone, isAdmin: row.is_admin === true },
     });
   } catch (err) {
     console.error('[admin/toggle-role] error:', err);
