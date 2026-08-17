@@ -1,61 +1,82 @@
 ---
-name: TangIKO Transcription Agent (FIX-011)
-description: Architecture and correctness rules for the LiveKit transcription agent and real-time caption overlay
+name: TangIKO Transcription Agent (FIX-011) + Transcript Storage (FIX-012)
+description: Architecture and correctness rules for the LiveKit transcription agent, real-time caption overlay, and persistent transcript storage
 ---
 
-## Architecture
+## FIX-011: LiveKit Transcription Agent
+
+### Architecture
 
 ```
 Mobile participant (livekit-client room)
   ↓ audio tracks via WebRTC
 artifacts/transcription-agent (Node.js @livekit/agents v1.6.4 worker)
-  → AudioStream(track, 16000, 1) → openai STT({ model: 'gpt-4o-transcribe', useRealtime: true })
+  → AudioStream(track, 16000, 1) → openai STT({ model: 'gpt-4o-mini-transcribe', useRealtime: false })
   → publishTranscription({ participantIdentity, trackSid: track.sid, segments: [{id, text, startTime, endTime, language:'en', final}] })
   ↓ RoomEvent.TranscriptionReceived (livekit-client)
-LiveCaptionsOverlay (mobile component)
-  → shows speaker + text, partial updates in-place, final → fade out after LINGER_MS=4500
+LiveCaptionsOverlay (mobile component) — ephemeral display only
+room.tsx finalSegmentsRef — accumulates FINAL segments for optional save
 ```
 
-## Key API facts
+### Agent API facts
 
-- `cli.runApp` takes `ServerOptions/WorkerOptions` with `agent: string` (file path via `fileURLToPath(import.meta.url)`), NOT an `AgentDefinition` object
-- Agent definition must be `export default` from the entry file
-- `SpeechEventType` lives under `stt.SpeechEventType` (not top-level export from `@livekit/agents`)
-- `log` from `@livekit/agents` is `() => Logger` — call `log()` not `log.child(...)`. We avoid it; use console.log
+- `cli.runApp` takes `WorkerOptions({ agent: fileURLToPath(import.meta.url), agentName:'tangiko-transcription' })`
+- `agent` field takes a file path string, NOT an AgentDefinition object
+- `SpeechEventType` lives under `stt.SpeechEventType` (not top-level from `@livekit/agents`)
 - `track.sid` in `@livekit/rtc-node` is `string | undefined` — must guard before use
-- `AudioStream(track, sampleRate, channels)` constructor — 16kHz mono for OpenAI STT
-- `@livekit/rtc-node` is a peer dep of `@livekit/agents`; add as explicit dep for TS to resolve types
-- Use `"moduleResolution": "bundler"` in tsconfig for the agent package (NodeNext is too strict)
-- `WorkerOptions.agentName` must match `AgentDispatchClient.createDispatch(room, agentName)` exactly — use `'tangiko-transcription'`
+- `useRealtime: false` required when routing through Replit AI Integration proxy (Realtime WebSocket not supported by proxy)
+- `agentName: 'tangiko-transcription'` must match `AgentDispatchClient.createDispatch(room, agentName)` exactly
+- Language: English (`en`) only — OpenAI does not reliably transcribe Ibibio
 
-## Dispatch
+### Integration
+- Uses Replit AI Integration proxy: `AI_INTEGRATIONS_OPENAI_BASE_URL` + `AI_INTEGRATIONS_OPENAI_API_KEY`
+- Workflow: `Transcription Agent` → `pnpm --filter @workspace/transcription-agent run dev` (console type, no port)
+- API dispatch: `POST /api/calls` fires non-fatal `AgentDispatchClient.createDispatch('tangiko-call-${callId}', 'tangiko-transcription')` via setImmediate
 
-- API server (`calls.ts`) dispatches agent via `AgentDispatchClient` after `POST /api/calls` in a `setImmediate` block (non-fatal)
-- Room name: `tangiko-call-${callId}`
-- Agent name: `'tangiko-transcription'`
-- All `req.params` access in `calls.ts` cast with `as Record<string, string>` to fix @types/express v5 breaking type change
+## FIX-012: Persistent Transcript Storage
 
-## Mobile overlay
+### DB Tables (created lazily via `initTranscriptTables()` in `src/transcriptDb.ts`)
 
-- `LiveCaptionsOverlay` accepts `room: Room | null` from `livekit-client` — uses state (not ref) in `room.tsx` so the effect re-runs when room connects
-- Handler param type: `Participant` (not `RemoteParticipant`) — `TranscriptionReceived` event provides base `Participant`
-- Interim segments (final=false): update in-place, no fade-out timer
-- Final segments: linger LINGER_MS=4500ms then fade out
-- No captions after UNAVAILABLE_TIMEOUT_MS=12000ms → show "Captions unavailable"
-- Mock MOCK_CAPTIONS cycle ONLY when `!isLiveKitAvailable()` (Expo Go/web only)
+```sql
+call_transcripts (
+  id UUID PK, call_id UUID UNIQUE FK→calls, created_by UUID FK→users,
+  created_at TIMESTAMPTZ, saved_at TIMESTAMPTZ
+)
+transcript_segments (
+  id UUID PK, transcript_id UUID FK→call_transcripts ON DELETE CASCADE,
+  call_id UUID FK→calls, segment_id TEXT NOT NULL,
+  speaker_user_id UUID nullable FK→users, speaker_name TEXT,
+  text TEXT, started_at TIMESTAMPTZ, ended_at TIMESTAMPTZ,
+  sequence_number INT, created_at TIMESTAMPTZ,
+  UNIQUE(transcript_id, segment_id)  -- dedup §21
+)
+```
 
-## Language limitation
+### API Routes (all in calls.ts or transcripts.ts)
+- `POST /api/calls/:id/transcript` — save; participant-only; empty-segments rejected (min 1); dedup by segment_id
+- `GET /api/calls/:id/transcript` — fetch with segments ordered by sequence_number; participant-only
+- `GET /api/transcripts` — list for authenticated user; newest first; preview text + participant names
+- `DELETE /api/transcripts/:id` — created_by only; segments cascade-deleted
 
-English (en) only. OpenAI gpt-4o-transcribe does NOT reliably transcribe Ibibio.
+### Authorization
+- Any historical call participant (including removed/kicked) can save and view
+- Only `created_by` can delete
+- Admin does NOT automatically get transcript access
 
-## Workflow
+### Mobile architecture
+- `room.tsx finalSegmentsRef` — useRef accumulating FINAL segments during call; never triggers re-renders
+- `seenSegmentIdsRef` — dedup Set to prevent double-accumulation of same segment_id
+- `segSeqRef` — monotonic counter for ordering (sequenceNumber)
+- After call ends: if `finalSegmentsRef.current.length > 0` → show save prompt Modal (not router.back())
+- Save Modal states: save/discard prompt → success state (with View Transcript button)
+- Don't Save: clears refs, no DB write, router.back()
+- Expo Go mock captions NEVER reach `finalSegmentsRef` (guarded by `isLiveKitAvailable()`)
 
-- Name: `Transcription Agent`
-- Command: `pnpm --filter @workspace/transcription-agent run dev`
-- Output type: console (no HTTP port)
-- Does NOT auto-start — requires OPENAI_API_KEY
+### Screens
+- `app/transcript/[callId].tsx` — viewer; fetches by callId; grouped by speaker; delete with confirmation
+- `app/transcripts.tsx` — list screen; pull-to-refresh; delete confirmation; accessed from Profile tab
+- Profile tab → "Saved Transcripts" SettingsRow → `/transcripts`
 
-## @types/express v5 breaking change
-
-In @types/express@5.x, `req.params[key]` is `string | string[]` not `string`.
-Fix: `const { id } = req.params as Record<string, string>;` at each route handler.
+### @types/express v5 breaking change
+`req.params[key]` is `string | string[]` — fix: `const { id } = req.params as Record<string, string>;`
+All calls.ts route handlers updated with this cast.

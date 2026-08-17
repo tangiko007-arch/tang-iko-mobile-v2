@@ -1,0 +1,864 @@
+# TANG FIX-012 — USER-CONTROLLED TRANSCRIPT SAVE, VIEW & DELETE
+
+## OBJECTIVE
+
+Add persistent transcript storage to Tang Ikô while preserving user control and privacy.
+
+FIX-011 provides live captions.
+
+FIX-012 must allow:
+
+```text
+Live captions during call
+        ↓
+Call ends
+        ↓
+User chooses:
+SAVE TRANSCRIPT
+or
+DELETE / DISCARD
+```
+
+A transcript must NOT automatically become permanent merely because captions were displayed.
+
+---
+
+# CORE REQUIREMENT
+
+The user controls retention.
+
+Default:
+
+```text
+Live captions
+→ temporary
+```
+
+Permanent storage only after explicit user action:
+
+```text
+Save Transcript
+```
+
+The user must later be able to:
+
+```text
+View
+Delete
+```
+
+their saved transcripts.
+
+---
+
+# PART 1 — INSPECT CURRENT TRANSCRIPTION IMPLEMENTATION
+
+Inspect:
+
+```text
+artifacts/transcription-agent/
+artifacts/tang-iko-mobile/components/LiveCaptionsOverlay.tsx
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/api-server/src/routes/calls.ts
+```
+
+Also search for:
+
+```text
+transcript
+transcription
+caption
+segment
+```
+
+Do not create duplicate infrastructure if something already exists.
+
+---
+
+# PART 2 — REAL DATABASE TABLES
+
+Create/use PostgreSQL-backed transcript storage.
+
+Prefer:
+
+```text
+call_transcripts
+transcript_segments
+```
+
+or equivalent existing project terminology.
+
+Do not store transcripts in AsyncStorage as the authoritative copy.
+
+---
+
+# PART 3 — CALL TRANSCRIPT RECORD
+
+Each saved transcript should be tied to:
+
+```text
+callId
+```
+
+Suggested transcript metadata:
+
+```text
+id
+call_id
+created_by
+created_at
+saved_at
+```
+
+Use UUID primary keys and existing database conventions.
+
+---
+
+# PART 4 — TRANSCRIPT SEGMENTS
+
+Each final caption segment should support:
+
+```text
+id
+transcript_id
+call_id
+speaker_user_id
+speaker_name
+text
+started_at
+ended_at
+sequence_number
+created_at
+```
+
+Only save FINAL transcription segments.
+
+Do not permanently store interim/partial fragments such as:
+
+```text
+I need an inter...
+```
+
+when the final result is:
+
+```text
+I need an interpreter.
+```
+
+---
+
+# PART 5 — DO NOT STORE RAW AUDIO
+
+FIX-012 must NOT store:
+
+* microphone audio
+* call recording
+* video recording
+* raw LiveKit tracks
+
+Transcript text only.
+
+---
+
+# PART 6 — TEMPORARY CALL BUFFER
+
+During the call, maintain the finalized caption segments needed to construct a transcript.
+
+This may be:
+
+```text
+in-memory mobile state
+```
+
+or an appropriate temporary server-side mechanism.
+
+Do not permanently write every spoken sentence automatically unless required for reliable operation.
+
+If server buffering is necessary, clearly distinguish:
+
+```text
+temporary processing
+```
+
+from:
+
+```text
+user-saved transcript
+```
+
+and implement cleanup.
+
+---
+
+# PART 7 — SAVE TRANSCRIPT ACTION
+
+At call end, provide:
+
+```text
+Save Transcript
+```
+
+If the user taps Save:
+
+```text
+final transcript segments
+→ authenticated API
+→ PostgreSQL
+→ backend confirms save
+→ UI confirms success
+```
+
+Do not show success before the backend confirms persistence.
+
+---
+
+# PART 8 — DISCARD
+
+Also provide:
+
+```text
+Discard
+```
+
+or:
+
+```text
+Don't Save
+```
+
+If selected:
+
+* do not create a permanent transcript record
+* clear temporary caption/transcript state
+* exit normally
+
+Do not repeatedly ask after the choice is made.
+
+---
+
+# PART 9 — SAVE FAILURE
+
+If save fails:
+
+```text
+show clear error
+→ keep transcript buffer temporarily
+→ allow retry
+```
+
+Do not silently discard the conversation after a failed save attempt.
+
+Do not claim it was saved.
+
+---
+
+# PART 10 — AUTHORIZATION
+
+Only a participant in the corresponding call may save/view its transcript.
+
+Backend must verify:
+
+```text
+authenticated user
+→ call_participants
+→ belongs to call
+```
+
+A random authenticated user must not be able to access another call's transcript.
+
+---
+
+# PART 11 — TRANSCRIPT OWNERSHIP / VISIBILITY
+
+Define the safest initial rule:
+
+A participant may view a transcript saved for a call they participated in.
+
+Do not expose transcripts to:
+
+* unrelated users
+* contacts who were not participants
+* ordinary administrators by default unless product policy explicitly requires it
+
+Admin operational visibility and transcript privacy should remain separate.
+
+---
+
+# PART 12 — SAVE ENDPOINT
+
+Create/use something like:
+
+```text
+POST /api/calls/:callId/transcript
+```
+
+Request should contain final segments only.
+
+Backend:
+
+1. authenticate user
+2. verify call membership
+3. validate segment structure
+4. create transcript in transaction
+5. insert transcript segments
+6. return authoritative saved transcript metadata
+
+Do not trust client-supplied owner/user identity.
+
+---
+
+# PART 13 — GET TRANSCRIPT
+
+Create:
+
+```text
+GET /api/calls/:callId/transcript
+```
+
+or canonical equivalent.
+
+Return transcript metadata plus segments ordered chronologically.
+
+Only authorized call participants may access it.
+
+---
+
+# PART 14 — TRANSCRIPT LIST
+
+Provide an endpoint such as:
+
+```text
+GET /api/transcripts
+```
+
+returning saved transcripts for calls involving the authenticated user.
+
+Include:
+
+```text
+transcriptId
+callId
+call type
+participants
+date
+duration if available
+preview text
+```
+
+Newest first.
+
+---
+
+# PART 15 — DELETE TRANSCRIPT
+
+Provide:
+
+```text
+DELETE /api/transcripts/:id
+```
+
+Deletion must actually remove the persistent transcript.
+
+If segments use a child table:
+
+```text
+transcript
+→ delete
+→ segments deleted through cascade or transaction
+```
+
+Verify PostgreSQL afterwards.
+
+---
+
+# PART 16 — DELETE CONFIRMATION
+
+Before deletion, show confirmation:
+
+```text
+Delete this transcript permanently?
+```
+
+Then:
+
+```text
+Cancel
+Delete
+```
+
+Do not delete immediately from an accidental tap.
+
+---
+
+# PART 17 — REAL TRANSCRIPT SCREEN
+
+Create a simple transcript viewer.
+
+Display:
+
+```text
+Call date
+Participants
+Call type
+Transcript
+```
+
+Transcript format:
+
+```text
+John
+Good morning.
+
+Mary
+Hello, how are you?
+
+You
+I'm fine.
+```
+
+Use timestamps if already available.
+
+Do not turn it into a chat/messaging system.
+
+---
+
+# PART 18 — TRANSCRIPT HISTORY ENTRY POINT
+
+Provide an appropriate place to access saved transcripts.
+
+Prefer integrating with:
+
+```text
+Call History
+```
+
+or Profile/History if that fits the existing navigation.
+
+Do not add an unnecessary new main tab.
+
+FIX-013 will fully repair the Call History UI, so keep this integration minimal if history is not yet ready.
+
+---
+
+# PART 19 — SPEAKER ATTRIBUTION
+
+Persist real speaker identity when available:
+
+```text
+speaker_user_id
+speaker_name
+```
+
+Do not permanently store only arbitrary strings when a real user UUID exists.
+
+For display, use current human-readable name.
+
+---
+
+# PART 20 — GROUP CALLS
+
+Transcript storage must support:
+
+```text
+A
+B
+C
+D
+5+
+```
+
+Do not assume exactly two speakers.
+
+Each final segment should retain its own speaker.
+
+---
+
+# PART 21 — DUPLICATE SEGMENT PROTECTION
+
+Transcription events may be delivered more than once.
+
+Use:
+
+```text
+segmentId
+```
+
+or another stable key to prevent duplicate finalized text being saved.
+
+Do not create:
+
+```text
+Hello
+Hello
+Hello
+```
+
+because the same final event was processed three times.
+
+---
+
+# PART 22 — ORDERING
+
+Transcript must be reconstructed chronologically.
+
+Use:
+
+```text
+startedAt
+sequence number
+```
+
+or another deterministic ordering.
+
+Do not order purely by database insertion race.
+
+---
+
+# PART 23 — EMPTY TRANSCRIPT
+
+If no finalized captions were produced:
+
+Do not allow creation of a meaningless empty transcript.
+
+Show:
+
+```text
+No transcript is available for this call.
+```
+
+---
+
+# PART 24 — CAPTION TOGGLE VS SAVING
+
+If the local user turns caption display OFF, clarify whether transcription still exists for the call.
+
+Do not accidentally interpret:
+
+```text
+CC display OFF
+```
+
+as:
+
+```text
+delete everyone's transcription
+```
+
+Display preference and transcript processing should remain distinct.
+
+---
+
+# PART 25 — PRIVACY AFTER DISCARD
+
+After:
+
+```text
+Don't Save
+```
+
+clear temporary transcript state.
+
+Verify no permanent transcript rows were created.
+
+---
+
+# PART 26 — API SERVICE
+
+Create/use:
+
+```text
+services/transcriptApi.ts
+```
+
+using the existing:
+
+```text
+authedFetch
+```
+
+Possible functions:
+
+```text
+saveTranscript()
+getTranscript()
+getTranscripts()
+deleteTranscript()
+```
+
+Do not create another auth/fetch framework.
+
+---
+
+# PART 27 — DATABASE TEST
+
+Using a real test call with final caption segments:
+
+Save.
+
+Verify PostgreSQL:
+
+```text
+1 transcript row
+N final segment rows
+```
+
+No interim segments.
+
+---
+
+# PART 28 — RESTART TEST
+
+Save transcript.
+
+Completely restart app.
+
+Retrieve transcript through API.
+
+Verify same transcript remains.
+
+This proves it is genuinely persisted rather than mobile state.
+
+---
+
+# PART 29 — DELETE TEST
+
+Delete saved transcript.
+
+Verify:
+
+```text
+GET transcript → 404 / absent
+```
+
+and PostgreSQL contains no remaining transcript/segment rows for that transcript.
+
+Restart app and verify it does not reappear.
+
+---
+
+# PART 30 — DISCARD TEST
+
+Run another call.
+
+Generate real captions.
+
+Choose:
+
+```text
+Don't Save
+```
+
+Verify:
+
+```text
+no permanent transcript row
+```
+
+PASS required.
+
+---
+
+# PART 31 — SECURITY TESTS
+
+Unauthenticated:
+
+```text
+save → 401
+view → 401
+delete → 401
+```
+
+Authenticated non-participant:
+
+```text
+save another call → 403
+view another call → 403
+delete another call transcript → 403
+```
+
+Participant:
+
+```text
+save/view permitted
+```
+
+Use existing status-code conventions.
+
+---
+
+# PART 32 — ADMIN
+
+Do NOT automatically give Admin transcript-reading rights in FIX-012.
+
+Admin can manage platform operations without automatically reading private call speech.
+
+If an existing legal/product requirement says otherwise, report it before changing access.
+
+---
+
+# PART 33 — NO MOCK DATA
+
+Saved transcripts must come only from real FINAL transcription segments.
+
+Never save:
+
+```text
+MOCK_CAPTIONS
+```
+
+or Expo preview caption samples.
+
+---
+
+# PART 34 — DO NOT IMPLEMENT
+
+Do NOT add:
+
+* audio recording
+* video recording
+* automatic recording
+* AI summaries
+* translation
+* transcript editing
+* exporting PDF
+* sending transcripts to contacts
+
+Those may be separate features later.
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+for mobile.
+
+Expected:
+
+```text
+0 errors
+```
+
+Validate API server TypeScript.
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+all checks pass
+```
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-012 passes only if:
+
+1. Live transcript is temporary by default.
+2. User explicitly chooses Save.
+3. Saved transcript persists in PostgreSQL.
+4. Only final segments are saved.
+5. Speaker attribution persists.
+6. Group-call transcripts support multiple speakers.
+7. App restart retains saved transcript.
+8. User can view transcript.
+9. User can permanently delete transcript.
+10. Delete survives restart.
+11. Discard produces no permanent record.
+12. Empty transcript cannot be saved.
+13. Non-participant cannot access transcript.
+14. No raw audio/video stored.
+15. No fake caption data saved.
+16. TypeScript passes.
+17. Expo Doctor passes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-012 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Database Tables
+
+List tables and important columns.
+
+### Temporary Transcript Behaviour
+
+### Save Flow
+
+### View Flow
+
+### Delete Flow
+
+### Group Transcript Support
+
+### Final vs Interim Handling
+
+### Database Proof
+
+### Restart Test
+
+### Delete Test
+
+### Discard Test
+
+### Security Tests
+
+### Privacy
+
+Confirm no raw audio/video is stored and transcript is opt-in.
+
+### Mock Data
+
+Confirm none can enter persistent transcript storage.
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / exact list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+NO unless a native dependency was unexpectedly added.
+
+### EAS Update
+
+YES for mobile JS changes.
+
+### Backend Republish
+
+YES.
+
+### Transcription Agent Redeploy
+
+State YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not implement call-history redesign or transcript summaries.

@@ -391,6 +391,15 @@ export default function ProfileScreen() {
           <SettingsRow icon="shield"      label="Privacy"         colors={colors} />
           <SettingsRow icon="zap"         label="Stream Quality"  colors={colors} />
           <SettingsRow icon="help-circle" label="Help & Support"  colors={colors} />
+          <SettingsRow
+            icon="file-text"
+            label="Saved Transcripts"
+            colors={colors}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              router.push('/transcripts');
+            }}
+          />
         </View>
 
         {/* Admin Panel — visible only to real admin users */}

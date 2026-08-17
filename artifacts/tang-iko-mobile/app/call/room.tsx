@@ -58,12 +58,14 @@ import {
   leaveCall as apiLeaveCall,
 } from '@/services/callApi';
 import type { CallParticipant } from '@/services/callApi';
+import { saveTranscript } from '@/services/transcriptApi';
+import type { TranscriptSegmentInput } from '@/services/transcriptApi';
 import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
 import { ContactPickerModal }   from '@/components/call/ContactPickerModal';
 
 // livekit-client is a pure JS SDK — safe to import statically on all platforms.
 import { Room, RoomEvent, Track } from 'livekit-client';
-import type { RemoteParticipant, LocalParticipant, VideoTrack as LKVideoTrack } from 'livekit-client';
+import type { RemoteParticipant, LocalParticipant, VideoTrack as LKVideoTrack, Participant as LKParticipant, TranscriptionSegment } from 'livekit-client';
 // Room type alias for the LiveCaptionsOverlay prop (same type, explicit alias for clarity)
 type LiveKitRoom = Room;
 // VideoView and AudioSession are native-only components.
@@ -381,6 +383,19 @@ export default function CallRoomScreen() {
   // Bump to force re-render when local tracks change
   const [localTrackVersion,  setLocalTrackVersion]  = useState(0);
 
+  // ── Transcript accumulation refs (FIX-012) ────────────────────────────────
+  // Only final segments are stored. Refs are used (not state) to avoid
+  // triggering re-renders on every transcription event during the call.
+  const finalSegmentsRef  = useRef<TranscriptSegmentInput[]>([]);
+  const seenSegmentIdsRef = useRef<Set<string>>(new Set());
+  const segSeqRef         = useRef(0);
+
+  // ── Post-call save prompt (FIX-012) ──────────────────────────────────────
+  const [showSavePrompt,   setShowSavePrompt]   = useState(false);
+  const [savingTranscript, setSavingTranscript] = useState(false);
+  const [saveError,        setSaveError]        = useState<string | null>(null);
+  const [savedCallId,      setSavedCallId]      = useState<string | null>(null);
+
   // Duration timer
   useEffect(() => {
     const id = setInterval(() => setDuration((d) => d + 1), 1000);
@@ -426,6 +441,48 @@ export default function CallRoomScreen() {
     return () => { cancelled = true; clearInterval(id); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callId, connected]);
+
+  // ── Accumulate FINAL transcript segments for optional post-call save ────────
+  // (FIX-012) Runs only when a LiveKit room is connected (native builds only).
+  // Mock / Expo Go captions are never captured here — isLiveKitAvailable()
+  // is false in that path so lkRoom is always null.
+  useEffect(() => {
+    if (!lkRoom || !isLiveKitAvailable()) return;
+
+    const onTranscription = (
+      segments: TranscriptionSegment[],
+      participant?: LKParticipant
+    ) => {
+      for (const seg of segments) {
+        if (!seg.final) continue;                               // skip interim
+        if (seenSegmentIdsRef.current.has(seg.id)) continue;   // dedup §21
+        seenSegmentIdsRef.current.add(seg.id);
+
+        const identity    = participant?.identity ?? '';
+        const isSelf      = identity === (session?.user.id ?? '');
+        const speakerName = isSelf
+          ? (session?.user.fullName ?? 'You')
+          : (participant?.name ?? identity ?? 'Participant');
+
+        finalSegmentsRef.current.push({
+          segmentId:      seg.id,
+          speakerUserId:  isSelf ? (session?.user.id ?? undefined) : undefined,
+          speakerName,
+          text:           seg.text,
+          startedAt:      seg.startTime != null
+            ? new Date(seg.startTime * 1000).toISOString()
+            : undefined,
+          endedAt:        seg.endTime != null
+            ? new Date(seg.endTime * 1000).toISOString()
+            : undefined,
+          sequenceNumber: segSeqRef.current++,
+        });
+      }
+    };
+
+    lkRoom.on(RoomEvent.TranscriptionReceived, onTranscription);
+    return () => { lkRoom.off(RoomEvent.TranscriptionReceived, onTranscription); };
+  }, [lkRoom, session?.user.id, session?.user.fullName]);
 
   // ── Connect / mock connection ──
   useEffect(() => {
@@ -621,7 +678,13 @@ export default function CallRoomScreen() {
               console.warn('[room] end/leave API error:', e);
             } finally {
               roomRef.current?.disconnect();
-              router.back();
+              // FIX-012: if final segments were captured, offer save before leaving.
+              // Empty-segment guard (§23) prevents saving a meaningless transcript.
+              if (finalSegmentsRef.current.length > 0) {
+                setShowSavePrompt(true);
+              } else {
+                router.back();
+              }
             }
           },
         },
@@ -819,6 +882,106 @@ export default function CallRoomScreen() {
         ]}
         onSelect={handleAddParticipant}
       />
+
+      {/* ── FIX-012: Post-call save transcript prompt ─────────────────────── */}
+      <Modal
+        visible={showSavePrompt}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => { /* swallow back gesture — use action buttons */ }}
+      >
+        <View style={styles.saveModalOverlay}>
+          <View style={styles.saveModalCard}>
+            {savedCallId ? (
+              /* ── Success state ── */
+              <>
+                <Feather name="check-circle" size={44} color="#008A44" style={{ marginBottom: 12 }} />
+                <Text style={styles.saveModalTitle}>Transcript saved</Text>
+                <Text style={styles.saveModalBody}>
+                  Your transcript has been saved and can be viewed from your profile.
+                </Text>
+                <Pressable
+                  style={[styles.saveModalBtn, { backgroundColor: '#008A44' }]}
+                  onPress={() => {
+                    setShowSavePrompt(false);
+                    router.push(`/transcript/${savedCallId}` as never);
+                  }}
+                >
+                  <Feather name="file-text" size={16} color="#FFFFFF" />
+                  <Text style={styles.saveModalBtnText}>View Transcript</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.saveModalBtn, { backgroundColor: '#334155', marginTop: 8 }]}
+                  onPress={() => { setShowSavePrompt(false); router.back(); }}
+                >
+                  <Text style={[styles.saveModalBtnText, { color: '#CBD5E1' }]}>Close</Text>
+                </Pressable>
+              </>
+            ) : (
+              /* ── Save / Discard state ── */
+              <>
+                <Feather name="file-text" size={44} color="#008A44" style={{ marginBottom: 12 }} />
+                <Text style={styles.saveModalTitle}>Save transcript?</Text>
+                <Text style={styles.saveModalBody}>
+                  {finalSegmentsRef.current.length} caption segment
+                  {finalSegmentsRef.current.length !== 1 ? 's' : ''} captured.
+                  {'\n\n'}Only final captions are saved — no audio or video is stored.
+                </Text>
+
+                {saveError ? (
+                  <View style={styles.saveErrorBox}>
+                    <Feather name="alert-circle" size={14} color="#E63946" />
+                    <Text style={styles.saveErrorText}>{saveError}</Text>
+                  </View>
+                ) : null}
+
+                <Pressable
+                  style={[styles.saveModalBtn, { backgroundColor: '#008A44', opacity: savingTranscript ? 0.6 : 1 }]}
+                  disabled={savingTranscript}
+                  onPress={async () => {
+                    if (!callId) return;
+                    setSavingTranscript(true);
+                    setSaveError(null);
+                    try {
+                      await saveTranscript(callId, finalSegmentsRef.current);
+                      setSavedCallId(callId);
+                    } catch (err: unknown) {
+                      setSaveError(err instanceof Error ? err.message : 'Save failed. Please retry.');
+                    } finally {
+                      setSavingTranscript(false);
+                    }
+                  }}
+                >
+                  {savingTranscript
+                    ? <ActivityIndicator size="small" color="#FFFFFF" />
+                    : <Feather name="save" size={16} color="#FFFFFF" />
+                  }
+                  <Text style={styles.saveModalBtnText}>
+                    {savingTranscript ? 'Saving…' : 'Save Transcript'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  style={[styles.saveModalBtn, { backgroundColor: '#1E293B', marginTop: 8 }]}
+                  disabled={savingTranscript}
+                  onPress={() => {
+                    // Clear in-memory buffer — no permanent record created (§25)
+                    finalSegmentsRef.current = [];
+                    seenSegmentIdsRef.current.clear();
+                    setShowSavePrompt(false);
+                    router.back();
+                  }}
+                >
+                  <Text style={[styles.saveModalBtnText, { color: '#94A3B8' }]}>
+                    Don't Save
+                  </Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -884,4 +1047,14 @@ const styles = StyleSheet.create({
   callBar:     { position: 'absolute', bottom: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-around', paddingHorizontal: 8, paddingTop: 12, backgroundColor: 'rgba(15,23,42,0.9)', zIndex: 10 },
   callBarBtn:  { alignItems: 'center', justifyContent: 'center', width: 60, height: 60, borderRadius: 30, gap: 3 },
   callBarLabel:{ fontSize: 9, fontWeight: '600' },
+
+  // FIX-012: save transcript modal
+  saveModalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.82)', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  saveModalCard:    { width: '100%', maxWidth: 360, backgroundColor: '#1E293B', borderRadius: 20, padding: 28, alignItems: 'center' },
+  saveModalTitle:   { color: '#FFFFFF', fontSize: 20, fontWeight: '700', marginBottom: 10, textAlign: 'center' },
+  saveModalBody:    { color: '#94A3B8', fontSize: 14, lineHeight: 20, textAlign: 'center', marginBottom: 20 },
+  saveModalBtn:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', paddingVertical: 14, borderRadius: 12 },
+  saveModalBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
+  saveErrorBox:     { flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: '#E6394622', borderRadius: 8, padding: 10, marginBottom: 14, width: '100%' },
+  saveErrorText:    { color: '#E63946', fontSize: 13, flex: 1 },
 });

@@ -23,6 +23,7 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod/v4';
 import { AccessToken, AgentDispatchClient, RoomServiceClient, type VideoGrant } from 'livekit-server-sdk';
 import { requireAuth } from '../middleware/requireAuth.js';
+import { initTranscriptTables, verifyCallParticipant } from '../transcriptDb.js';
 import {
   sendIncomingCallNotification,
   sendCallCancelledNotification,
@@ -996,4 +997,131 @@ router.post('/token', requireAuth, async (req, res) => {
   });
 });
 
+// ── POST /api/calls/:id/transcript — save a transcript ──────────────────────
+//
+// Accepts an array of FINAL caption segments from the client.
+// Only a participant in the call may save. One transcript per call (UNIQUE
+// constraint); re-posting merges additional segments via ON CONFLICT DO NOTHING.
+// No audio, video, or interim text is accepted or stored.
+
+const SaveSegmentSchema = z.object({
+  segmentId:      z.string().min(1),
+  speakerUserId:  z.string().uuid().optional(),
+  speakerName:    z.string().default(''),
+  text:           z.string().min(1),
+  startedAt:      z.string().optional(),
+  endedAt:        z.string().optional(),
+  sequenceNumber: z.number().int().nonnegative(),
+});
+
+const SaveTranscriptBody = z.object({
+  segments: z.array(SaveSegmentSchema).min(1),
+});
+
+router.post('/:id/transcript', requireAuth, async (req, res) => {
+  const { id: callId } = req.params as Record<string, string>;
+  const userId = req.user!.userId;
+
+  const parsed = SaveTranscriptBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid segment data' });
+    return;
+  }
+  const { segments } = parsed.data;
+
+  await initTranscriptTables();
+
+  const isParticipant = await verifyCallParticipant(callId, userId);
+  if (!isParticipant) {
+    res.status(403).json({ error: 'Not a participant in this call' });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Upsert transcript record — one per call, refresh saved_at on re-save
+    const tResult = await client.query(
+      `INSERT INTO call_transcripts (call_id, created_by)
+       VALUES ($1, $2)
+       ON CONFLICT (call_id) DO UPDATE SET saved_at = NOW()
+       RETURNING *`,
+      [callId, userId]
+    );
+    const transcript = tResult.rows[0];
+
+    // Insert segments — silently skip exact duplicates (dedup by segment_id)
+    for (const seg of segments) {
+      await client.query(
+        `INSERT INTO transcript_segments
+           (transcript_id, call_id, segment_id,
+            speaker_user_id, speaker_name, text,
+            started_at, ended_at, sequence_number)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (transcript_id, segment_id) DO NOTHING`,
+        [
+          transcript.id,
+          callId,
+          seg.segmentId,
+          seg.speakerUserId ?? null,
+          seg.speakerName,
+          seg.text,
+          seg.startedAt  ?? null,
+          seg.endedAt    ?? null,
+          seg.sequenceNumber,
+        ]
+      );
+    }
+
+    await client.query('COMMIT');
+    res.status(201).json({ transcript });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[calls POST /:id/transcript] error:', err);
+    res.status(500).json({ error: 'Failed to save transcript' });
+  } finally {
+    client.release();
+  }
+});
+
+// ── GET /api/calls/:id/transcript — fetch saved transcript for a call ────────
+
+router.get('/:id/transcript', requireAuth, async (req, res) => {
+  const { id: callId } = req.params as Record<string, string>;
+  const userId = req.user!.userId;
+
+  await initTranscriptTables();
+
+  const isParticipant = await verifyCallParticipant(callId, userId);
+  if (!isParticipant) {
+    res.status(403).json({ error: 'Not a participant in this call' });
+    return;
+  }
+
+  const tResult = await pool.query(
+    `SELECT t.*, c.call_type, c.started_at AS call_started_at
+       FROM call_transcripts t
+       JOIN calls c ON c.id = t.call_id
+      WHERE t.call_id = $1`,
+    [callId]
+  );
+
+  if ((tResult.rowCount ?? 0) === 0) {
+    res.status(404).json({ error: 'No transcript found for this call' });
+    return;
+  }
+
+  const transcript = tResult.rows[0];
+  const sResult = await pool.query(
+    `SELECT * FROM transcript_segments
+      WHERE transcript_id = $1
+      ORDER BY sequence_number ASC, started_at ASC NULLS LAST`,
+    [transcript.id]
+  );
+
+  res.json({ transcript, segments: sResult.rows });
+});
+
 export default router;
+
