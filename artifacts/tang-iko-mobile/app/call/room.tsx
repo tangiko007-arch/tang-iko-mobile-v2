@@ -149,6 +149,54 @@ function mapRemoteParticipant(
   };
 }
 
+// ─── Error Boundary ───────────────────────────────────────────────────────────
+//
+// Catches any render-time throw inside the call room tree (e.g. null deref in
+// ParticipantTile, bad VideoView prop) and shows a dark fallback instead of a
+// white/blank screen. Without this, an unhandled render error causes React to
+// unmount the entire tree and leave the user on whatever was behind it.
+
+interface CallRoomEBState { hasError: boolean; errorMsg: string }
+
+class CallRoomErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  CallRoomEBState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+
+  static getDerivedStateFromError(err: unknown): CallRoomEBState {
+    return {
+      hasError: true,
+      errorMsg: err instanceof Error ? err.message : 'An unexpected error occurred.',
+    };
+  }
+
+  componentDidCatch(err: unknown, info: React.ErrorInfo) {
+    console.error('[CallRoom] Render error caught by boundary:', err, info?.componentStack);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={{ flex: 1, backgroundColor: '#0F172A', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+          <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+          <Feather name="alert-triangle" size={44} color="#E63946" />
+          <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>
+            Something went wrong
+          </Text>
+          <Text style={{ color: '#94A3B8', fontSize: 14, marginTop: 8, textAlign: 'center', lineHeight: 21 }}>
+            {this.state.errorMsg}
+          </Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // ─── Participant tile ─────────────────────────────────────────────────────────
 
 function ParticipantTile({
@@ -341,7 +389,7 @@ function CallBarBtn({
 
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
-export default function CallRoomScreen() {
+function CallRoomScreen() {
   const router      = useRouter();
   const { session } = useAuth();
   const safeInsets  = useSafeAreaInsets();
@@ -1102,8 +1150,38 @@ export default function CallRoomScreen() {
     );
   }
 
+  // ── HOTFIX-007: render-time callId guard ──────────────────────────────────
+  // The useEffect callId guard fires AFTER the first render, so navigating
+  // here without a valid callId mounts the full (empty-state) call UI briefly
+  // before the Alert fires. Guard synchronously at render time instead so the
+  // full call tree never mounts without a real callId.
+  if (!callId) {
+    return (
+      <View style={{ flex: 1, backgroundColor: '#0F172A', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+        <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+        <Feather name="phone-missed" size={44} color="#E63946" />
+        <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>
+          No call ID provided
+        </Text>
+        <Text style={{ color: '#94A3B8', fontSize: 14, marginTop: 8, textAlign: 'center', lineHeight: 21 }}>
+          Please go back and try again.
+        </Text>
+        <Pressable
+          onPress={() => router.back()}
+          style={{ marginTop: 24, backgroundColor: '#008A44', borderRadius: 12, paddingHorizontal: 28, paddingVertical: 13 }}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '700' }}>Go Back</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
-    <View style={styles.root}>
+    // Belt-and-suspenders: explicit backgroundColor inline in case StyleSheet
+    // registration is delayed or the sheet reference is stale on first paint.
+    <View style={[styles.root, { backgroundColor: '#0F172A' }]}>
       <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
 
       {/* Video grid */}
@@ -1579,3 +1657,16 @@ const styles = StyleSheet.create({
   saveErrorBox:     { flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: '#E6394622', borderRadius: 8, padding: 10, marginBottom: 14, width: '100%' },
   saveErrorText:    { color: '#E63946', fontSize: 13, flex: 1 },
 });
+
+// ─── Default export — wrapped with Error Boundary ─────────────────────────────
+//
+// expo-router picks up the default export from this file. Wrapping here (rather
+// than inside CallRoomScreen) keeps hook ordering stable and ensures the boundary
+// catches both initial-render and update-phase throws from the entire call tree.
+export default function CallRoomScreenWithBoundary() {
+  return (
+    <CallRoomErrorBoundary>
+      <CallRoomScreen />
+    </CallRoomErrorBoundary>
+  );
+}
