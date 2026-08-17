@@ -60,7 +60,11 @@ export function PreCallModal({ visible, onClose, onFindInterpreter }: PreCallMod
 
   const handleSelectCategory = (id: CallCategory) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setCategory((prev) => (prev === id ? null : id));
+    // Select the category visually, then immediately navigate to the
+    // interpreter list — no second button press required.
+    setCategory(id);
+    onFindInterpreter({ category: id, notes: notes.trim() });
+    onClose();
   };
 
   return (
