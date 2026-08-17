@@ -1,0 +1,229 @@
+TANG FIX-026B-DIAG-004 — FIND INTERPRETER ROUTE RETURNS TO HOME
+
+REAL DEVICE ISSUE
+
+HOTFIX-003 was published and the Android device was force-closed/reopened,
+but tapping "Find an Interpreter" keeps returning to the Home page.
+
+DO NOT FIX YET.
+
+FIRST determine exactly why /find-interpreter does not remain open.
+
+==================================================
+PART 1 — VERIFY HOTFIX-003 SOURCE
+==================================================
+
+Inspect current mobile source.
+
+Confirm:
+
+1. app/find-interpreter.tsx exists
+2. handleFindInterpreter no longer uses the old 1800ms setTimeout
+3. handleFindInterpreter now navigates to /find-interpreter
+4. no direct navigation to /call/room occurs before interpreter selection
+
+Report exact current code path.
+
+==================================================
+PART 2 — VERIFY EXPO ROUTER ROUTE
+==================================================
+
+Confirm Expo Router recognizes:
+
+app/find-interpreter.tsx
+
+as:
+
+/find-interpreter
+
+Check app/_layout.tsx.
+
+Determine whether a Stack.Screen registration is needed under the current architecture.
+
+Report whether the route is valid and reachable.
+
+==================================================
+PART 3 — CHECK AUTHGATE REDIRECT
+==================================================
+
+Inspect:
+
+app/_layout.tsx
+AuthContext
+AuthGate
+any route guards
+
+Search for logic similar to:
+
+if authenticated → router.replace('/(tabs)')
+if onboarded → redirect to /(tabs)
+if pathname not allowed → /(tabs)
+
+Determine whether /find-interpreter is being incorrectly treated as an
+unauthorized/auth route and immediately redirected to Home.
+
+This is a strong candidate.
+
+Report the exact redirect condition if found.
+
+==================================================
+PART 4 — ADD TEMPORARY SAFE ROUTE LOGS
+==================================================
+
+Without changing business behavior, add temporary safe diagnostics if necessary:
+
+- current pathname
+- session exists YES/NO
+- isOnboarded
+- approvalStatus
+- destination being selected by AuthGate
+
+DO NOT log:
+JWT
+refreshToken
+phone
+OTP
+secrets
+
+Use these logs to reproduce the Home redirect.
+
+==================================================
+PART 5 — CHECK SCREEN CRASH
+==================================================
+
+Inspect logs when opening /find-interpreter.
+
+Look for:
+
+ReactNativeJS errors
+Expo Router errors
+TypeError
+undefined is not a function
+missing module
+render exception
+
+Determine whether the screen crashes before rendering.
+
+If it crashes, identify exact file/line.
+
+==================================================
+PART 6 — VERIFY INTERPRETER API CALL
+==================================================
+
+If /find-interpreter renders even briefly:
+
+verify it calls:
+
+GET /api/interpreters/immediate
+
+Record:
+
+HTTP status
+safe response shape
+number of interpreters returned
+
+If no request occurs, route is failing before API load.
+
+==================================================
+PART 7 — VERIFY OTA ACTUALLY APPLIED
+==================================================
+
+Inspect expo-updates runtime information on the device/build.
+
+Confirm installed build:
+
+runtimeVersion = 1.2.3
+channel = preview
+
+Confirm HOTFIX-003 Android update is:
+- published
+- compatible with runtime 1.2.3
+- attached to preview
+- actually downloaded/applied
+
+Report:
+update group ID
+Android update ID
+runtimeVersion
+channel
+isEmbeddedLaunch / isUpdatePending if available
+
+Do not build a new APK.
+
+==================================================
+PART 8 — DETERMINE FIRST BROKEN STAGE
+==================================================
+
+Choose exactly one:
+
+A. OTA NOT APPLIED
+B. OLD handleFindInterpreter STILL ACTIVE
+C. ROUTE NOT REGISTERED/RECOGNIZED
+D. AUTHGATE REDIRECT
+E. SCREEN RENDER CRASH
+F. API LOAD FAILURE
+G. OTHER
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+## TANG FIX-026B-DIAG-004 RESULT
+
+### Status
+
+### HOTFIX-003 Source Present
+YES/NO
+
+### handleFindInterpreter Current Behavior
+
+### /find-interpreter Route Exists
+YES/NO
+
+### Route Recognized by Expo Router
+YES/NO
+
+### AuthGate Redirect Found
+YES/NO
+
+### Exact Redirect Condition
+
+### Screen Crash
+YES/NO
+
+### Crash/Error Details
+
+### Interpreter API Request Sent
+YES/NO
+
+### API Status
+
+### Approved Interpreters Returned
+
+### OTA Update Applied
+YES/NO
+
+### Runtime Version
+
+### Channel
+
+### Update Group ID
+
+### First Broken Stage
+
+### Root Cause
+
+### Smallest Recommended Fix
+Describe only.
+
+### EAS Update Likely
+YES/NO
+
+### New APK Likely
+NO unless native/config changes are proven necessary.
+
+STOP.
+
+WAIT FOR APPROVAL BEFORE IMPLEMENTING.
