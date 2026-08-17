@@ -315,3 +315,143 @@ export async function sendCallCancelledNotification(
     console.error('[push] sendCallCancelledNotification error (non-fatal):', err);
   }
 }
+
+// ─── Booking request notification (to interpreter) ────────────────────────────
+
+export interface BookingRequestPayload {
+  deviceTokens: string[];
+  bookingId:    string;
+}
+
+/**
+ * Notify the assigned interpreter that they have a new booking request.
+ * Non-fatal — the booking is already committed in the DB before this fires.
+ */
+export async function sendBookingRequestNotification(
+  payload: BookingRequestPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    const result = await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'booking_request', bookingId: payload.bookingId },
+        android: {
+          priority: 'high' as const,
+          notification: {
+            channelId: 'incoming_calls',
+            title:     'New Booking Request',
+            body:      'You have a new interpreter booking request.',
+            priority:  'max' as const,
+          },
+        },
+      }))
+    );
+    for (let i = 0; i < result.responses.length; i++) {
+      const r = result.responses[i];
+      if (!r.success && isDeadTokenError(r.error?.code)) {
+        await markTokenInvalid(payload.deviceTokens[i]);
+      }
+    }
+    if (result.failureCount > 0) {
+      console.warn(
+        `[push] sendBookingRequestNotification: ${result.failureCount}/${payload.deviceTokens.length} failed`
+      );
+    }
+  } catch (err) {
+    console.error('[push] sendBookingRequestNotification error (non-fatal):', err);
+  }
+}
+
+// ─── Booking accepted notification (to requester) ─────────────────────────────
+
+export interface BookingAcceptedPayload {
+  deviceTokens: string[];
+  bookingId:    string;
+}
+
+/**
+ * Notify the booking requester that their interpreter accepted.
+ * Non-fatal — accept transaction is already committed before this fires.
+ */
+export async function sendBookingAcceptedNotification(
+  payload: BookingAcceptedPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    const result = await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'booking_accepted', bookingId: payload.bookingId },
+        android: {
+          priority: 'high' as const,
+          notification: {
+            title: 'Booking Confirmed',
+            body:  'Your interpreter has accepted your booking.',
+          },
+        },
+      }))
+    );
+    for (let i = 0; i < result.responses.length; i++) {
+      const r = result.responses[i];
+      if (!r.success && isDeadTokenError(r.error?.code)) {
+        await markTokenInvalid(payload.deviceTokens[i]);
+      }
+    }
+    if (result.failureCount > 0) {
+      console.warn(
+        `[push] sendBookingAcceptedNotification: ${result.failureCount}/${payload.deviceTokens.length} failed`
+      );
+    }
+  } catch (err) {
+    console.error('[push] sendBookingAcceptedNotification error (non-fatal):', err);
+  }
+}
+
+// ─── Booking rejected notification (to requester) ─────────────────────────────
+
+export interface BookingRejectedPayload {
+  deviceTokens: string[];
+  bookingId:    string;
+}
+
+/**
+ * Notify the booking requester that the interpreter could not accept.
+ * Non-fatal — reject transaction is already committed before this fires.
+ */
+export async function sendBookingRejectedNotification(
+  payload: BookingRejectedPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    const result = await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'booking_rejected', bookingId: payload.bookingId },
+        android: {
+          priority: 'high' as const,
+          notification: {
+            title: 'Booking Update',
+            body:  'The interpreter could not accept this booking.',
+          },
+        },
+      }))
+    );
+    for (let i = 0; i < result.responses.length; i++) {
+      const r = result.responses[i];
+      if (!r.success && isDeadTokenError(r.error?.code)) {
+        await markTokenInvalid(payload.deviceTokens[i]);
+      }
+    }
+    if (result.failureCount > 0) {
+      console.warn(
+        `[push] sendBookingRejectedNotification: ${result.failureCount}/${payload.deviceTokens.length} failed`
+      );
+    }
+  } catch (err) {
+    console.error('[push] sendBookingRejectedNotification error (non-fatal):', err);
+  }
+}

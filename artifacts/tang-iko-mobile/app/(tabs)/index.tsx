@@ -25,6 +25,8 @@ import {
 } from '@/services/emergencyApi';
 import type { EmergencyRequest } from '@/services/emergencyApi';
 import { subscribeToDashboardRefresh } from '@/services/dashboardRefreshBus';
+import { getInterpreterBookings } from '@/services/bookingApi';
+import { subscribeToBookingRefresh } from '@/services/bookingRefreshBus';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { PreCallModal } from '@/components/PreCallModal';
@@ -94,6 +96,24 @@ function InterpreterDashboard() {
   const roleColor = ROLE_COLORS.interpreter;
   const initial = (user?.fullName ?? user?.phone ?? 'I').charAt(0).toUpperCase();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
+
+  // ── Pending booking count — for "My Schedule" badge ──────────────────────
+  const [pendingBookingCount, setPendingBookingCount] = useState(0);
+
+  const fetchPendingCount = useCallback(async () => {
+    try {
+      const b = await getInterpreterBookings();
+      setPendingBookingCount(b.filter((bk) => bk.status === 'pending').length);
+    } catch {
+      // non-fatal — badge simply doesn't show
+    }
+  }, []);
+
+  useEffect(() => { void fetchPendingCount(); }, [fetchPendingCount]);
+
+  useFocusEffect(useCallback(() => { void fetchPendingCount(); }, [fetchPendingCount]));
+
+  useEffect(() => subscribeToBookingRefresh(fetchPendingCount), [fetchPendingCount]);
 
   // ── Poll overlap guard ────────────────────────────────────────────────────
   // Prevents concurrent fetches if one request takes longer than the 10 s interval.
@@ -302,6 +322,37 @@ function InterpreterDashboard() {
           <Feather name="phone-call" size={20} color="#008A44" />
         </Pressable>
       )}
+
+      {/* ── My Schedule quick-action ──────────────────────────────────────── */}
+      <Pressable
+        onPress={() => router.push('/interpreter-bookings' as any)}
+        style={({ pressed }) => [
+          styles.scheduleCard,
+          {
+            backgroundColor: colors.surface,
+            borderColor:      colors.border,
+            opacity:          pressed ? 0.85 : 1,
+          },
+        ]}
+      >
+        <View style={[styles.scheduleIcon, { backgroundColor: colors.primary + '18' }]}>
+          <Feather name="calendar" size={20} color={colors.primary} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.scheduleTitle, { color: colors.text }]}>My Schedule</Text>
+          <Text style={[styles.scheduleSub, { color: colors.textMuted }]}>
+            {pendingBookingCount > 0
+              ? `${pendingBookingCount} pending booking request${pendingBookingCount > 1 ? 's' : ''}`
+              : 'View assigned bookings'}
+          </Text>
+        </View>
+        {pendingBookingCount > 0 && (
+          <View style={[styles.scheduleBadge, { backgroundColor: colors.accent }]}>
+            <Text style={styles.scheduleBadgeText}>{pendingBookingCount}</Text>
+          </View>
+        )}
+        <Feather name="chevron-right" size={18} color={colors.textMuted} />
+      </Pressable>
 
       {/* ── Incoming queue ────────────────────────────────────────────────── */}
       <View style={styles.sectionHeader}>
@@ -874,6 +925,28 @@ const styles = StyleSheet.create({
   },
   quickEmoji: { fontSize: 14 },
   quickLabel: { fontSize: 12, fontWeight: '700' },
+  // My Schedule card
+  scheduleCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+  },
+  scheduleIcon: {
+    width: 40, height: 40, borderRadius: 20,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  scheduleTitle:     { fontSize: 15, fontWeight: '700' },
+  scheduleSub:       { fontSize: 12, marginTop: 2 },
+  scheduleBadge: {
+    minWidth: 22, height: 22, borderRadius: 11,
+    alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5,
+  },
+  scheduleBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   // Section headers
   sectionHeader: {
     flexDirection: 'row',

@@ -1,0 +1,928 @@
+# TANG FIX-021 — INTERPRETER BOOKING SCHEDULE & ACCEPT/DECLINE
+
+## OBJECTIVE
+
+Complete the interpreter side of Tang Ikô's real booking workflow.
+
+Currently:
+
+```text
+User
+→ finds available interpreter
+→ creates booking
+→ booking stored in PostgreSQL
+→ user can see it under My Bookings
+```
+
+But the interpreter does not yet have a proper schedule/booking management experience.
+
+Build:
+
+```text
+Booking created
+        ↓
+Interpreter receives booking
+        ↓
+Interpreter dashboard/schedule shows it
+        ↓
+Interpreter accepts OR rejects
+        ↓
+Requester sees updated real status
+```
+
+No mock bookings.
+
+No seeded schedule.
+
+No client-manufactured booking status.
+
+---
+
+# PART 1 — AUDIT BEFORE WRITING CODE
+
+Inspect:
+
+```text
+artifacts/api-server/src/routes/bookings.ts
+artifacts/api-server/src/routes/interpreters.ts
+artifacts/tang-iko-mobile/services/bookingApi.ts
+artifacts/tang-iko-mobile/app/my-bookings.tsx
+artifacts/tang-iko-mobile/app/(tabs)/index.tsx
+```
+
+Also inspect the actual `bookings` schema.
+
+Determine:
+
+* current booking statuses
+* requester/user ID column
+* interpreter ID column
+* `scheduled_start`
+* `scheduled_end`
+* existing FCM architecture
+* whether accept/reject endpoints already exist
+* whether interpreter booking UI already exists anywhere
+
+Do not duplicate existing functionality.
+
+---
+
+# PART 2 — INTERPRETER BOOKINGS ENDPOINT
+
+Create or repair:
+
+```text
+GET /api/bookings/interpreter
+```
+
+Protected by:
+
+```text
+requireAuth
+```
+
+Then server-side verify:
+
+```text
+role = interpreter
+approval_status = approved
+```
+
+Identity must come from:
+
+```text
+req.user.userId
+```
+
+Never accept interpreter ID from query/body for this endpoint.
+
+---
+
+# PART 3 — RESPONSE
+
+Return the authenticated interpreter's real bookings.
+
+Include only necessary fields:
+
+```text
+id
+requesterId
+requesterName
+requesterPhone
+scheduledStart
+scheduledEnd
+duration
+serviceType
+language
+status
+createdAt
+```
+
+Use actual existing column names.
+
+Do not fabricate missing values.
+
+---
+
+# PART 4 — UPCOMING AND PAST
+
+Interpreter booking response must support displaying:
+
+```text
+Pending Requests
+Upcoming
+Past
+```
+
+Classification should derive from real status/timestamps.
+
+Pending request:
+
+```text
+status = pending
+```
+
+Upcoming accepted booking:
+
+```text
+status IN ('confirmed', 'accepted')
+AND scheduled_start > NOW()
+```
+
+Past:
+
+```text
+scheduled_end < NOW()
+```
+
+or terminal historical statuses.
+
+Use the project's actual status model.
+
+---
+
+# PART 5 — ACCEPT BOOKING
+
+Create or repair:
+
+```text
+POST /api/bookings/:id/accept
+```
+
+Only the assigned interpreter can accept.
+
+Required checks:
+
+```text
+booking exists
+authenticated user is assigned interpreter
+booking status is pending
+booking has not expired
+```
+
+On success:
+
+```text
+status = accepted
+```
+
+or use `confirmed` if that is the established canonical status.
+
+Do not introduce two statuses for the same meaning unnecessarily.
+
+---
+
+# PART 6 — ATOMIC ACCEPT
+
+Acceptance must be atomic.
+
+Prefer:
+
+```sql
+UPDATE bookings
+SET status = 'accepted'
+WHERE id = $1
+  AND interpreter_id = $2
+  AND status = 'pending'
+RETURNING ...
+```
+
+If no row returns because the state changed:
+
+```text
+409
+```
+
+Do not read → check → update without protection.
+
+---
+
+# PART 7 — REJECT BOOKING
+
+Create:
+
+```text
+POST /api/bookings/:id/reject
+```
+
+Only assigned interpreter.
+
+Pending booking only.
+
+On success:
+
+```text
+status = rejected
+```
+
+Once rejected, the booking must no longer block the interpreter's availability.
+
+FIX-018 already defines rejected bookings as non-blocking.
+
+Preserve that behavior.
+
+---
+
+# PART 8 — STALE ACTION PROTECTION
+
+These must not corrupt state:
+
+```text
+accept twice
+reject twice
+accept after reject
+reject after accept
+accept cancelled booking
+```
+
+Return:
+
+```text
+409
+```
+
+for stale/conflicting state.
+
+Do not overwrite terminal state.
+
+---
+
+# PART 9 — REQUESTER OWNERSHIP
+
+Interpreter must not be able to alter another interpreter's booking.
+
+Example:
+
+```text
+Booking assigned to Interpreter A
+Interpreter B calls /accept
+→ 403 or 404
+```
+
+Do not trust booking IDs alone.
+
+---
+
+# PART 10 — BOOKING CREATED NOTIFICATION
+
+After a real booking is successfully created:
+
+send FCM to the assigned interpreter.
+
+Notification should contain enough routing information:
+
+```text
+type = booking_request
+bookingId
+```
+
+Human-facing copy can be similar to:
+
+```text
+New Booking Request
+
+You have a new interpreter booking request.
+```
+
+Do not expose unnecessary requester information in notification payload.
+
+---
+
+# PART 11 — ACCEPTED NOTIFICATION
+
+When interpreter accepts:
+
+send requester:
+
+```text
+type = booking_accepted
+bookingId
+```
+
+Copy:
+
+```text
+Booking Confirmed
+
+Your interpreter has accepted your booking.
+```
+
+Use existing FCM infrastructure.
+
+Notification failure must NOT roll back a successful database transaction.
+
+---
+
+# PART 12 — REJECTED NOTIFICATION
+
+When interpreter rejects:
+
+send requester:
+
+```text
+type = booking_rejected
+bookingId
+```
+
+Copy:
+
+```text
+Booking Update
+
+The interpreter could not accept this booking.
+```
+
+Do not tell the requester it is confirmed.
+
+---
+
+# PART 13 — MOBILE BOOKING API
+
+Extend:
+
+```text
+services/bookingApi.ts
+```
+
+with typed functions such as:
+
+```text
+getInterpreterBookings()
+acceptBooking(bookingId)
+rejectBooking(bookingId)
+```
+
+All protected calls must use:
+
+```text
+authedFetch
+```
+
+Do not manually duplicate token-refresh logic.
+
+---
+
+# PART 14 — INTERPRETER SCHEDULE SCREEN
+
+Create:
+
+```text
+app/interpreter-bookings.tsx
+```
+
+or use an existing appropriate route.
+
+Sections:
+
+```text
+Booking Requests
+Upcoming Schedule
+Past
+```
+
+Keep the design consistent with Tang Ikô.
+
+Do not build a complex calendar library in this fix.
+
+A clean chronological schedule is sufficient.
+
+---
+
+# PART 15 — PENDING BOOKING CARD
+
+Pending cards should show:
+
+```text
+requester name
+date
+time
+duration
+service type
+language (only if authoritative)
+Accept
+Decline
+```
+
+Do not display raw UUIDs.
+
+---
+
+# PART 16 — ACCEPT UX
+
+Tap:
+
+```text
+Accept
+```
+
+Then:
+
+```text
+disable both buttons
+→ POST /accept
+→ await server
+→ update using server response
+```
+
+Do not mark accepted before backend success.
+
+On success:
+
+move card from:
+
+```text
+Booking Requests
+```
+
+to:
+
+```text
+Upcoming Schedule
+```
+
+without requiring app restart.
+
+---
+
+# PART 17 — DECLINE UX
+
+Use confirmation:
+
+```text
+Decline this booking?
+```
+
+Then call backend.
+
+After success:
+
+remove from pending requests or move to Past/Rejected as appropriate.
+
+Do not perform local-only rejection.
+
+---
+
+# PART 18 — 409 HANDLING
+
+If booking was already handled elsewhere:
+
+show:
+
+```text
+This booking is no longer pending.
+```
+
+Then refresh real booking data.
+
+Do not leave a stale actionable card.
+
+---
+
+# PART 19 — INTERPRETER DASHBOARD ENTRY
+
+For approved interpreters, add a clear entry from their dashboard:
+
+```text
+My Schedule
+```
+
+or:
+
+```text
+Bookings
+```
+
+Show a real pending count if practical.
+
+Do not hardcode a badge number.
+
+---
+
+# PART 20 — FCM REFRESH
+
+When native app receives:
+
+```text
+booking_request
+booking_accepted
+booking_rejected
+```
+
+refresh relevant booking data.
+
+Reuse an existing event bus pattern if appropriate, such as the dashboard refresh architecture introduced for emergency requests.
+
+Do not build a second large state-management system.
+
+---
+
+# PART 21 — REQUESTER MY BOOKINGS
+
+Existing:
+
+```text
+app/my-bookings.tsx
+```
+
+must reflect interpreter actions.
+
+If interpreter accepts:
+
+```text
+Pending
+→ Confirmed/Accepted
+```
+
+If rejected:
+
+```text
+Pending
+→ Rejected
+```
+
+`useFocusEffect`/pull-to-refresh should retrieve authoritative state.
+
+Do not update requester state from assumptions.
+
+---
+
+# PART 22 — OVERLAP INTEGRITY
+
+Do not weaken FIX-018.
+
+Pending and accepted/confirmed bookings must continue blocking overlapping slots according to existing rules.
+
+Rejected bookings must not block availability.
+
+---
+
+# PART 23 — BOOKING EXPIRY
+
+If:
+
+```text
+scheduled_start <= NOW()
+```
+
+a pending booking must not be accepted.
+
+Return:
+
+```text
+409
+```
+
+or appropriate current API convention.
+
+Do not confirm bookings whose scheduled start has already passed.
+
+---
+
+# PART 24 — COMPLETED STATUS
+
+Do NOT build a large automatic job scheduler in this fix.
+
+Past accepted bookings may be displayed as past based on timestamp even if their DB status has not yet transitioned to `completed`.
+
+If automatic completion is missing, report it as a future task.
+
+Do not silently expand scope.
+
+---
+
+# PART 25 — LANGUAGE GAP
+
+FIX-018 established that structured interpreter language data is currently missing from `users`.
+
+Do not fake it.
+
+If booking itself contains authoritative requested language:
+
+display that.
+
+Do not claim the interpreter speaks that language merely because it appears on the booking.
+
+Structured interpreter-language capability remains a separate fix.
+
+---
+
+# PART 26 — SECURITY TESTS
+
+Test:
+
+```text
+No JWT
+GET /api/bookings/interpreter
+→ 401
+```
+
+```text
+Normal user
+GET /api/bookings/interpreter
+→ 403
+```
+
+```text
+Unapproved interpreter
+→ 403
+```
+
+```text
+Approved interpreter
+→ 200
+```
+
+---
+
+# PART 27 — OWNERSHIP TEST
+
+Booking assigned to Interpreter A.
+
+Interpreter B:
+
+```text
+POST /api/bookings/:id/accept
+```
+
+Expected:
+
+```text
+403 or 404
+```
+
+DB unchanged.
+
+---
+
+# PART 28 — ACCEPT TEST
+
+Create future pending booking.
+
+Interpreter accepts.
+
+Verify directly in PostgreSQL:
+
+```text
+status = accepted/confirmed
+```
+
+Requester:
+
+```text
+GET /api/bookings/my-bookings
+```
+
+must immediately return updated status.
+
+---
+
+# PART 29 — REJECT TEST
+
+Create second future pending booking.
+
+Interpreter rejects.
+
+Verify:
+
+```text
+status = rejected
+```
+
+Then run availability query for the same slot.
+
+Interpreter must become available again if no other blocking booking exists.
+
+PASS required.
+
+---
+
+# PART 30 — DOUBLE ACTION TEST
+
+Execute two accepts concurrently.
+
+Expected:
+
+```text
+one success maximum
+other → 409
+```
+
+No inconsistent state.
+
+---
+
+# PART 31 — PAST ACCEPT TEST
+
+Create/force pending booking with scheduled start in the past.
+
+Attempt accept.
+
+Expected:
+
+```text
+rejected by server
+```
+
+No accepted past booking.
+
+---
+
+# PART 32 — NOTIFICATION FAILURE
+
+Simulate FCM failure if practical.
+
+Database booking action must remain committed.
+
+FCM is secondary to booking state.
+
+---
+
+# PART 33 — MOCK AUDIT
+
+Search booking flow for:
+
+```text
+mock
+fake
+seed
+simulate
+__DEV__
+```
+
+No production interpreter schedule should depend on them.
+
+Do not delete unrelated fixtures unnecessarily.
+
+---
+
+# PART 34 — DO NOT TOUCH
+
+Do not modify:
+
+```text
+LiveKit media
+call lifecycle
+captions
+transcripts
+emergency matching
+admin provisioning
+avatar storage
+general database architecture
+```
+
+Do not begin booking cancellation yet unless an existing endpoint is required for compilation.
+
+---
+
+# VALIDATION
+
+Backend:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Mobile:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Expo:
+
+```bash
+npx expo-doctor
+```
+
+Expected all checks pass.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-021 passes only if:
+
+1. Approved interpreter sees real assigned bookings.
+2. Pending requests are separated from schedule.
+3. Interpreter can accept.
+4. Interpreter can reject.
+5. Only assigned interpreter can act.
+6. Acceptance is atomic.
+7. Stale actions cannot overwrite state.
+8. Past pending booking cannot be accepted.
+9. Accepted booking remains slot-blocking.
+10. Rejected booking releases the slot.
+11. Requester sees real updated status.
+12. Booking creation can notify interpreter.
+13. Accept/reject can notify requester.
+14. Notification failure does not roll back booking.
+15. No mock schedule data.
+16. TypeScript = 0 errors.
+17. Expo Doctor passes.
+18. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-021 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Existing Booking Architecture
+
+### Interpreter Booking Endpoint
+
+### Pending Requests
+
+### Upcoming Schedule
+
+### Accept Flow
+
+### Reject Flow
+
+### Atomic State Protection
+
+### Ownership Security
+
+### Expired Booking Protection
+
+### Requester Synchronization
+
+### FCM Booking Request
+
+### FCM Accepted
+
+### FCM Rejected
+
+### Availability After Rejection
+
+### Double-Action Test
+
+### Mock Audit
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO and exact reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-022.

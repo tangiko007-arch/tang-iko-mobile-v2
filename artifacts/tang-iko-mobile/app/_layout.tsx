@@ -30,6 +30,7 @@ import {
   addNotificationResponseListener,
 } from '@/services/notificationService';
 import { triggerDashboardRefresh } from '@/services/dashboardRefreshBus';
+import { triggerBookingRefresh }   from '@/services/bookingRefreshBus';
 
 // ─── Splash screen: guard at module level ─────────────────────────────────────
 // Called before any React renders, so no error boundary can catch a throw here.
@@ -242,6 +243,15 @@ function NotificationGate() {
         data.type === 'emergency_cancelled'
       ) {
         triggerDashboardRefresh();
+      }
+
+      // FIX-021 — Booking FCM: refresh interpreter schedule and requester bookings
+      if (
+        data.type === 'booking_request'  ||
+        data.type === 'booking_accepted' ||
+        data.type === 'booking_rejected'
+      ) {
+        triggerBookingRefresh();
       }
     });
     return () => sub.remove();

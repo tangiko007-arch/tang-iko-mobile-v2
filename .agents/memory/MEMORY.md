@@ -10,3 +10,4 @@
 - [TangIKO call state polish](tangiko-call-state-polish.md) — FIX-015: /fail endpoint, failCall, cancel vs end pre-connect, HUD states, everConnectedRef, notification dismiss
 - [TangIKO emergency dispatch](tangiko-emergency-dispatch.md) — FIX-016/017: state machine, atomic accept, dashboardRefreshBus, availability lifecycle
 - [TangIKO admin provisioning](tangiko-admin-provisioning.md) — FIX-020: isAdminPhone() removed, DB-only is_admin, toggle-role is sole write path, last-admin protection
+- [TangIKO interpreter booking](tangiko-interpreter-booking.md) — FIX-021: GET /interpreter, atomic accept/reject, FCM 3-way, bookingRefreshBus, interpreter-bookings.tsx

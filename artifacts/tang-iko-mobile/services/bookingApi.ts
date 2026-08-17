@@ -8,6 +8,12 @@
  *  - getAvailableInterpreters now requires auth (uses authedFetch)
  *  - MyBooking includes scheduledStart, scheduledEnd, isUpcoming
  *  - getMyBookings returns all bookings (past + upcoming)
+ *
+ * FIX-021:
+ *  - InterpreterBooking type for interpreter-side schedule
+ *  - getInterpreterBookings() — GET /api/bookings/interpreter
+ *  - acceptBooking(bookingId) — POST /api/bookings/:id/accept
+ *  - rejectBooking(bookingId) — POST /api/bookings/:id/reject
  */
 
 import { authedFetch, BASE_URL } from '@/services/apiClient';
@@ -72,6 +78,32 @@ export interface MyBooking {
     name: string;
     avatarUrl: string | null;
   };
+}
+
+/**
+ * Booking as seen from the interpreter side.
+ * Returned by GET /api/bookings/interpreter.
+ */
+export interface InterpreterBooking {
+  id: string;
+  requesterId: string;
+  requesterName: string | null;   // users.full_name — null if not set
+  requesterPhone: string;
+  scheduledStart: string | null;  // ISO string TIMESTAMPTZ
+  scheduledEnd: string | null;    // ISO string TIMESTAMPTZ
+  bookingDate: string;            // YYYY-MM-DD (WAT reference)
+  startTime: string;              // HH:MM
+  duration: number;               // minutes
+  serviceType: string;
+  language: string;               // preferred_language from the booking
+  status: string;
+  createdAt: string;
+}
+
+export interface BookingActionResult {
+  success: boolean;
+  status: string;
+  bookingId: string;
 }
 
 // ─── API calls ────────────────────────────────────────────────────────────────
@@ -151,6 +183,86 @@ export async function getMyBookings(
     return data.bookings;
   } catch (err) {
     console.error(`[bookingApi] getMyBookings FAILED — ${String(err)}`);
+    throw err;
+  }
+}
+
+/**
+ * Fetch all bookings assigned to the authenticated interpreter.
+ * The server verifies role = interpreter AND approval_status = approved.
+ * Identity comes from the JWT — no interpreter ID is passed in the request.
+ */
+export async function getInterpreterBookings(): Promise<InterpreterBooking[]> {
+  const url = `${BASE_URL}/bookings/interpreter`;
+  console.log(`[bookingApi] GET ${url}`);
+  try {
+    const res = await authedFetch(url);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(body.error ?? `Server error ${res.status}`);
+    }
+    const data = await res.json() as { bookings: InterpreterBooking[] };
+    return data.bookings;
+  } catch (err) {
+    console.error(`[bookingApi] getInterpreterBookings FAILED — ${String(err)}`);
+    throw err;
+  }
+}
+
+/**
+ * Accept a pending booking as the assigned interpreter.
+ * The server performs an atomic single-UPDATE with all precondition guards.
+ * Throws on 409 (stale state) so the caller can handle gracefully.
+ */
+export async function acceptBooking(bookingId: string): Promise<BookingActionResult> {
+  const url = `${BASE_URL}/bookings/${bookingId}/accept`;
+  console.log(`[bookingApi] POST ${url}`);
+  try {
+    const res = await authedFetch(url, { method: 'POST' });
+    const body = await res.json().catch(() => ({})) as {
+      success?: boolean; status?: string; bookingId?: string; error?: string;
+    };
+    if (!res.ok) {
+      const err = new Error(body.error ?? `Server error ${res.status}`) as Error & { status: number };
+      err.status = res.status;
+      throw err;
+    }
+    return {
+      success:   body.success  ?? true,
+      status:    body.status   ?? 'accepted',
+      bookingId: body.bookingId ?? bookingId,
+    };
+  } catch (err) {
+    console.error(`[bookingApi] acceptBooking FAILED — ${String(err)}`);
+    throw err;
+  }
+}
+
+/**
+ * Reject a pending booking as the assigned interpreter.
+ * The server performs an atomic single-UPDATE with all precondition guards.
+ * Throws on 409 (stale state) so the caller can handle gracefully.
+ */
+export async function rejectBooking(bookingId: string): Promise<BookingActionResult> {
+  const url = `${BASE_URL}/bookings/${bookingId}/reject`;
+  console.log(`[bookingApi] POST ${url}`);
+  try {
+    const res = await authedFetch(url, { method: 'POST' });
+    const body = await res.json().catch(() => ({})) as {
+      success?: boolean; status?: string; bookingId?: string; error?: string;
+    };
+    if (!res.ok) {
+      const err = new Error(body.error ?? `Server error ${res.status}`) as Error & { status: number };
+      err.status = res.status;
+      throw err;
+    }
+    return {
+      success:   body.success  ?? true,
+      status:    body.status   ?? 'rejected',
+      bookingId: body.bookingId ?? bookingId,
+    };
+  } catch (err) {
+    console.error(`[bookingApi] rejectBooking FAILED — ${String(err)}`);
     throw err;
   }
 }
