@@ -201,15 +201,34 @@ router.post('/', requireAuth, async (req, res) => {
     return;
   }
 
+  // ── Auto-expire stale pre-connect calls (>5 min, this caller only) ─────────
+  // A crash, network drop, or app kill can leave a call stuck in 'calling'
+  // forever because the client never calls /cancel. Auto-expiring these records
+  // unblocks the caller without requiring manual DB intervention.
+  // Only 'calling' (never reached a real session) is auto-expired; 'connected'
+  // calls are live sessions and must be explicitly ended by a participant.
+  try {
+    await pool.query(
+      `UPDATE calls SET status = 'ended', ended_at = NOW()
+       WHERE created_by = $1
+         AND status = 'calling'
+         AND created_at < NOW() - INTERVAL '5 minutes'`,
+      [callerId]
+    );
+  } catch (expireErr) {
+    console.warn('[calls] Stale calling auto-expire failed (non-fatal):', expireErr);
+  }
+
   // ── Duplicate active-call guard ───────────────────────────────────────────
-  // Prevent a caller from creating multiple concurrent unresolved calls to the
-  // same participant set.  A 409 keeps the client in sync rather than silently
-  // creating duplicate call records.
+  // Only block on genuinely active 'connected' sessions created within the last
+  // 2 hours. Pre-connect states ('calling'/'ringing') are auto-expired above,
+  // so a crash or network drop can no longer permanently block the caller.
   try {
     const { rows: dupeRows } = await pool.query(
       `SELECT 1 FROM calls c
        JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $1
-       WHERE c.status IN ('calling', 'ringing', 'connected')
+       WHERE c.status = 'connected'
+         AND c.created_at > NOW() - INTERVAL '2 hours'
          AND EXISTS (
            SELECT 1 FROM call_participants cp2
            WHERE cp2.call_id = c.id
