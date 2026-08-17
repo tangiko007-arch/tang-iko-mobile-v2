@@ -125,7 +125,11 @@ interface MetricCardProps {
 
 function MetricCard({ label, value, icon, accentColor = '#3B82F6', colors }: MetricCardProps) {
   return (
-    <View style={[styles.metricCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <View
+      style={[styles.metricCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+      accessible
+      accessibilityLabel={`${label}: ${value.toLocaleString()}`}
+    >
       <View style={[styles.metricIcon, { backgroundColor: accentColor + '18' }]}>
         <Feather name={icon as any} size={18} color={accentColor} />
       </View>
@@ -305,7 +309,13 @@ export default function AdminDashboardScreen() {
     return (
       <View style={[styles.root, { backgroundColor: colors.background }]}>
         <View style={[styles.header, { paddingTop: topPad, borderBottomColor: colors.border, backgroundColor: colors.background }]}>
-          <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+          <Pressable
+            onPress={() => router.back()}
+            style={styles.backBtn}
+            hitSlop={8}
+            accessibilityLabel="Go back"
+            accessibilityRole="button"
+          >
             <Feather name="arrow-left" size={22} color={colors.text} />
           </Pressable>
           <Text style={[styles.headerTitle, { color: colors.text }]}>Admin Dashboard</Text>
@@ -323,11 +333,23 @@ export default function AdminDashboardScreen() {
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       {/* Header */}
       <View style={[styles.header, { paddingTop: topPad, borderBottomColor: colors.border, backgroundColor: colors.background }]}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+        <Pressable
+          onPress={() => router.back()}
+          style={styles.backBtn}
+          hitSlop={8}
+          accessibilityLabel="Go back"
+          accessibilityRole="button"
+        >
           <Feather name="arrow-left" size={22} color={colors.text} />
         </Pressable>
         <Text style={[styles.headerTitle, { color: colors.text }]}>Admin Dashboard</Text>
-        <Pressable onPress={() => void fetchAll(false)} style={styles.backBtn} hitSlop={8}>
+        <Pressable
+          onPress={() => void fetchAll(false)}
+          style={styles.backBtn}
+          hitSlop={8}
+          accessibilityLabel="Refresh dashboard"
+          accessibilityRole="button"
+        >
           <Feather name="refresh-cw" size={18} color={colors.textMuted} />
         </Pressable>
       </View>
@@ -348,7 +370,12 @@ export default function AdminDashboardScreen() {
           <View style={[styles.errorBanner, { backgroundColor: '#FEE2E2', borderColor: '#FECACA' }]}>
             <Feather name="alert-circle" size={14} color="#DC2626" />
             <Text style={styles.errorBannerText}>{error}</Text>
-            <Pressable onPress={() => void fetchAll(false)}>
+            <Pressable
+              onPress={() => void fetchAll(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading dashboard"
+              hitSlop={8}
+            >
               <Text style={styles.errorRetry}>Retry</Text>
             </Pressable>
           </View>
@@ -372,6 +399,8 @@ export default function AdminDashboardScreen() {
         {/* ── Interpreter Management ── */}
         <Pressable
           onPress={() => router.push('/admin/interpreters')}
+          accessibilityRole="button"
+          accessibilityLabel="Interpreter approvals and user roles"
           style={({ pressed }) => [
             styles.mgmtBtn,
             { backgroundColor: '#F97316' + '18', borderColor: '#F97316', opacity: pressed ? 0.75 : 1 },

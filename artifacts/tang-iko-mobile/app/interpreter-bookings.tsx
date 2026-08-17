@@ -205,6 +205,9 @@ function PendingCard({ booking, colors, onAccept, onDecline, accepting, declinin
         <Pressable
           onPress={() => onDecline(booking.id)}
           disabled={busy}
+          accessibilityRole="button"
+          accessibilityLabel={declining ? 'Declining booking' : 'Decline booking request'}
+          accessibilityState={{ disabled: busy }}
           style={({ pressed }) => [
             styles.declineBtn,
             { borderColor: colors.destructive, opacity: (pressed || busy) ? 0.65 : 1 },
@@ -220,6 +223,9 @@ function PendingCard({ booking, colors, onAccept, onDecline, accepting, declinin
         <Pressable
           onPress={() => onAccept(booking.id)}
           disabled={busy}
+          accessibilityRole="button"
+          accessibilityLabel={accepting ? 'Accepting booking' : 'Accept booking request'}
+          accessibilityState={{ disabled: busy }}
           style={({ pressed }) => [
             styles.acceptBtn,
             { backgroundColor: colors.primary, opacity: (pressed || busy) ? 0.7 : 1 },
@@ -407,7 +413,13 @@ export default function InterpreterBookingsScreen() {
         styles.header,
         { paddingTop: topPad + 10, backgroundColor: colors.background, borderBottomColor: colors.border },
       ]}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+        <Pressable
+          onPress={() => router.back()}
+          style={styles.backBtn}
+          hitSlop={8}
+          accessibilityLabel="Go back"
+          accessibilityRole="button"
+        >
           <Feather name="arrow-left" size={22} color={colors.text} />
         </Pressable>
         <View style={styles.headerTitleWrap}>

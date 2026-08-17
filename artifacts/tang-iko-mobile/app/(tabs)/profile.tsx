@@ -100,6 +100,7 @@ function EditProfileModal({ visible, initial, onClose, onSave, colors }: EditPro
             placeholderTextColor={colors.textMuted}
             returnKeyType="next"
             autoFocus
+            accessibilityLabel="Full name"
           />
 
           <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>STATE</Text>
@@ -110,6 +111,7 @@ function EditProfileModal({ visible, initial, onClose, onSave, colors }: EditPro
             placeholder="e.g. Akwa Ibom"
             placeholderTextColor={colors.textMuted}
             returnKeyType="next"
+            accessibilityLabel="State"
           />
 
           <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>LGA</Text>
@@ -121,11 +123,15 @@ function EditProfileModal({ visible, initial, onClose, onSave, colors }: EditPro
             placeholderTextColor={colors.textMuted}
             returnKeyType="done"
             onSubmitEditing={handleSave}
+            accessibilityLabel="Local Government Area"
           />
 
           <Pressable
             onPress={handleSave}
             disabled={saving}
+            accessibilityRole="button"
+            accessibilityLabel={saving ? 'Saving changes' : 'Save changes'}
+            accessibilityState={{ disabled: saving }}
             style={({ pressed }) => [
               styles.saveBtn,
               { backgroundColor: saving ? '#008A44' + '88' : '#008A44', opacity: pressed ? 0.87 : 1 },
@@ -138,7 +144,12 @@ function EditProfileModal({ visible, initial, onClose, onSave, colors }: EditPro
             )}
           </Pressable>
 
-          <Pressable onPress={onClose} style={styles.cancelBtn}>
+          <Pressable
+            onPress={onClose}
+            style={styles.cancelBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
+          >
             <Text style={[styles.cancelBtnText, { color: colors.textMuted }]}>Cancel</Text>
           </Pressable>
         </Pressable>
@@ -324,7 +335,14 @@ export default function ProfileScreen() {
         {/* Avatar + name */}
         <View style={styles.profileSection}>
           {/* Avatar with camera overlay */}
-          <Pressable onPress={handleChangeAvatar} style={styles.avatarWrap}>
+          <Pressable
+            onPress={handleChangeAvatar}
+            style={styles.avatarWrap}
+            accessibilityRole="button"
+            accessibilityLabel={savingAvatar ? 'Uploading profile photo' : 'Change profile photo'}
+            accessibilityHint="Opens photo library to select a new profile picture"
+            accessibilityState={{ disabled: savingAvatar }}
+          >
             {avatarDisplay ? (
               <Image source={{ uri: avatarDisplay }} style={styles.avatarImage} />
             ) : (

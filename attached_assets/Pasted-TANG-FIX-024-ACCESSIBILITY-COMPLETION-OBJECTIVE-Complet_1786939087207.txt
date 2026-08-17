@@ -1,0 +1,1094 @@
+TANG FIX-024 — ACCESSIBILITY COMPLETION
+
+OBJECTIVE
+
+Complete Tang Ikô's accessibility layer across all major user flows.
+
+Tang Ikô is an accessibility-focused application, so accessibility must be treated as a core product requirement rather than decorative polish.
+
+FIX-024 must improve and verify:
+
+- Android TalkBack
+- accessible names/labels
+- accessible hints where genuinely helpful
+- screen-reader focus order
+- touch target size
+- dynamic text scaling
+- high contrast
+- Deaf/Hard-of-Hearing non-audio cues
+- call controls
+- live captions
+- incoming calls
+- emergency flow
+- forms
+- errors/loading states
+- modal/dialog accessibility
+
+Do NOT redesign the application.
+
+Do NOT change product/business logic unless accessibility requires a small targeted correction.
+
+--------------------------------------------------
+PART 1 — FULL ACCESSIBILITY AUDIT
+--------------------------------------------------
+
+Inspect the complete mobile application, prioritising:
+
+artifacts/tang-iko-mobile/app/_layout.tsx
+artifacts/tang-iko-mobile/app/(tabs)/*
+artifacts/tang-iko-mobile/app/auth/*
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/app/incoming-call.tsx
+artifacts/tang-iko-mobile/app/book-interpreter.tsx
+artifacts/tang-iko-mobile/app/my-bookings.tsx
+artifacts/tang-iko-mobile/app/interpreter-bookings.tsx
+artifacts/tang-iko-mobile/app/transcripts.tsx
+artifacts/tang-iko-mobile/app/transcript/[callId].tsx
+artifacts/tang-iko-mobile/app/admin/*
+artifacts/tang-iko-mobile/components/*
+
+Search for:
+
+TouchableOpacity
+Pressable
+TouchableWithoutFeedback
+Image
+TextInput
+Switch
+Modal
+Alert
+ActivityIndicator
+accessibilityLabel
+accessibilityHint
+accessibilityRole
+accessibilityState
+accessible
+allowFontScaling
+maxFontSizeMultiplier
+
+Create an internal audit map before modifying files.
+
+Do not blindly add accessibility props everywhere.
+
+--------------------------------------------------
+PART 2 — ICON-ONLY BUTTONS
+--------------------------------------------------
+
+Every icon-only interactive control must have an accessible name.
+
+Examples:
+
+Back
+Close
+Search
+Camera
+Change avatar
+Mute
+Unmute
+Camera on/off
+Switch camera
+Speaker
+Earpiece
+Bluetooth
+Participants
+Add participant
+Remove participant
+End call
+Accept
+Decline
+Refresh
+Delete
+Transcript
+Emergency actions
+
+Example:
+
+accessibilityRole="button"
+accessibilityLabel="Mute microphone"
+
+State-specific labels must reflect current behavior.
+
+When muted:
+
+"Unmute microphone"
+
+not:
+
+"Mute microphone"
+
+Do not make TalkBack announce ambiguous labels such as:
+
+"button"
+"icon"
+"image"
+
+--------------------------------------------------
+PART 3 — ACCESSIBILITY HINTS
+--------------------------------------------------
+
+Use accessibilityHint only where the action is not obvious.
+
+Example:
+
+Label:
+"Switch camera"
+
+Hint:
+"Switches between the front and rear cameras"
+
+Avoid excessive TalkBack verbosity.
+
+Do not duplicate visible text unnecessarily.
+
+--------------------------------------------------
+PART 4 — ACCESSIBILITY ROLES
+--------------------------------------------------
+
+Use appropriate roles:
+
+button
+header
+image
+link
+switch
+tab
+text
+adjustable
+
+where React Native supports them.
+
+Do not assign button roles to static cards.
+
+--------------------------------------------------
+PART 5 — ACCESSIBILITY STATE
+--------------------------------------------------
+
+Interactive state must be exposed.
+
+Examples:
+
+availability switch:
+
+accessibilityRole="switch"
+accessibilityState={{ checked: available }}
+
+captions toggle:
+
+accessibilityState={{ checked: captionsEnabled }}
+
+mute:
+
+accessibilityState={{ selected: muted }}
+
+disabled button:
+
+accessibilityState={{ disabled: true }}
+
+selected tab/filter:
+
+accessibilityState={{ selected: true }}
+
+Do not rely solely on visual colour changes.
+
+--------------------------------------------------
+PART 6 — CALL SCREEN
+--------------------------------------------------
+
+Audit every call control in:
+
+app/call/room.tsx
+
+Required TalkBack labels include:
+
+Mute microphone
+Unmute microphone
+Turn camera off
+Turn camera on
+Switch camera
+Choose audio output
+Open participants
+Add participant
+Leave call
+End call
+Close captions / Show captions
+
+If control state changes, its accessible label/state must update.
+
+--------------------------------------------------
+PART 7 — CONNECTION STATUS
+--------------------------------------------------
+
+Call states such as:
+
+Calling
+Ringing
+Connected
+Reconnecting
+Connection lost
+Call declined
+Call cancelled
+
+must be available to screen-reader users.
+
+For meaningful status changes, use an appropriate live-region announcement.
+
+Example:
+
+accessibilityLiveRegion="polite"
+
+Do not repeatedly announce call timer changes every second.
+
+--------------------------------------------------
+PART 8 — LIVE CAPTIONS ACCESSIBILITY
+--------------------------------------------------
+
+Inspect LiveCaptionsOverlay.
+
+Caption text must:
+
+- allow reasonable font scaling
+- maintain high contrast
+- identify speaker
+- remain readable over video
+- not steal accessibility focus for every partial transcription event
+
+Final caption updates may use:
+
+accessibilityLiveRegion="polite"
+
+if testing shows it helps.
+
+Do not make TalkBack constantly interrupt itself for interim speech fragments.
+
+Prefer final caption announcements over partial-caption announcements for screen-reader output.
+
+--------------------------------------------------
+PART 9 — DEAF / HARD-OF-HEARING CALL CUES
+--------------------------------------------------
+
+No important call event should depend only on sound.
+
+Incoming call:
+
+must also have visual notification + vibration where available.
+
+Connected:
+visual state.
+
+Declined:
+visual state.
+
+Cancelled:
+visual state.
+
+Failed:
+visual state.
+
+Participant joined/left:
+visual indication where current UI supports it.
+
+Do not add unnecessary intrusive animations.
+
+--------------------------------------------------
+PART 10 — INCOMING CALL SCREEN
+--------------------------------------------------
+
+Audit:
+
+app/incoming-call.tsx
+
+TalkBack must announce:
+
+caller name
+Audio Call / Video Call
+Accept
+Decline
+
+Focus should land somewhere useful when screen opens.
+
+Do not require user to visually locate controls.
+
+Accept and Decline must have large touch targets.
+
+--------------------------------------------------
+PART 11 — EMERGENCY FLOW
+--------------------------------------------------
+
+Audit:
+
+app/(tabs)/golive.tsx
+
+Screen reader must understand:
+
+Emergency interpreter request
+Current status
+Searching
+Matched interpreter
+Cancel request
+Connection state
+
+Do not communicate priority/status through colour alone.
+
+If status changes:
+
+use a polite accessibility announcement.
+
+--------------------------------------------------
+PART 12 — FORMS
+--------------------------------------------------
+
+Audit registration/profile/booking forms.
+
+Every TextInput must have a meaningful accessible label.
+
+Do not rely on placeholder text as the only label.
+
+Examples:
+
+Full name
+Phone number
+Email
+Password
+Date
+Start time
+Duration
+Purpose
+
+Errors must be associated clearly in accessible text.
+
+--------------------------------------------------
+PART 13 — OTP SCREEN
+--------------------------------------------------
+
+Inspect the OTP entry screen.
+
+If OTP uses separate digit boxes, TalkBack must still provide understandable navigation.
+
+Do not make six unlabeled text fields announce only:
+
+"edit box"
+
+Each box should have a useful position label if kept separate:
+
+Digit 1 of 6
+Digit 2 of 6
+...
+
+Alternatively, preserve the visual six-box interface while exposing one logical accessible OTP input if architecture permits safely.
+
+Do not redesign auth.
+
+--------------------------------------------------
+PART 14 — PASSWORD INPUTS
+--------------------------------------------------
+
+Password fields need meaningful labels.
+
+Password visibility toggle:
+
+accessibilityLabel must dynamically say:
+
+Show password
+Hide password
+
+Do not announce only "eye icon".
+
+--------------------------------------------------
+PART 15 — IMAGES
+--------------------------------------------------
+
+Decorative images:
+
+accessible={false}
+
+Meaningful images:
+
+provide accessible labels where useful.
+
+Profile avatar example:
+
+"Profile photo for John"
+
+Do not force TalkBack to announce decorative backgrounds/logos repeatedly.
+
+--------------------------------------------------
+PART 16 — AVATAR CHANGE
+--------------------------------------------------
+
+FIX-023 avatar edit control must be accessible.
+
+Camera/edit overlay:
+
+accessibilityRole="button"
+accessibilityLabel="Change profile photo"
+
+Loading state:
+
+"Uploading profile photo"
+
+Failure/success should remain understandable without visual-only feedback.
+
+--------------------------------------------------
+PART 17 — TEXT SCALING
+--------------------------------------------------
+
+Audit hardcoded heights/containers that break when system font size is increased.
+
+Test at least:
+
+100%
+130%
+160%
+200%
+
+or Android's comparable font-size settings.
+
+Do not globally disable font scaling.
+
+Remove unnecessary:
+
+allowFontScaling={false}
+
+unless a very specific layout requires it.
+
+Prefer flexible height/layout.
+
+--------------------------------------------------
+PART 18 — MAX FONT MULTIPLIER
+--------------------------------------------------
+
+Avoid aggressive maxFontSizeMultiplier restrictions.
+
+Core content should support large text.
+
+If a multiplier is absolutely necessary for compact labels, use a reasonable value and document it.
+
+Do not cap body/instructional text unnecessarily.
+
+--------------------------------------------------
+PART 19 — TOUCH TARGETS
+--------------------------------------------------
+
+Interactive controls should have approximately:
+
+44×44 iOS points
+48×48 Android dp
+
+or better.
+
+Use hitSlop where the visible icon is intentionally smaller.
+
+Audit especially:
+
+back arrows
+close icons
+camera controls
+participant remove
+transcript delete
+history actions
+refresh buttons
+tiny icons inside cards
+
+--------------------------------------------------
+PART 20 — COLOUR CONTRAST
+--------------------------------------------------
+
+Review text/background combinations.
+
+Pay special attention to:
+
+grey secondary text
+amber badges
+green status text
+red error text
+caption overlay
+disabled buttons
+booking status chips
+emergency status cards
+
+Aim for WCAG AA-like contrast where practical.
+
+Do not communicate meaning using colour alone.
+
+--------------------------------------------------
+PART 21 — HIGH CONTRAST / DEAFBLIND MODE
+--------------------------------------------------
+
+Inspect whether Tang Ikô already has an accessibility/high-contrast setting.
+
+If an existing setting exists:
+
+make it real across core screens.
+
+If no setting exists, add the smallest global accessibility preference needed to provide:
+
+High Contrast Mode
+
+Do NOT create a large new theme framework.
+
+When enabled:
+
+- stronger text/background contrast
+- stronger borders
+- reduced dependence on subtle colours
+- caption readability improved
+- important buttons remain visually distinct
+
+Persist preference locally using existing storage architecture.
+
+--------------------------------------------------
+PART 22 — REDUCE MOTION
+--------------------------------------------------
+
+Respect React Native/system reduced-motion preference where practical.
+
+Inspect decorative animations.
+
+If system reduce motion is enabled:
+
+avoid unnecessary looping/pulsing animations.
+
+Do not remove meaningful progress/status feedback.
+
+--------------------------------------------------
+PART 23 — MODALS
+--------------------------------------------------
+
+Audit:
+
+Modal
+
+When a modal opens:
+
+- background should not remain the primary accessibility target
+- modal has logical heading
+- focus/navigation remains understandable
+- close/cancel action is accessible
+
+Relevant examples:
+
+participant picker
+reschedule modal
+transcript save prompt
+audio route picker
+profile edit
+booking confirmation
+
+--------------------------------------------------
+PART 24 — LOADING STATES
+--------------------------------------------------
+
+ActivityIndicator alone is not enough.
+
+Provide accessible text such as:
+
+Loading bookings
+Searching for interpreters
+Connecting call
+Uploading photo
+Loading call history
+
+Avoid announcing loading repeatedly every render.
+
+--------------------------------------------------
+PART 25 — EMPTY STATES
+--------------------------------------------------
+
+Ensure empty states are readable and meaningful:
+
+No calls yet
+No bookings yet
+No emergency requests right now
+No transcripts saved
+No interpreter available for this time
+
+Do not use only icons to convey emptiness.
+
+--------------------------------------------------
+PART 26 — ERROR STATES
+--------------------------------------------------
+
+Errors must be accessible as text.
+
+Examples:
+
+Could not load bookings.
+Connection lost.
+Could not upload photo.
+Session expired.
+
+Use appropriate live region behavior for important newly appearing errors.
+
+Do not rely only on red border/colour.
+
+--------------------------------------------------
+PART 27 — TAB NAVIGATION
+--------------------------------------------------
+
+Audit bottom tabs.
+
+Tabs must have clear labels:
+
+Home
+Contacts
+History
+Profile
+
+and any other visible tabs.
+
+Selected state must be exposed.
+
+Do not use icon-only unlabeled tabs.
+
+--------------------------------------------------
+PART 28 — ADMIN SCREENS
+--------------------------------------------------
+
+Audit Admin dashboard and interpreter management.
+
+Metric cards should announce:
+
+"Active calls, 4"
+
+rather than disconnected text fragments.
+
+Admin actions:
+
+Approve interpreter
+Reject interpreter
+Grant administrator
+Remove administrator
+
+must be explicitly named.
+
+Dangerous actions need accessible confirmation.
+
+--------------------------------------------------
+PART 29 — BOOKING SCREENS
+--------------------------------------------------
+
+Audit:
+
+book-interpreter.tsx
+my-bookings.tsx
+interpreter-bookings.tsx
+
+Booking cards should read in logical order:
+
+Interpreter/requester
+date
+time
+duration
+status
+actions
+
+Accept / Reject / Cancel / Reschedule controls must be individually labelled.
+
+Do not force TalkBack through decorative icons between every field.
+
+--------------------------------------------------
+PART 30 — TRANSCRIPT SCREENS
+--------------------------------------------------
+
+Transcript viewer must preserve speaker attribution.
+
+TalkBack should read:
+
+John. Good morning.
+
+not fragmented layout elements in confusing order.
+
+Delete transcript control:
+
+accessibilityLabel="Delete transcript"
+
+Do not announce timestamp before every word unnecessarily.
+
+--------------------------------------------------
+PART 31 — CALL HISTORY
+--------------------------------------------------
+
+History rows should expose a concise summary.
+
+Example:
+
+"John Doe. Incoming audio call. Missed. Today at 2:15 PM."
+
+Group example:
+
+"John, Mary and 2 others. Completed video call. 12 minutes."
+
+Do not make TalkBack navigate every decorative icon independently.
+
+--------------------------------------------------
+PART 32 — SWITCHES
+--------------------------------------------------
+
+Audit Switch controls.
+
+Examples:
+
+Interpreter availability
+High Contrast Mode
+possible accessibility settings
+
+Each must have:
+
+label
+role
+checked state
+
+Do not separate the switch from its visible label in the accessibility tree unless necessary.
+
+--------------------------------------------------
+PART 33 — FOCUS ORDER
+--------------------------------------------------
+
+For each major screen, ensure traversal order roughly follows:
+
+header
+primary information
+main content
+primary actions
+secondary actions
+
+Avoid:
+
+floating decorative element
+→ footer
+→ header
+→ random card
+
+Do not aggressively set accessibilityViewIsModal/accessibilityElementsHidden unless needed.
+
+--------------------------------------------------
+PART 34 — ANDROID BACK
+--------------------------------------------------
+
+Ensure Android hardware back behavior doesn't trap accessibility users inside:
+
+modals
+call sheets
+participant picker
+audio route picker
+
+Back should dismiss the topmost temporary UI first.
+
+Do not accidentally end a call merely because a sheet is open unless that's current intended behavior.
+
+--------------------------------------------------
+PART 35 — TALKBACK TEST MATRIX
+--------------------------------------------------
+
+Run with Android TalkBack enabled.
+
+At minimum test:
+
+A. Login / onboarding
+
+Phone field
+OTP
+role selection
+profile creation
+
+B. Main navigation
+
+Home
+Contacts
+History
+Profile
+
+C. Contact calling
+
+select contact
+Audio Call
+Video Call
+
+D. Active call
+
+Mute
+Camera
+Switch camera
+Audio output
+Participants
+Captions
+End/Leave
+
+E. Incoming call
+
+caller announcement
+Accept
+Decline
+
+F. Emergency
+
+request
+searching
+matched
+cancel
+
+G. Booking
+
+search
+select interpreter
+book
+My Bookings
+cancel/reschedule
+
+H. Interpreter
+
+availability
+emergency requests
+booking schedule
+accept/reject
+
+I. Transcripts/history
+
+open transcript
+delete
+history rows
+
+J. Admin
+
+dashboard
+interpreter approval
+admin grant/revoke
+
+Do not claim physical TalkBack PASS if no Android device is available.
+
+Use:
+
+DEVICE TEST PENDING
+
+where appropriate.
+
+--------------------------------------------------
+PART 36 — LARGE TEXT TEST
+--------------------------------------------------
+
+Run app with system font scaling increased.
+
+Verify no critical control becomes inaccessible.
+
+Particularly inspect:
+
+auth
+call controls
+incoming call
+emergency
+booking cards
+admin dashboard
+
+Text clipping must be corrected where found.
+
+--------------------------------------------------
+PART 37 — HIGH-CONTRAST TEST
+--------------------------------------------------
+
+If High Contrast Mode is implemented/exists:
+
+verify core screens.
+
+Do not test only Settings.
+
+At least:
+
+Home
+Call
+Incoming Call
+Emergency
+Bookings
+Profile
+
+--------------------------------------------------
+PART 38 — NO BUSINESS LOGIC CHANGES
+--------------------------------------------------
+
+FIX-024 must not change:
+
+call lifecycle
+LiveKit
+transcription
+transcript authorization
+emergency matching
+booking overlap
+admin authorization
+refresh-token security
+avatar storage semantics
+
+Accessibility changes must be surgical.
+
+--------------------------------------------------
+PART 39 — WEB PREVIEW
+--------------------------------------------------
+
+Because the app still has a Replit/Expo web preview path:
+
+ensure accessibility changes do not reintroduce the native LiveKit web crash.
+
+Do not import new native-only accessibility packages unless required.
+
+--------------------------------------------------
+PART 40 — DEPENDENCIES
+--------------------------------------------------
+
+Prefer React Native built-in accessibility APIs.
+
+Avoid adding accessibility libraries unless there is a clear missing capability.
+
+Use:
+
+AccessibilityInfo
+accessibilityLabel
+accessibilityRole
+accessibilityState
+accessibilityHint
+accessibilityLiveRegion
+importantForAccessibility
+accessible
+hitSlop
+
+where appropriate.
+
+--------------------------------------------------
+VALIDATION
+--------------------------------------------------
+
+Run:
+
+npx tsc -p tsconfig.json --noEmit
+
+Expected:
+
+0 errors
+
+Run:
+
+npx expo-doctor
+
+Expected:
+
+18/18 checks passed
+
+Run web/Replit preview.
+
+Expected:
+
+boots successfully
+no new native module crash
+
+If feasible, run Android TalkBack test.
+
+--------------------------------------------------
+ACCEPTANCE CRITERIA
+--------------------------------------------------
+
+FIX-024 passes only if:
+
+1. Core icon-only buttons have meaningful labels.
+2. Interactive state is exposed to accessibility services.
+3. Call controls are TalkBack usable.
+4. Incoming call screen is TalkBack usable.
+5. Emergency status is not audio/colour-only.
+6. Forms have real labels.
+7. OTP entry is understandable.
+8. Text scaling is not globally disabled.
+9. Core layouts tolerate large fonts.
+10. Touch targets are appropriately sized.
+11. Important colour states also include text/icon meaning.
+12. Caption accessibility is improved without excessive partial announcements.
+13. Loading/errors are accessible.
+14. Booking/interpreter/admin controls are labelled.
+15. Transcript/history rows have useful accessibility summaries.
+16. High-contrast support works if present/implemented.
+17. No business logic regressions.
+18. Web preview remains healthy.
+19. TypeScript = 0 errors.
+20. Expo Doctor passes.
+
+--------------------------------------------------
+FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+## TANG FIX-024 RESULT
+
+### Status
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### Accessibility Audit
+
+### TalkBack Labels
+
+### Call Screen
+
+### Incoming Call
+
+### Live Captions
+
+### Emergency Flow
+
+### Authentication / OTP
+
+### Forms
+
+### Bookings
+
+### Interpreter Dashboard
+
+### Call History
+
+### Transcripts
+
+### Admin
+
+### Touch Targets
+
+### Text Scaling
+
+### High Contrast
+
+### Reduce Motion
+
+### Modal Accessibility
+
+### Loading / Error Announcements
+
+### Focus Order
+
+### TalkBack Device Tests
+
+### Large Text Test
+
+### Web Preview
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies Added
+None / exact list.
+
+### Backend Changes
+Prefer None.
+
+### Database Changes
+None.
+
+### NEW APK REQUIRED
+YES/NO + exact reason.
+
+### EAS Update
+YES/NO.
+
+### Backend Republish
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-025.

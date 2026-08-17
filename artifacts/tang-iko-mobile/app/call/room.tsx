@@ -1007,7 +1007,11 @@ export default function CallRoomScreen() {
               const SLATE = { bg: '#64748B33', dot: '#64748B', text: '#64748B' };
               const cs = isDecOrCanc ? SLATE : isWaiting ? AMBER : BASE_STYLES[connectionState];
               return (
-                <View style={[styles.connBadge, { backgroundColor: cs.bg }]}>
+                <View
+                  style={[styles.connBadge, { backgroundColor: cs.bg }]}
+                  accessibilityLiveRegion="polite"
+                  accessibilityLabel={hudLabel}
+                >
                   <View style={[styles.connDot, { backgroundColor: cs.dot }]} />
                   <Text style={[styles.connText, { color: cs.text }]}>{hudLabel}</Text>
                 </View>
@@ -1021,6 +1025,10 @@ export default function CallRoomScreen() {
             </Text>
             <Pressable
               onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setCaptions((c) => !c); }}
+              accessibilityRole="button"
+              accessibilityLabel={captions ? 'Hide live captions' : 'Show live captions'}
+              accessibilityHint={captions ? 'Tap to turn off captions' : 'Tap to turn on captions'}
+              accessibilityState={{ selected: captions }}
               style={[styles.captionsToggle, { backgroundColor: captions ? '#008A4433' : '#1E293B' }]}
             >
               <Feather name="type" size={14} color={captions ? '#008A44' : '#64748B'} />
@@ -1145,6 +1153,7 @@ export default function CallRoomScreen() {
         <Pressable
           style={styles.outputPickerScrim}
           onPress={() => setShowOutputPicker(false)}
+          accessibilityLabel="Close audio output picker"
         >
           <Pressable
             style={[styles.outputPickerSheet, { backgroundColor: '#1E293B' }]}
@@ -1167,6 +1176,9 @@ export default function CallRoomScreen() {
                     key={out}
                     style={[styles.outputRow, selected && styles.outputRowSelected]}
                     onPress={() => handleSelectOutput(out)}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected }}
                   >
                     <Feather name={icon} size={18} color={selected ? '#008A44' : '#94A3B8'} />
                     <Text style={[styles.outputRowText, { color: selected ? '#008A44' : '#E2E8F0' }]}>
@@ -1205,6 +1217,8 @@ export default function CallRoomScreen() {
                     setShowSavePrompt(false);
                     router.push(`/transcript/${savedCallId}` as never);
                   }}
+                  accessibilityRole="button"
+                  accessibilityLabel="View transcript"
                 >
                   <Feather name="file-text" size={16} color="#FFFFFF" />
                   <Text style={styles.saveModalBtnText}>View Transcript</Text>
@@ -1212,6 +1226,8 @@ export default function CallRoomScreen() {
                 <Pressable
                   style={[styles.saveModalBtn, { backgroundColor: '#334155', marginTop: 8 }]}
                   onPress={() => { setShowSavePrompt(false); router.back(); }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
                 >
                   <Text style={[styles.saveModalBtnText, { color: '#CBD5E1' }]}>Close</Text>
                 </Pressable>
@@ -1237,6 +1253,9 @@ export default function CallRoomScreen() {
                 <Pressable
                   style={[styles.saveModalBtn, { backgroundColor: '#008A44', opacity: savingTranscript ? 0.6 : 1 }]}
                   disabled={savingTranscript}
+                  accessibilityRole="button"
+                  accessibilityLabel={savingTranscript ? 'Saving transcript' : 'Save transcript'}
+                  accessibilityState={{ disabled: savingTranscript }}
                   onPress={async () => {
                     if (!callId) return;
                     setSavingTranscript(true);
@@ -1263,6 +1282,9 @@ export default function CallRoomScreen() {
                 <Pressable
                   style={[styles.saveModalBtn, { backgroundColor: '#1E293B', marginTop: 8 }]}
                   disabled={savingTranscript}
+                  accessibilityRole="button"
+                  accessibilityLabel="Don't save transcript"
+                  accessibilityState={{ disabled: savingTranscript }}
                   onPress={() => {
                     // Clear in-memory buffer — no permanent record created (§25)
                     finalSegmentsRef.current = [];

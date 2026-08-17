@@ -172,6 +172,9 @@ export default function VerifyOtpScreen() {
       <View style={[styles.header, { paddingTop: topPad + 16 }]}>
         <Pressable
           onPress={() => router.back()}
+          accessibilityLabel="Go back"
+          accessibilityRole="button"
+          hitSlop={12}
           style={({ pressed }) => [
             styles.backBtn,
             { backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 },
@@ -231,6 +234,7 @@ export default function VerifyOtpScreen() {
               selectTextOnFocus
               autoFocus={i === 0}
               editable={!loading}
+              accessibilityLabel={`Digit ${i + 1} of ${OTP_LENGTH}`}
             />
           ))}
         </View>
@@ -249,6 +253,9 @@ export default function VerifyOtpScreen() {
           <Pressable
             onPress={() => handleVerify(code)}
             disabled={code.length !== OTP_LENGTH}
+            accessibilityRole="button"
+            accessibilityLabel="Verify code"
+            accessibilityState={{ disabled: code.length !== OTP_LENGTH }}
             style={({ pressed }) => [
               styles.verifyBtn,
               {
@@ -282,6 +289,9 @@ export default function VerifyOtpScreen() {
             <Pressable
               onPress={handleResend}
               disabled={resending}
+              accessibilityRole="button"
+              accessibilityLabel={resending ? 'Sending new code' : 'Resend code'}
+              accessibilityState={{ disabled: resending }}
               style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
             >
               <Text style={[styles.resendLink, { color: colors.primary }]}>

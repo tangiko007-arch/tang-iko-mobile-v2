@@ -88,7 +88,11 @@ export default function PhoneLoginScreen() {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* Top brand mark */}
       <View style={[styles.topSection, { paddingTop: topPad + 40 }]}>
-        <View style={[styles.logoMark, { backgroundColor: colors.primary }]}>
+        <View
+          style={[styles.logoMark, { backgroundColor: colors.primary }]}
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+        >
           <Text style={styles.logoChar}>T</Text>
         </View>
         <Text style={[styles.brand, { color: colors.text }]}>
@@ -109,6 +113,8 @@ export default function PhoneLoginScreen() {
           {/* Country code picker trigger */}
           <Pressable
             onPress={() => setShowPicker((p) => !p)}
+            accessibilityRole="button"
+            accessibilityLabel={`Country code: ${selectedCode.name} ${selectedCode.code}. Tap to change.`}
             style={[styles.codePicker, { borderRightColor: colors.border }]}
           >
             <Text style={styles.flag}>{selectedCode.flag}</Text>
@@ -130,6 +136,7 @@ export default function PhoneLoginScreen() {
             returnKeyType="done"
             onSubmitEditing={canSend ? handleSend : undefined}
             autoFocus
+            accessibilityLabel="Phone number"
           />
         </View>
 
@@ -148,6 +155,9 @@ export default function PhoneLoginScreen() {
                   setSelectedCode(c);
                   setShowPicker(false);
                 }}
+                accessibilityRole="button"
+                accessibilityLabel={`${c.name} ${c.code}`}
+                accessibilityState={{ selected: selectedCode.code === c.code }}
                 style={({ pressed }) => [
                   styles.pickerRow,
                   { borderBottomColor: colors.border, opacity: pressed ? 0.7 : 1 },
@@ -185,6 +195,9 @@ export default function PhoneLoginScreen() {
         <Pressable
           onPress={handleSend}
           disabled={!canSend || loading}
+          accessibilityRole="button"
+          accessibilityLabel={loading ? 'Sending code' : IS_DEV_OR_SIM ? 'Continue in developer mode' : 'Send verification code'}
+          accessibilityState={{ disabled: !canSend || loading }}
           style={({ pressed }) => [
             styles.sendBtn,
             {

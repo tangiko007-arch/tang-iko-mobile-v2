@@ -95,7 +95,13 @@ export default function TranscriptsScreen() {
           },
         ]}
       >
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
+        <Pressable
+          onPress={() => router.back()}
+          style={styles.backBtn}
+          accessibilityLabel="Go back"
+          accessibilityRole="button"
+          hitSlop={8}
+        >
           <Feather name="arrow-left" size={22} color={colors.text} />
         </Pressable>
         <Text style={[styles.headerTitle, { color: colors.text }]}>
@@ -108,6 +114,7 @@ export default function TranscriptsScreen() {
       {loading ? (
         <View style={styles.centre}>
           <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={[styles.centreText, { color: colors.textMuted }]}>Loading transcripts…</Text>
         </View>
       ) : error ? (
         <View style={styles.centre}>
@@ -118,6 +125,8 @@ export default function TranscriptsScreen() {
           <Pressable
             onPress={() => load()}
             style={[styles.retryBtn, { borderColor: colors.border }]}
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading transcripts"
           >
             <Text style={{ color: colors.primary, fontWeight: "600" }}>
               Retry
@@ -156,6 +165,13 @@ export default function TranscriptsScreen() {
                   params: { callId: item.callId },
                 })
               }
+              accessibilityRole="button"
+              accessibilityLabel={[
+                new Date(item.savedAt).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+                item.callType ? `${item.callType.replace(/_/g, ' ')} call` : null,
+                item.participantNames.length > 0 ? `with ${item.participantNames.join(', ')}` : null,
+              ].filter(Boolean).join('. ')}
+              accessibilityHint="Tap to view transcript"
               style={({ pressed }) => [
                 styles.card,
                 {

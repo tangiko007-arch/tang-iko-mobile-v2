@@ -210,6 +210,9 @@ export default function HistoryScreen() {
             <Pressable
               key={sf.id}
               onPress={() => setSubFilter(sf.id)}
+              accessibilityRole="button"
+              accessibilityLabel={sf.label}
+              accessibilityState={{ selected: active }}
               style={[
                 styles.subFilterChip,
                 {
@@ -238,6 +241,8 @@ export default function HistoryScreen() {
         <Pressable
           style={[styles.errorBanner, { backgroundColor: '#E6394618', borderColor: '#E6394644' }]}
           onPress={() => load()}
+          accessibilityRole="button"
+          accessibilityLabel={`Error: ${error}. Tap to retry.`}
         >
           <Feather name="alert-circle" size={14} color="#E63946" />
           <Text style={styles.errorText}>{error}</Text>
@@ -279,9 +284,20 @@ export default function HistoryScreen() {
             const dur    = formatDuration(item.durationSeconds);
             const names  = formatCounterparts(item, myUserId);
 
+            const a11yLabel = [
+              names,
+              `${isIn ? 'incoming' : 'outgoing'} ${item.callType === 'video' ? 'video' : 'audio'} call`,
+              st.label,
+              formatDate(item.createdAt),
+              dur ? `duration ${dur}` : null,
+              item.hasTranscript ? 'transcript saved' : null,
+            ].filter(Boolean).join(', ');
             return (
               <Pressable
                 onPress={() => setDetail(item)}
+                accessibilityRole="button"
+                accessibilityLabel={a11yLabel}
+                accessibilityHint="Tap to see call details"
                 style={({ pressed }) => [
                   styles.logRow,
                   { backgroundColor: colors.surface, opacity: pressed ? 0.85 : 1 },
@@ -346,7 +362,10 @@ export default function HistoryScreen() {
                           e.stopPropagation();
                           router.push(`/transcript/${item.callId}` as never);
                         }}
-                        hitSlop={8}
+                        hitSlop={12}
+                        accessibilityRole="button"
+                        accessibilityLabel="View transcript"
+                        accessibilityHint="Opens the saved transcript for this call"
                       >
                         <Feather name="file-text" size={13} color={colors.primary} />
                       </Pressable>
@@ -367,6 +386,7 @@ export default function HistoryScreen() {
           <Pressable
             style={[styles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}
             onPress={() => {}}
+            accessibilityViewIsModal
           >
             <View style={[styles.handle, { backgroundColor: colors.border }]} />
 
@@ -438,6 +458,8 @@ export default function HistoryScreen() {
                   setDetail(null);
                   router.push(`/transcript/${detail.callId}` as never);
                 }}
+                accessibilityRole="button"
+                accessibilityLabel="View saved transcript"
               >
                 <Feather name="file-text" size={15} color={colors.primary} />
                 <Text style={[styles.transcriptBtnText, { color: colors.primary }]}>View Saved Transcript</Text>
@@ -451,6 +473,9 @@ export default function HistoryScreen() {
                   style={[styles.callbackBtn, { backgroundColor: colors.primary, opacity: calling ? 0.6 : 1 }]}
                   disabled={calling}
                   onPress={() => handleCallback('audio')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Audio call back"
+                  accessibilityState={{ disabled: calling }}
                 >
                   {calling
                     ? <ActivityIndicator size="small" color="#FFF" />
@@ -462,6 +487,9 @@ export default function HistoryScreen() {
                   style={[styles.callbackBtn, { backgroundColor: '#1D4ED8', opacity: calling ? 0.6 : 1 }]}
                   disabled={calling}
                   onPress={() => handleCallback('video')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Video call back"
+                  accessibilityState={{ disabled: calling }}
                 >
                   {calling
                     ? <ActivityIndicator size="small" color="#FFF" />

@@ -105,7 +105,13 @@ export default function TranscriptViewerScreen() {
           },
         ]}
       >
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
+        <Pressable
+          onPress={() => router.back()}
+          style={styles.backBtn}
+          accessibilityLabel="Go back"
+          accessibilityRole="button"
+          hitSlop={8}
+        >
           <Feather name="arrow-left" size={22} color={colors.text} />
         </Pressable>
         <Text style={[styles.headerTitle, { color: colors.text }]}>
@@ -132,6 +138,7 @@ export default function TranscriptViewerScreen() {
       {loading ? (
         <View style={styles.centre}>
           <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={[styles.centreText, { color: colors.textMuted }]}>Loading transcript…</Text>
         </View>
       ) : error ? (
         <View style={styles.centre}>

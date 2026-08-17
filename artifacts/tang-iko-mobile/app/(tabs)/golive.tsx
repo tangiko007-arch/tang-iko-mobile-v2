@@ -261,8 +261,11 @@ export default function EmergencyScreen() {
           </View>
         </View>
 
-        {/* Status label */}
-        <Text style={[styles.searchTitle, { color: colors.text }]}>
+        {/* Status label — live region announces state changes to screen readers */}
+        <Text
+          style={[styles.searchTitle, { color: colors.text }]}
+          accessibilityLiveRegion="polite"
+        >
           {isMatched ? 'Interpreter Found!' : 'Searching for Interpreter…'}
         </Text>
 
@@ -297,6 +300,9 @@ export default function EmergencyScreen() {
           <Pressable
             onPress={handleCancel}
             disabled={cancelling}
+            accessibilityRole="button"
+            accessibilityLabel={cancelling ? 'Cancelling request' : 'Cancel emergency request'}
+            accessibilityState={{ disabled: cancelling }}
             style={({ pressed }) => [
               styles.cancelBtn,
               { borderColor: colors.border, opacity: pressed || cancelling ? 0.6 : 1 },
@@ -381,6 +387,7 @@ export default function EmergencyScreen() {
           numberOfLines={3}
           maxLength={200}
           textAlignVertical="top"
+          accessibilityLabel="Location or address details, optional"
         />
       </View>
 
@@ -402,6 +409,7 @@ export default function EmergencyScreen() {
           numberOfLines={3}
           maxLength={300}
           textAlignVertical="top"
+          accessibilityLabel="Emergency situation description, optional"
         />
       </View>
 
@@ -410,6 +418,9 @@ export default function EmergencyScreen() {
         <Pressable
           onPress={handleRequest}
           disabled={phase === 'submitting'}
+          accessibilityRole="button"
+          accessibilityLabel={phase === 'submitting' ? 'Submitting emergency request' : 'Request emergency physical interpreter'}
+          accessibilityState={{ disabled: phase === 'submitting' }}
           style={({ pressed }) => [
             styles.emergencyBtn,
             {
@@ -445,7 +456,10 @@ export default function EmergencyScreen() {
         statusBarTranslucent
       >
         <Pressable style={styles.scrim} onPress={() => setPhase('idle')}>
-          <View style={[styles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View
+            style={[styles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            accessibilityViewIsModal
+          >
             <View style={styles.sheetHandle}>
               <View style={[styles.handleBar, { backgroundColor: colors.border }]} />
             </View>
@@ -466,6 +480,8 @@ export default function EmergencyScreen() {
             <View style={styles.sheetBtns}>
               <Pressable
                 onPress={() => setPhase('idle')}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel emergency request"
                 style={({ pressed }) => [
                   styles.sheetCancelBtn,
                   { backgroundColor: colors.muted, opacity: pressed ? 0.7 : 1 },
@@ -475,6 +491,8 @@ export default function EmergencyScreen() {
               </Pressable>
               <Pressable
                 onPress={handleConfirm}
+                accessibilityRole="button"
+                accessibilityLabel="Confirm and dispatch interpreter now"
                 style={({ pressed }) => [
                   styles.confirmBtn,
                   { backgroundColor: '#E63946', opacity: pressed ? 0.85 : 1 },

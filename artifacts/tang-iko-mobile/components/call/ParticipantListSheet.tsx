@@ -98,7 +98,12 @@ export function ParticipantListSheet({
           {/* Title row */}
           <View style={styles.titleRow}>
             <Text style={styles.title}>Participants ({activeCount})</Text>
-            <Pressable onPress={onClose} hitSlop={8}>
+            <Pressable
+              onPress={onClose}
+              hitSlop={8}
+              accessibilityLabel="Close participants list"
+              accessibilityRole="button"
+            >
               <Feather name="x" size={20} color="#94A3B8" />
             </Pressable>
           </View>

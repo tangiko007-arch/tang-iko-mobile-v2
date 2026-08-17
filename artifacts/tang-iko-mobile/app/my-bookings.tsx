@@ -212,7 +212,13 @@ function RescheduleModal({ visible, booking, colors, onClose, onConfirm }: Resch
       <View style={[rStyles.root, { backgroundColor: colors.background }]}>
         {/* Header */}
         <View style={[rStyles.header, { borderBottomColor: colors.border }]}>
-          <Pressable onPress={onClose} style={rStyles.closeBtn} hitSlop={8}>
+          <Pressable
+            onPress={onClose}
+            style={rStyles.closeBtn}
+            hitSlop={8}
+            accessibilityLabel="Close reschedule dialog"
+            accessibilityRole="button"
+          >
             <Feather name="x" size={22} color={colors.text} />
           </Pressable>
           <Text style={[rStyles.title, { color: colors.text }]}>Reschedule Booking</Text>
@@ -249,6 +255,9 @@ function RescheduleModal({ visible, booking, colors, onClose, onConfirm }: Resch
                 <Pressable
                   key={iso}
                   onPress={() => setSelDate(d)}
+                  accessibilityRole="button"
+                  accessibilityLabel={formatDateLabel(d)}
+                  accessibilityState={{ selected: sel }}
                   style={[
                     rStyles.pill,
                     sel
@@ -278,6 +287,9 @@ function RescheduleModal({ visible, booking, colors, onClose, onConfirm }: Resch
                 <Pressable
                   key={t}
                   onPress={() => setSelTime(t)}
+                  accessibilityRole="button"
+                  accessibilityLabel={formatTimeLabel(t)}
+                  accessibilityState={{ selected: sel }}
                   style={[
                     rStyles.pill,
                     sel
@@ -302,6 +314,9 @@ function RescheduleModal({ visible, booking, colors, onClose, onConfirm }: Resch
                 <Pressable
                   key={d}
                   onPress={() => setSelDuration(d)}
+                  accessibilityRole="button"
+                  accessibilityLabel={formatDurationLabel(d)}
+                  accessibilityState={{ selected: sel }}
                   style={[
                     rStyles.durationPill,
                     sel
@@ -331,6 +346,9 @@ function RescheduleModal({ visible, booking, colors, onClose, onConfirm }: Resch
           <Pressable
             onPress={() => { void handleConfirm(); }}
             disabled={!canSubmit}
+            accessibilityRole="button"
+            accessibilityLabel={submitting ? 'Confirming reschedule' : 'Confirm reschedule'}
+            accessibilityState={{ disabled: !canSubmit }}
             style={[
               rStyles.confirmBtn,
               { backgroundColor: canSubmit ? colors.primary : colors.border },
@@ -488,6 +506,9 @@ function BookingCard({ booking, index, colors, actionLoading, onCancel, onResche
           <Pressable
             onPress={onReschedule}
             disabled={actionLoading}
+            accessibilityRole="button"
+            accessibilityLabel="Reschedule booking"
+            accessibilityState={{ disabled: !!actionLoading }}
             style={({ pressed }) => [
               styles.rescheduleBtn,
               { borderColor: colors.primary, opacity: pressed || actionLoading ? 0.6 : 1 },
@@ -506,6 +527,9 @@ function BookingCard({ booking, index, colors, actionLoading, onCancel, onResche
           <Pressable
             onPress={onCancel}
             disabled={actionLoading}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel booking"
+            accessibilityState={{ disabled: !!actionLoading }}
             style={({ pressed }) => [
               styles.cancelBtn,
               { borderColor: colors.destructive, opacity: pressed || actionLoading ? 0.6 : 1 },
@@ -651,7 +675,13 @@ export default function MyBookingsScreen() {
         styles.header,
         { paddingTop: topPad + 10, backgroundColor: colors.background, borderBottomColor: colors.border },
       ]}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+        <Pressable
+          onPress={() => router.back()}
+          style={styles.backBtn}
+          hitSlop={8}
+          accessibilityLabel="Go back"
+          accessibilityRole="button"
+        >
           <Feather name="arrow-left" size={22} color={colors.text} />
         </Pressable>
         <View style={styles.headerTitleWrap}>

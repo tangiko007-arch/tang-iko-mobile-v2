@@ -202,7 +202,13 @@ export function LiveCaptionsOverlay({ visible, room, myUserId }: Props) {
 
   return (
     <Animated.View style={[styles.container, { opacity }]}>
-      <View style={styles.inner}>
+      {/* accessibilityLiveRegion="polite" only fires for final captions;
+          partial-segment updates stay silent so TalkBack does not interrupt. */}
+      <View
+        style={styles.inner}
+        accessibilityLiveRegion={caption.final ? 'polite' : 'none'}
+        accessibilityLabel={caption.final ? `${caption.speaker}: ${caption.text}` : undefined}
+      >
         <Text style={styles.speaker} numberOfLines={1} accessibilityRole="text">
           {caption.speaker}
         </Text>
@@ -210,7 +216,7 @@ export function LiveCaptionsOverlay({ visible, room, myUserId }: Props) {
           {caption.text}
         </Text>
         {!caption.final && (
-          <View style={styles.partialDot} accessibilityLabel="Caption updating" />
+          <View style={styles.partialDot} accessible={false} />
         )}
       </View>
     </Animated.View>
