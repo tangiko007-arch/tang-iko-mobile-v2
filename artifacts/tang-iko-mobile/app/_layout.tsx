@@ -153,13 +153,14 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading) return;
 
-    const inAuth         = segments[0] === 'auth';
-    const inTabs         = segments[0] === '(tabs)';
-    const inRoom         = segments[0] === 'room';
-    const inCall         = segments[0] === 'call';
-    const inAdmin        = segments[0] === 'admin';
-    const inBooking      = segments[0] === 'book-interpreter';
-    const inIncomingCall = segments[0] === 'incoming-call';
+    const inAuth            = segments[0] === 'auth';
+    const inTabs            = segments[0] === '(tabs)';
+    const inRoom            = segments[0] === 'room';
+    const inCall            = segments[0] === 'call';
+    const inAdmin           = segments[0] === 'admin';
+    const inBooking         = segments[0] === 'book-interpreter';
+    const inIncomingCall    = segments[0] === 'incoming-call';
+    const inFindInterpreter = segments[0] === 'find-interpreter';
 
     if (!session) {
       if (!inAuth) router.replace('/auth/phone-login');
@@ -171,7 +172,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
         router.replace('/auth/pending-approval');
       }
     } else {
-      if (!inTabs && !inRoom && !inCall && !inAdmin && !inBooking && !inIncomingCall) {
+      if (!inTabs && !inRoom && !inCall && !inAdmin && !inBooking && !inIncomingCall && !inFindInterpreter) {
         router.replace('/(tabs)');
       }
     }
@@ -298,6 +299,7 @@ function RootLayoutNav() {
         <Stack.Screen name="call/room"             options={{ headerShown: false, animation: 'slide_from_bottom' }} />
         <Stack.Screen name="admin/interpreters"    options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="book-interpreter"      options={{ headerShown: false, animation: 'slide_from_right' }} />
+        <Stack.Screen name="find-interpreter"      options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="incoming-call"         options={{ headerShown: false, animation: 'slide_from_bottom', gestureEnabled: false }} />
       </Stack>
     </AuthGate>

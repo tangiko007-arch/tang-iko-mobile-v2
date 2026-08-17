@@ -56,8 +56,18 @@ After this fix, the 14 stale `calling` rows from prior test sessions are no long
 - Interpreter C: FIX022 Interp, `72fdc74f-e593-4b15-9ac8-c51977163f06`, role=interpreter
 - Test call: `101855c6-f9ef-4558-b4d1-690ec79ced18`, status=calling (created during testing, not cleaned up)
 
-## OTA Update
-Published to branch `preview`, runtimeVersion `1.2.3`, update group `88b2b585-e987-4bc9-8956-a85ca232b505`. No APK rebuild needed (JS-only changes).
+## AuthGate rule (HOTFIX-004 — must keep current)
+Any new top-level app route (segments[0]) added under `app/` MUST be added to both:
+1. The `inXxx` constant block in `AuthGate` (`app/_layout.tsx`)
+2. The `!inXxx` condition in the authenticated-user else-branch
+3. A `<Stack.Screen name="..." />` entry in `RootLayoutNav`
+
+Omitting any of these causes immediate silent redirect to `/(tabs)` for authenticated users.
+`find-interpreter` was the first route to be missed after initial launch.
+
+## OTA Update history
+- HOTFIX-003: branch `preview`, runtimeVersion `1.2.3`, update group `88b2b585-e987-4bc9-8956-a85ca232b505`
+- HOTFIX-004: branch `preview`, runtimeVersion `1.2.3`, update group `f3bd7861-ac8e-4473-88ba-e07ca2c63f88`
 
 ## Backend
 New endpoint requires backend republish. `dist/index.mjs` rebuilt. User must click Publish on API Server artifact.
