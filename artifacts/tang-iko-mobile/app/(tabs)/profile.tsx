@@ -16,10 +16,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import * as ImagePicker from 'expo-image-picker';
+import * as ImagePicker      from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { updateProfile, fetchCurrentUser } from '@/services/authApi';
+import { updateProfile, uploadAvatar, fetchCurrentUser } from '@/services/authApi';
 
 const ROLE_LABELS: Record<string, string> = {
   deaf_user:    'Patient / Deaf User',
@@ -163,8 +164,7 @@ export default function ProfileScreen() {
   const roleColor   = user?.role ? (ROLE_COLORS[user.role] ?? colors.primary) : colors.primary;
 
   const [editModalVisible, setEditModalVisible] = useState(false);
-  const [pendingAvatarBase64, setPendingAvatarBase64] = useState<string | null>(null);
-  const [localAvatarUri, setLocalAvatarUri]           = useState<string | null>(
+  const [localAvatarUri, setLocalAvatarUri]    = useState<string | null>(
     user?.avatarUrl?.startsWith('data:') ? null : (user?.avatarUrl ?? null)
   );
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(
@@ -203,6 +203,14 @@ export default function ProfileScreen() {
   );
 
   // ── Change profile picture ─────────────────────────────────────────────────
+  //
+  // FIX-023: Avatar upload flow
+  //   1. Pick image from library (no base64 — just a file URI)
+  //   2. Resize + compress to 512×512 JPEG via expo-image-manipulator
+  //   3. Show local URI immediately for instant visual feedback
+  //   4. POST multipart/form-data to /api/user/avatar via uploadAvatar()
+  //   5. On success: persist confirmed public GCS URL in session
+  //   6. On failure: revert to previous avatar, show alert
 
   const handleChangeAvatar = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -212,30 +220,37 @@ export default function ProfileScreen() {
       return;
     }
 
-    const result = await ImagePicker.launchImageLibraryAsync({
+    const pickerResult = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.4,
-      base64: true,
+      quality: 0.8, // High pick quality; manipulator compresses to 0.7
     });
 
-    if (result.canceled || !result.assets[0]) return;
+    if (pickerResult.canceled || !pickerResult.assets[0]) return;
 
-    const asset  = result.assets[0];
-    const dataUrl = `data:image/jpeg;base64,${asset.base64 ?? ''}`;
+    const asset = pickerResult.assets[0];
 
-    setLocalAvatarUri(asset.uri);
-    setAvatarDataUrl(dataUrl);
-    setPendingAvatarBase64(dataUrl);
+    // Resize and compress to 512×512 JPEG
+    const manipulated = await ImageManipulator.manipulateAsync(
+      asset.uri,
+      [{ resize: { width: 512, height: 512 } }],
+      { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG }
+    );
 
-    // Persist immediately
+    // Snapshot the previous avatar for rollback
+    const prevAvatarUrl = user?.avatarUrl ?? null;
+
+    // Optimistic update: show the local file immediately
+    setLocalAvatarUri(manipulated.uri);
+    setAvatarDataUrl(manipulated.uri);
     setSavingAvatar(true);
+
     try {
-      const token  = session?.accessToken ?? '';
-      const result = await updateProfile({ avatarUrl: dataUrl }, token);
-      // Use server-confirmed avatarUrl for the session (falls back to local dataUrl)
-      const confirmedAvatarUrl = result.user.avatarUrl ?? dataUrl;
+      const { avatarUrl: confirmedAvatarUrl } = await uploadAvatar(manipulated.uri);
+
+      // Persist the confirmed public GCS URL
+      setLocalAvatarUri(confirmedAvatarUrl);
       setAvatarDataUrl(confirmedAvatarUrl);
       if (session) {
         await saveSession({
@@ -244,13 +259,13 @@ export default function ProfileScreen() {
         });
       }
     } catch (err: any) {
-      const msg = err?.message ?? 'Could not save your photo. Try again.';
-      Alert.alert('Upload failed', msg);
-      setLocalAvatarUri(null);
-      setAvatarDataUrl(user?.avatarUrl ?? null);
+      Alert.alert('Upload failed', 'Could not update your profile picture. Please try again.');
+      // Revert to previous avatar
+      const prevUri = prevAvatarUrl?.startsWith('data:') ? null : prevAvatarUrl;
+      setLocalAvatarUri(prevUri);
+      setAvatarDataUrl(prevAvatarUrl);
     } finally {
       setSavingAvatar(false);
-      setPendingAvatarBase64(null);
     }
   }, [session, saveSession, user?.avatarUrl]);
 

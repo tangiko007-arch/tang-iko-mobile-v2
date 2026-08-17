@@ -1,0 +1,856 @@
+# TANG FIX-023 — AVATAR / OBJECT STORAGE
+
+## OBJECTIVE
+
+Move Tang Ikô profile avatars out of PostgreSQL base64 storage and into durable object/file storage.
+
+Current behavior:
+
+```text
+Choose image
+→ convert to base64 data URL
+→ POST /api/user/update-profile
+→ store huge data string in users.avatar_url
+```
+
+Target behavior:
+
+```text
+Choose image
+→ resize/compress
+→ upload to object storage
+→ receive durable file URL/path
+→ save only that URL/path in PostgreSQL
+→ update profile/session
+```
+
+No large base64 blobs in `users.avatar_url`.
+
+No broken existing avatars.
+
+No profile regression.
+
+---
+
+# PART 1 — AUDIT CURRENT AVATAR FLOW
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/profile.tsx
+artifacts/tang-iko-mobile/services/authApi.ts
+artifacts/api-server/src/routes/user.ts
+```
+
+Search for:
+
+```text
+avatarUrl
+avatar_url
+base64
+ImagePicker
+expo-image-picker
+data:image
+```
+
+Determine:
+
+* where image is selected
+* current resize/compression behavior
+* payload size
+* how `avatar_url` is persisted
+* how avatar is displayed throughout the app
+
+Do not change anything until the complete flow is mapped.
+
+---
+
+# PART 2 — CHOOSE EXISTING STORAGE
+
+Inspect whether the project already has an object/file storage provider configured.
+
+Possible existing infrastructure may include:
+
+```text
+Firebase Storage
+Supabase Storage
+S3-compatible storage
+Replit Object Storage
+Cloudinary
+```
+
+Prefer existing infrastructure.
+
+Do NOT add a second storage provider unnecessarily.
+
+If nothing suitable exists, choose the smallest production-safe provider compatible with the current Replit backend and Android app.
+
+Keep all privileged storage credentials server-side.
+
+---
+
+# PART 3 — STORAGE PATH DESIGN
+
+Use deterministic user-scoped paths.
+
+Example:
+
+```text
+avatars/<userId>/<uuid-or-version>.jpg
+```
+
+or equivalent provider convention.
+
+Do not trust a client-supplied user ID for path ownership.
+
+Backend derives:
+
+```text
+userId = req.user.userId
+```
+
+---
+
+# PART 4 — IMAGE FORMAT
+
+Prefer a standard compressed format such as:
+
+```text
+JPEG
+```
+
+or WebP if current libraries/storage architecture support it safely.
+
+Do not store arbitrary huge original files.
+
+---
+
+# PART 5 — IMAGE SIZE
+
+Before upload, resize/compress to a reasonable profile-avatar size.
+
+Suggested target:
+
+```text
+512 × 512
+```
+
+or current equivalent.
+
+Do not upload 10–20 MB camera originals for a tiny profile photo.
+
+Preserve acceptable visual quality.
+
+---
+
+# PART 6 — MOBILE PROCESSING
+
+Use existing Expo capabilities where available.
+
+Inspect whether:
+
+```text
+expo-image-manipulator
+```
+
+is already installed.
+
+If installed, use it.
+
+If not, add only if genuinely needed.
+
+Required mobile flow:
+
+```text
+Image Picker
+→ resize/crop if existing UX supports it
+→ compress
+→ upload
+```
+
+Do not add a heavy image editor.
+
+---
+
+# PART 7 — UPLOAD ARCHITECTURE
+
+Prefer:
+
+```text
+mobile
+→ authenticated backend upload endpoint
+→ object storage
+```
+
+rather than embedding privileged storage keys in the mobile app.
+
+Alternative direct-upload architecture is acceptable only if using safe signed upload URLs.
+
+Do not expose:
+
+```text
+storage secret
+admin SDK credential
+service account private key
+```
+
+to the app.
+
+---
+
+# PART 8 — AVATAR UPLOAD ENDPOINT
+
+Create or use:
+
+```text
+POST /api/user/avatar
+```
+
+or another existing canonical endpoint.
+
+Protected by:
+
+```text
+requireAuth
+```
+
+Backend must:
+
+1. identify user from JWT
+2. validate image type
+3. validate size
+4. upload to object storage
+5. obtain durable URL/path
+6. update `users.avatar_url`
+7. return authoritative updated avatar information
+
+Do not accept another user's ID.
+
+---
+
+# PART 9 — CONTENT TYPE VALIDATION
+
+Allow only image formats required by the app.
+
+Example:
+
+```text
+image/jpeg
+image/png
+image/webp
+```
+
+Reject unexpected file types.
+
+Do not permit arbitrary executable/upload content under an avatar endpoint.
+
+---
+
+# PART 10 — UPLOAD SIZE LIMIT
+
+Add an endpoint-level image-size limit.
+
+The global API body limit from FIX-022 must remain reasonable.
+
+Do not increase global body size back to 50 MB.
+
+If multipart upload is used, cap avatar size separately.
+
+Suggested post-compression ceiling:
+
+```text
+1–2 MB
+```
+
+Use a project-appropriate value and report it.
+
+---
+
+# PART 11 — DO NOT STORE BASE64
+
+After FIX-023, production avatar persistence must never write:
+
+```text
+data:image/jpeg;base64,...
+```
+
+into:
+
+```text
+users.avatar_url
+```
+
+New avatar values should be:
+
+```text
+https://...
+```
+
+or provider path/key where URL resolution happens safely.
+
+---
+
+# PART 12 — EXISTING BASE64 AVATARS
+
+Do not break existing users.
+
+Implement backward compatibility:
+
+```text
+if avatar_url starts with data:image/
+→ still render it
+```
+
+until user uploads a new avatar.
+
+Do NOT attempt mass migration unless simple and safe.
+
+Report how existing base64 rows are handled.
+
+---
+
+# PART 13 — OPTIONAL MIGRATION
+
+If there are only a few existing base64 avatars and it can be done safely:
+
+you may implement a one-time migration script.
+
+But do NOT run destructive migration automatically.
+
+Preferred FIX-023 behavior:
+
+```text
+existing base64 remains readable
+new uploads use object storage
+```
+
+---
+
+# PART 14 — OLD AVATAR CLEANUP
+
+When a user replaces a storage-backed avatar:
+
+prefer deleting the old object after the new upload succeeds.
+
+Correct sequence:
+
+```text
+upload new avatar
+→ verify success
+→ update DB
+→ delete old avatar if storage-owned
+```
+
+Do NOT delete the old avatar first.
+
+If cleanup fails:
+
+keep the new avatar working
+log cleanup failure
+do not roll back user profile
+
+---
+
+# PART 15 — STORAGE OWNERSHIP
+
+Only delete an old object if it is clearly owned by Tang Ikô avatar storage.
+
+Do not attempt to delete:
+
+```text
+external URL
+base64 data URL
+unknown provider URL
+```
+
+---
+
+# PART 16 — UPLOAD FAILURE
+
+If upload fails:
+
+```text
+keep current avatar
+show clear error
+do not update session
+do not update DB
+```
+
+Example:
+
+```text
+Could not update your profile picture. Please try again.
+```
+
+---
+
+# PART 17 — DB FAILURE AFTER UPLOAD
+
+If object upload succeeds but DB update fails:
+
+attempt to remove the newly-uploaded orphan object.
+
+Do not leave large numbers of orphan uploads if preventable.
+
+Keep old avatar/session unchanged.
+
+---
+
+# PART 18 — MOBILE SESSION UPDATE
+
+After successful upload, backend returns authoritative:
+
+```text
+avatarUrl
+```
+
+Then update:
+
+```text
+AuthContext/session
+profile screen
+```
+
+immediately.
+
+Do not require app restart.
+
+---
+
+# PART 19 — APP RESTART TEST
+
+After upload:
+
+```text
+close app
+reopen
+GET /api/user/me
+```
+
+must return the storage-backed avatar URL.
+
+Profile image must render again.
+
+PASS required.
+
+---
+
+# PART 20 — PROFILE SCREEN
+
+Preserve the existing profile UI.
+
+Do not redesign the page.
+
+Camera/edit overlay should continue working.
+
+---
+
+# PART 21 — AVATAR DISPLAY THROUGHOUT APP
+
+Search avatar usage in:
+
+```text
+contacts
+admin
+interpreter cards
+call participants
+booking screens
+emergency screens
+```
+
+Ensure both:
+
+```text
+storage URL
+legacy data URL
+```
+
+render correctly.
+
+Do not refactor unrelated screens unless avatar handling is broken there.
+
+---
+
+# PART 22 — CACHE BUSTING
+
+If replacing an avatar at the same URL/path causes stale images:
+
+use versioned object names or query/version strategy.
+
+Prefer:
+
+```text
+unique filename per upload
+```
+
+to avoid cache issues.
+
+---
+
+# PART 23 — PRIVATE VS PUBLIC STORAGE
+
+Choose the safest practical model.
+
+For avatars, public-read or signed-read may both be acceptable depending on provider.
+
+Do not expose storage write access publicly.
+
+If signed URLs expire, ensure profile rendering architecture can refresh them safely.
+
+Prefer durable read URLs if appropriate for profile avatars.
+
+---
+
+# PART 24 — SECURITY
+
+Verify:
+
+* upload requires JWT
+* user cannot overwrite another user's avatar
+* no privileged storage key in mobile
+* file type validated
+* file size validated
+* object key server-controlled
+* path traversal impossible
+* external URLs not treated as owned objects
+
+---
+
+# PART 25 — LOGGING
+
+Do not log:
+
+```text
+base64 image content
+multipart binary content
+storage credentials
+signed upload secrets
+```
+
+Log only safe metadata such as:
+
+```text
+userId
+object key
+size
+```
+
+where appropriate.
+
+---
+
+# PART 26 — DATABASE COLUMN
+
+Keep existing:
+
+```text
+users.avatar_url
+```
+
+unless there is a compelling reason to rename it.
+
+No schema migration is required if it can store a URL/path already.
+
+Do not add duplicate avatar columns.
+
+---
+
+# PART 27 — TEST A — NEW AVATAR
+
+User picks image.
+
+Expected:
+
+```text
+image compressed
+→ storage upload succeeds
+→ DB avatar_url = URL/path
+→ session updated
+→ image displays immediately
+```
+
+PASS.
+
+---
+
+# PART 28 — TEST B — REPLACE AVATAR
+
+Existing storage avatar A.
+
+Upload avatar B.
+
+Expected:
+
+```text
+B uploaded
+DB updated to B
+UI shows B
+A removed if safe
+```
+
+No broken avatar window.
+
+---
+
+# PART 29 — TEST C — UPLOAD FAILURE
+
+Force storage failure.
+
+Expected:
+
+```text
+old avatar remains
+DB unchanged
+session unchanged
+error shown
+```
+
+---
+
+# PART 30 — TEST D — DB FAILURE
+
+Simulate DB update failure after upload.
+
+Expected:
+
+```text
+new orphan object cleaned up if possible
+old avatar remains authoritative
+```
+
+---
+
+# PART 31 — TEST E — LEGACY BASE64
+
+Existing user with:
+
+```text
+avatar_url = data:image/...
+```
+
+Expected:
+
+```text
+avatar still renders
+```
+
+Then user uploads new avatar:
+
+```text
+avatar_url becomes storage URL/path
+```
+
+---
+
+# PART 32 — TEST F — WRONG FILE TYPE
+
+Attempt unsupported file.
+
+Expected:
+
+```text
+400/415
+```
+
+No object stored.
+
+---
+
+# PART 33 — TEST G — OVERSIZED FILE
+
+Attempt oversized avatar upload.
+
+Expected:
+
+```text
+413/400
+```
+
+No DB update.
+
+---
+
+# PART 34 — TEST H — OWNERSHIP
+
+User A attempts to manipulate request to target User B's avatar path.
+
+Expected:
+
+```text
+impossible / rejected
+```
+
+Only A's `users.avatar_url` can change.
+
+---
+
+# PART 35 — MOCK / BASE64 AUDIT
+
+Search production code for:
+
+```text
+data:image
+base64
+avatar_url
+```
+
+After changes:
+
+base64 may remain only for legacy render compatibility or temporary local processing.
+
+Production DB writes must use storage URLs only.
+
+---
+
+# PART 36 — DO NOT TOUCH
+
+Do not modify:
+
+```text
+LiveKit
+calls
+captions
+transcripts
+emergency matching
+booking semantics
+admin provisioning
+security architecture
+accessibility
+```
+
+except where avatar display is directly affected.
+
+---
+
+# VALIDATION
+
+Backend:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Mobile:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected all checks pass.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-023 passes only if:
+
+1. New avatars no longer persist as base64 in PostgreSQL.
+2. Real object storage is used.
+3. Upload requires authentication.
+4. Storage credentials remain server-side.
+5. File type is validated.
+6. File size is validated.
+7. Image is resized/compressed.
+8. DB stores only URL/path.
+9. Session updates from backend response.
+10. Avatar survives app restart.
+11. Existing base64 avatars remain compatible.
+12. Replacing avatar does not break existing avatar.
+13. Failed upload leaves old avatar intact.
+14. Ownership is enforced.
+15. No sensitive image/storage data is logged.
+16. TypeScript = 0 errors.
+17. Expo Doctor passes.
+18. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-023 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Previous Avatar Architecture
+
+### Storage Provider
+
+### Storage Path Strategy
+
+### Upload Endpoint
+
+### Image Processing
+
+### File Validation
+
+### Size Limit
+
+### Database Storage
+
+### Legacy Base64 Compatibility
+
+### Replace Avatar Flow
+
+### Old Object Cleanup
+
+### Upload Failure Test
+
+### DB Failure Test
+
+### Restart Test
+
+### Ownership Security
+
+### Logging Security
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies Added
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO + exact reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-024.

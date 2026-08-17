@@ -37,7 +37,11 @@ export interface UpdateProfileInput {
   fullName?: string;
   lga?: string;
   state?: string;
-  avatarUrl?: string | null;
+}
+
+/** Result returned by POST /api/user/avatar (FIX-023). */
+export interface UploadAvatarResult {
+  avatarUrl: string; // public GCS URL
 }
 
 export interface UpdateProfileResult {
@@ -182,6 +186,53 @@ export async function updateProfile(
     return res.json() as Promise<UpdateProfileResult>;
   } catch (err) {
     console.error(`[authApi] updateProfile FAILED — ${String(err)}`);
+    throw err;
+  }
+}
+
+// ─── Avatar upload ────────────────────────────────────────────────────────────
+
+/**
+ * Upload a resized avatar image to the backend via multipart/form-data.
+ *
+ * The imageUri must be a file:// URI produced by expo-image-manipulator (or
+ * expo-image-picker without base64) — NOT a data: URI.
+ *
+ * The backend requires the field name "avatar".
+ * No Content-Type header is set manually; React Native's fetch handles the
+ * multipart boundary automatically when body is FormData.
+ *
+ * Returns the confirmed public GCS URL which should be persisted in the session.
+ */
+export async function uploadAvatar(imageUri: string): Promise<UploadAvatarResult> {
+  const url = `${BASE_URL}/user/avatar`;
+  console.log(`[authApi] POST ${url} (avatar upload)`);
+
+  // FormData with the file — React Native accepts { uri, name, type }
+  const formData = new FormData();
+  formData.append('avatar', {
+    uri:  imageUri,
+    name: 'avatar.jpg',
+    type: 'image/jpeg',
+  } as unknown as Blob);
+
+  try {
+    // authedFetch: injects Authorization header but does NOT override Content-Type
+    // so the multipart boundary is set correctly by the RN runtime
+    const res = await authedFetch(url, {
+      method: 'POST',
+      body:   formData,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(
+        (body as { error?: string }).error ??
+        'Could not update your profile picture. Please try again.'
+      );
+    }
+    return res.json() as Promise<UploadAvatarResult>;
+  } catch (err) {
+    console.error(`[authApi] uploadAvatar FAILED — ${String(err)}`);
     throw err;
   }
 }

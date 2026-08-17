@@ -99,10 +99,11 @@ app.use(
 );
 
 // ── Body parsing ──────────────────────────────────────────────────────────────
-// 10 MB is enough for base64-encoded avatars (avatarUrl max 8_000_000 chars).
-// FIX-023 will move avatars to object storage, after which this can drop to 1 MB.
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ limit: "10mb", extended: true }));
+// 1 MB ceiling for JSON bodies — avatars are uploaded via multipart/form-data
+// to POST /api/user/avatar (with its own 2 MB per-file limit in multer), so
+// the global JSON limit can be kept tight.  Multipart payloads bypass express.json.
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ limit: "1mb", extended: true }));
 
 // ── Global rate limit ─────────────────────────────────────────────────────────
 // Applied after body parsing so custom keyGenerators can read req.body.

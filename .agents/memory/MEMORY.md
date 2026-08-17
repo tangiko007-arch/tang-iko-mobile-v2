@@ -2,7 +2,8 @@
 - [TangIKO Phase 3 architecture](tangiko-phase3-arch.md) — role-aware dashboard, call types, admin panel, history screen layout
 - [TangIKO DB column types](tangiko-db-types.md) — users.id and emergency_requests.id are UUID (not text); FK columns must use UUID type
 - [TangIKO booking feature](tangiko-booking-feature.md) — interpreters + bookings tables, seeded interpreters, booking API routes, mobile screen
-- [TangIKO backend config](tangiko-backend-config.md) — Express body limit 10mb (for base64 avatars); GET /api/user/me endpoint in user.ts; isAdminPhone helper in both auth.ts and user.ts
+- [TangIKO backend config](tangiko-backend-config.md) — Express body limit 1mb (avatars now via GCS); GET /api/user/me endpoint in user.ts; isAdminPhone removed
+- [TangIKO avatar storage](tangiko-avatar-storage.md) — FIX-023: GCS via Replit sidecar, POST /api/user/avatar (multer 2MB), expo-image-manipulator 512×512, no base64 in JSON
 - [TangIKO call lifecycle](tangiko-call-lifecycle.md) — DB schema, status model, and correctness rules for calls/participants/events
 - [TangIKO FCM push notifications](tangiko-fcm-push.md) — FIX-009 architecture: Firebase Admin lazy init, devices table, platform-split notification service
 - [TangIKO group calls](tangiko-group-calls.md) — FIX-010: FCM on add/remove, LiveKit kick, ParticipantListSheet, ContactPickerModal, 8s DB poll, 5+ grid
