@@ -149,6 +149,143 @@ export async function sendIncomingCallNotification(
   }
 }
 
+// ─── Emergency request notification (to eligible interpreters) ───────────────
+
+export interface EmergencyRequestPayload {
+  deviceTokens:        string[];
+  emergencyRequestId:  string;
+  requesterName:       string;
+  priority:            string;
+  lga:                 string;
+  situationPreview:    string;
+}
+
+export async function sendEmergencyRequestNotification(
+  payload: EmergencyRequestPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    const result = await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: {
+          type:               'emergency_request',
+          emergencyRequestId: payload.emergencyRequestId,
+          requesterName:      payload.requesterName,
+          priority:           payload.priority,
+          lga:                payload.lga,
+          situationPreview:   payload.situationPreview.slice(0, 120),
+        },
+        android: {
+          priority: 'high' as const,
+          notification: {
+            channelId: 'incoming_calls',
+            title:     `Emergency Request — ${payload.lga}`,
+            body:      payload.situationPreview
+              ? payload.situationPreview.slice(0, 80)
+              : `New ${payload.priority} priority request from ${payload.requesterName}`,
+            priority: 'max' as const,
+          },
+        },
+      }))
+    );
+    for (let i = 0; i < result.responses.length; i++) {
+      const r = result.responses[i];
+      if (!r.success && isDeadTokenError(r.error?.code)) {
+        await markTokenInvalid(payload.deviceTokens[i]);
+      }
+    }
+    if (result.failureCount > 0) {
+      console.warn(`[push] sendEmergencyRequestNotification: ${result.failureCount}/${payload.deviceTokens.length} failed`);
+    }
+  } catch (err) {
+    console.error('[push] sendEmergencyRequestNotification error (non-fatal):', err);
+  }
+}
+
+// ─── Emergency matched notification (to requester) ───────────────────────────
+
+export interface EmergencyMatchedPayload {
+  deviceTokens:        string[];
+  emergencyRequestId:  string;
+  callId:              string;
+  interpreterName:     string;
+}
+
+export async function sendEmergencyMatchedNotification(
+  payload: EmergencyMatchedPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: {
+          type:               'emergency_matched',
+          emergencyRequestId: payload.emergencyRequestId,
+          callId:             payload.callId,
+          interpreterName:    payload.interpreterName,
+        },
+        android: { priority: 'high' as const },
+      }))
+    );
+  } catch (err) {
+    console.error('[push] sendEmergencyMatchedNotification error (non-fatal):', err);
+  }
+}
+
+// ─── Emergency taken notification (to other interpreters) ────────────────────
+
+export interface EmergencyTakenPayload {
+  deviceTokens:        string[];
+  emergencyRequestId:  string;
+}
+
+export async function sendEmergencyTakenNotification(
+  payload: EmergencyTakenPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'emergency_taken', emergencyRequestId: payload.emergencyRequestId },
+        android: { priority: 'high' as const },
+      }))
+    );
+  } catch (err) {
+    console.error('[push] sendEmergencyTakenNotification error (non-fatal):', err);
+  }
+}
+
+// ─── Emergency cancelled notification (requester cancelled) ──────────────────
+
+export interface EmergencyCancelledPayload {
+  deviceTokens:        string[];
+  emergencyRequestId:  string;
+}
+
+export async function sendEmergencyCancelledNotification(
+  payload: EmergencyCancelledPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'emergency_cancelled', emergencyRequestId: payload.emergencyRequestId },
+        android: { priority: 'high' as const },
+      }))
+    );
+  } catch (err) {
+    console.error('[push] sendEmergencyCancelledNotification error (non-fatal):', err);
+  }
+}
+
 // ─── Call cancelled notification ──────────────────────────────────────────────
 
 export interface CallCancelledPayload {

@@ -17,7 +17,9 @@ export type PermissionResult = 'granted' | 'denied' | 'unsupported';
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
     const type = notification.request.content.data?.type as string | undefined;
-    const isCall = type === 'incoming_call' || type === 'call_cancelled';
+    const isCall = type === 'incoming_call'      || type === 'call_cancelled' ||
+                   type === 'emergency_request'  || type === 'emergency_matched' ||
+                   type === 'emergency_taken'    || type === 'emergency_cancelled';
     return {
       shouldShowAlert:  !isCall,
       shouldPlaySound:  !isCall,

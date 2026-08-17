@@ -1,0 +1,888 @@
+# TANG FIX-016 — REAL EMERGENCY INTERPRETER DISPATCH & MATCHING
+
+## OBJECTIVE
+
+Replace the current cosmetic emergency flow with a real backend-driven interpreter dispatch system.
+
+Current behavior from the audit was:
+
+```text
+Emergency request
+→ row inserted into PostgreSQL
+→ animated Searching / Matched / Connecting / En Route sequence
+```
+
+without any real interpreter being notified or matched.
+
+FIX-016 must make the flow real:
+
+```text
+User creates emergency request
+→ backend stores request
+→ backend finds eligible available interpreters
+→ backend notifies them
+→ interpreter sees real request
+→ interpreter accepts
+→ backend locks assignment
+→ requester sees matched interpreter
+→ real call is created
+→ both users join the same callId / LiveKit room
+```
+
+No fake progress states.
+
+No `SEED_REQUESTS`.
+
+No client-side manufactured matching.
+
+---
+
+# PART 1 — INSPECT CURRENT EMERGENCY ARCHITECTURE
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/golive.tsx
+artifacts/api-server/src/routes/emergency.ts
+artifacts/api-server/src/routes/calls.ts
+artifacts/api-server/src/routes/interpreters.ts
+```
+
+Also inspect the FIX-009 push notification infrastructure and any device-token tables/services.
+
+Determine what already exists for:
+
+```text
+emergency_requests
+push notifications
+available interpreters
+interpreter approval
+call creation
+call participants
+```
+
+Do not duplicate existing systems.
+
+---
+
+# PART 2 — EMERGENCY REQUEST MODEL
+
+Use the existing `emergency_requests` table if suitable.
+
+Ensure each request can represent at least:
+
+```text
+id
+requester_user_id
+latitude
+longitude
+description
+priority
+status
+matched_interpreter_id
+created_at
+matched_at
+accepted_at
+connected_at
+completed_at
+cancelled_at
+```
+
+Use existing naming conventions.
+
+Do not casually rebuild the table if additive columns are enough.
+
+---
+
+# PART 3 — REAL STATUS MODEL
+
+Use a real backend state machine.
+
+Recommended statuses:
+
+```text
+pending
+searching
+matched
+accepted
+connecting
+connected
+completed
+cancelled
+failed
+```
+
+Use existing project terminology where already defined.
+
+Do not let the mobile app advance states using timers.
+
+Every visible state must come from the backend.
+
+---
+
+# PART 4 — CREATE REQUEST
+
+`POST /api/emergency/request-interpreter`
+
+must:
+
+1. Require authentication.
+2. Derive requester identity from JWT.
+3. Validate location/description/priority.
+4. Insert the real request.
+5. Set initial status.
+6. Start interpreter matching.
+7. Return the authoritative request.
+
+Do not trust a client-supplied requester user ID.
+
+---
+
+# PART 5 — ELIGIBLE INTERPRETERS
+
+Match only real users who satisfy the current system rules:
+
+```text
+role = interpreter
+approval_status = approved
+```
+
+and are eligible/available according to existing availability logic.
+
+Do not notify:
+
+* pending interpreters
+* rejected interpreters
+* suspended interpreters if such state exists
+* ordinary users
+* admin accounts merely because they are admins
+
+---
+
+# PART 6 — AVAILABILITY
+
+Inspect whether the project already has an interpreter availability flag/status.
+
+If one exists, use it.
+
+If none exists, implement the smallest reliable availability mechanism necessary.
+
+Possible state:
+
+```text
+available
+busy
+offline
+```
+
+Do not infer availability from hardcoded seed interpreters.
+
+Do not create a huge scheduling system here.
+
+---
+
+# PART 7 — LOCATION-BASED MATCHING
+
+Emergency dispatch should use requester location if available.
+
+Prefer interpreters in the closest reasonable geographic area/LGA where current data supports it.
+
+Do not invent exact driving-distance calculations if the project stores only LGA/state and coordinates inconsistently.
+
+Use the best real data currently available.
+
+Report the matching rule clearly.
+
+Example priority:
+
+```text
+approved + available
+→ same LGA first
+→ nearby/other eligible interpreters next
+```
+
+If precise geo-distance is supported safely, use it.
+
+---
+
+# PART 8 — MULTIPLE INTERPRETER NOTIFICATION
+
+Do not notify only one interpreter and wait forever.
+
+Use a controlled batch strategy.
+
+Example:
+
+```text
+top eligible interpreters
+→ FCM emergency_request notification
+```
+
+Payload should include:
+
+```text
+type = emergency_request
+emergencyRequestId
+requesterName
+priority
+approximate location/LGA
+description preview
+```
+
+Do NOT include secrets, JWTs, LiveKit credentials, or unnecessary sensitive profile data.
+
+---
+
+# PART 9 — INTERPRETER RECEIVES REAL REQUEST
+
+The interpreter must see the actual emergency request.
+
+Do not use:
+
+```text
+SEED_REQUESTS
+```
+
+for this flow.
+
+The notification should open or refresh a real emergency-request UI backed by PostgreSQL.
+
+At minimum show:
+
+```text
+requester name
+priority
+location/LGA
+description
+request time
+Accept
+Decline
+```
+
+Use the existing interpreter dashboard design if appropriate.
+
+Do not redesign the whole dashboard in this task.
+
+---
+
+# PART 10 — INTERPRETER ACCEPT
+
+Implement/use:
+
+```text
+POST /api/emergency/:id/accept
+```
+
+Authenticated interpreter only.
+
+Backend must verify:
+
+* user is approved interpreter
+* request is still available
+* interpreter is eligible
+* request has not already been accepted by another interpreter
+
+Use an atomic DB transaction/conditional update.
+
+Only ONE interpreter may win.
+
+---
+
+# PART 11 — RACE CONDITION
+
+If interpreters B and C tap Accept simultaneously:
+
+Exactly one must succeed.
+
+Expected:
+
+```text
+B → 200 accepted
+C → 409 already assigned
+```
+
+or vice versa.
+
+Do not allow two interpreters to become assigned to one emergency request.
+
+---
+
+# PART 12 — MATCHED STATE
+
+After successful interpreter acceptance:
+
+```text
+matched_interpreter_id = interpreter user UUID
+status = accepted / matched
+accepted_at = timestamp
+```
+
+Use one consistent state progression.
+
+Requester must be able to retrieve:
+
+```text
+matched interpreter name
+request status
+```
+
+from the backend.
+
+---
+
+# PART 13 — DECLINE
+
+Interpreter may decline the individual offer without cancelling the emergency request globally.
+
+A decline should:
+
+```text
+mark offer declined / exclude interpreter
+→ continue searching other eligible interpreters
+```
+
+Do NOT set the entire emergency request to failed because one interpreter declines.
+
+Use an offer table if current architecture needs one, or another minimal persistent mechanism.
+
+---
+
+# PART 14 — REQUEST STATUS ENDPOINT
+
+Create/use:
+
+```text
+GET /api/emergency/:id
+```
+
+or:
+
+```text
+GET /api/emergency/:id/status
+```
+
+Requester and authorized matched interpreter only.
+
+Return authoritative:
+
+```text
+status
+matched interpreter
+timestamps
+callId if created
+```
+
+Do not expose another user's emergency request to unrelated users.
+
+---
+
+# PART 15 — REAL REQUESTER UI
+
+Replace the timed animation in:
+
+```text
+app/(tabs)/golive.tsx
+```
+
+with backend-driven status.
+
+Required:
+
+```text
+request submitted
+→ Searching for interpreter…
+```
+
+Then only after actual backend assignment:
+
+```text
+Interpreter matched
+```
+
+Then actual call creation:
+
+```text
+Connecting…
+```
+
+No fake "Matched" or "En Route" based on `setTimeout`.
+
+---
+
+# PART 16 — POLLING / REALTIME STATUS
+
+Use the existing notification/realtime architecture where practical.
+
+At minimum, while the requester is waiting:
+
+```text
+poll GET emergency status
+```
+
+at a reasonable interval.
+
+Do not poll excessively.
+
+If FIX-009 FCM can deliver `emergency_matched`, use that to refresh immediately.
+
+---
+
+# PART 17 — CREATE REAL CALL AFTER MATCH
+
+Once interpreter accepts:
+
+Create a real call using FIX-007 architecture.
+
+Preferred backend flow:
+
+```text
+emergency request accepted
+→ create audio/video call record
+→ requester + interpreter inserted into call_participants
+→ callId attached to emergency request
+```
+
+Do NOT create a second parallel call system.
+
+Use:
+
+```text
+calls
+call_participants
+LiveKit
+```
+
+already built.
+
+---
+
+# PART 18 — CALL TYPE
+
+Determine the intended emergency call type from the current product UI.
+
+If the current emergency flow is designed for video/interpreter access, preserve that.
+
+Do not invent a new user choice unless already present.
+
+Store the call type in the real call record.
+
+---
+
+# PART 19 — NOTIFY REQUESTER
+
+After interpreter accepts:
+
+send requester a real backend/push update such as:
+
+```text
+type = emergency_matched
+emergencyRequestId
+callId
+interpreterName
+```
+
+Requester app then verifies via API before navigating.
+
+Do not trust push payload alone.
+
+---
+
+# PART 20 — NOTIFY OTHER INTERPRETERS
+
+Once one interpreter accepts:
+
+other notified interpreters should receive:
+
+```text
+type = emergency_taken
+emergencyRequestId
+```
+
+or stop seeing the request after their next backend refresh.
+
+They must not be able to accept afterward.
+
+---
+
+# PART 21 — REQUESTER CANCEL
+
+Implement/use:
+
+```text
+POST /api/emergency/:id/cancel
+```
+
+Requester only.
+
+If still waiting:
+
+```text
+status = cancelled
+```
+
+Notify offered interpreters so the request disappears.
+
+If already connected, use the existing call lifecycle instead of pretending the emergency request never existed.
+
+---
+
+# PART 22 — NO INTERPRETER AVAILABLE
+
+If there are zero eligible interpreters:
+
+Do NOT show fake matching success.
+
+Return/maintain:
+
+```text
+searching / no_interpreter_available
+```
+
+using current status conventions.
+
+UI should say something honest such as:
+
+```text
+No interpreter is available yet. We are still searching.
+```
+
+Do not fabricate ETA.
+
+---
+
+# PART 23 — TIMEOUT
+
+If no interpreter accepts after a reasonable backend-controlled window, support:
+
+```text
+failed
+```
+
+or:
+
+```text
+unavailable
+```
+
+only if the current product requires it.
+
+Do not implement arbitrary mobile timers that change database status.
+
+If timeout infrastructure is not ready, report it instead of faking it.
+
+---
+
+# PART 24 — INTERPRETER BUSY STATE
+
+When interpreter accepts and enters the emergency call:
+
+mark them busy if availability architecture supports it.
+
+When call ends:
+
+return them to available where appropriate.
+
+Do not allow the same interpreter to accept unlimited simultaneous emergency requests accidentally.
+
+---
+
+# PART 25 — SECURITY
+
+Verify:
+
+* requester identity from JWT
+* only approved interpreters may accept
+* ordinary users cannot accept emergency requests
+* one interpreter cannot accept request assigned to another
+* unrelated user cannot read request detail
+* unrelated user cannot cancel request
+* push credentials remain backend-only
+* call token still requires call membership
+
+---
+
+# PART 26 — DATABASE EVENTS / AUDIT
+
+Persist meaningful emergency lifecycle timestamps/state.
+
+If an event table already exists, use it.
+
+Otherwise avoid creating excessive complexity.
+
+Admin should later be able to see operational metadata such as:
+
+```text
+request created
+matched
+accepted
+connected
+completed
+cancelled
+failed
+```
+
+Do NOT expose transcript content as part of emergency operational metadata.
+
+---
+
+# PART 27 — REMOVE COSMETIC PROGRESS
+
+Search `golive.tsx` for:
+
+```text
+setTimeout
+setInterval
+Searching
+Matched
+Connecting
+En Route
+```
+
+that artificially advances the flow.
+
+Remove production fake progression.
+
+UI state must follow API data.
+
+---
+
+# PART 28 — TEST A — SUCCESSFUL DISPATCH
+
+Use requester A and approved interpreter B.
+
+```text
+A submits emergency
+→ DB request created
+→ B receives push
+→ B sees real request
+→ B accepts
+→ DB matched_interpreter_id = B
+→ real callId created
+→ A receives matched update
+→ A+B join same LiveKit call
+```
+
+PASS.
+
+---
+
+# PART 29 — TEST B — TWO INTERPRETERS RACE
+
+Use B and C.
+
+Both receive same request.
+
+Both press Accept nearly simultaneously.
+
+Expected:
+
+```text
+one succeeds
+one gets already assigned
+```
+
+DB has only one matched interpreter.
+
+---
+
+# PART 30 — TEST C — DECLINE THEN ACCEPT
+
+```text
+B declines
+→ request remains searching
+C accepts
+→ C becomes matched interpreter
+```
+
+PASS.
+
+---
+
+# PART 31 — TEST D — REQUESTER CANCEL
+
+```text
+A submits
+B receives notification
+A cancels before acceptance
+→ request cancelled
+→ B cannot accept afterward
+```
+
+PASS.
+
+---
+
+# PART 32 — TEST E — NO AVAILABLE INTERPRETER
+
+Set no eligible interpreters.
+
+Requester submits.
+
+Expected:
+
+```text
+real searching/unavailable state
+no fake matched state
+no call created
+```
+
+PASS.
+
+---
+
+# PART 33 — INTERPRETER DASHBOARD BOUNDARY
+
+FIX-017 will fully replace the existing `SEED_REQUESTS` interpreter dashboard.
+
+In FIX-016, wire only what is necessary for a real emergency request to be received/accepted.
+
+Do NOT do a full dashboard redesign.
+
+---
+
+# PART 34 — DO NOT TOUCH
+
+Do not modify:
+
+* transcript privacy
+* call history
+* booking system
+* admin dashboard
+* profile
+* avatar storage
+* migration architecture overhaul
+* accessibility overhaul
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+for mobile.
+
+Run API-server TypeScript.
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+or current equivalent.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-016 passes only if:
+
+1. Emergency requests persist in PostgreSQL.
+2. No fake timed status progression remains.
+3. Only real approved interpreters are eligible.
+4. Real FCM notifications are sent.
+5. Interpreter sees real request.
+6. Interpreter can accept.
+7. Only one interpreter can win.
+8. Decline does not kill request globally.
+9. Requester sees real matched status.
+10. Real callId is created.
+11. Requester and interpreter join the same call architecture.
+12. Requester can cancel.
+13. No-availability case is truthful.
+14. Security is enforced server-side.
+15. TypeScript = 0 errors.
+16. Expo Doctor passes.
+17. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-016 RESULT
+
+### Status
+
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### Previous Emergency Behaviour
+
+### Database Model
+
+### Status Model
+
+### Matching Rule
+
+### Interpreter Eligibility
+
+### FCM Dispatch
+
+### Interpreter Accept Flow
+
+### Race-Condition Test
+
+### Decline Flow
+
+### Requester Status Flow
+
+### Real Call Creation
+
+### Requester Cancel Test
+
+### No-Interpreter Test
+
+### Security Tests
+
+### Mock/Fake Progress
+
+Confirm removed from production.
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / exact list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO with reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-017.

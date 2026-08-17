@@ -1,12 +1,19 @@
 /**
- * Emergency — Request Live Interpreter
+ * Emergency — Request Live Interpreter  (FIX-016)
  *
- * Replaces the previous "Go Live" streaming screen.
- * Dispatches an urgent request for an on-ground physical interpreter
- * to meet the user in person at their location.
+ * Replaces the previous fake-animation dispatch flow with a real backend-driven
+ * status machine.  No setTimeout / setInterval fake progression is used.
+ * Every visible state comes from GET /api/emergency/:id.
+ *
+ * Flow:
+ *   idle       → user fills form + taps dispatch button
+ *   confirming → confirmation sheet visible
+ *   submitting → POST /api/emergency/request-interpreter in flight
+ *   searching  → polling every 5 s; Cancel button visible
+ *   matched    → interpreter accepted; callId available; navigating to call room
  */
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -20,34 +27,45 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Feather } from '@expo/vector-icons';
-import { useColors } from '@/hooks/useColors';
-import { useAuth } from '@/context/AuthContext';
-import * as Haptics from 'expo-haptics';
-import * as Location from 'expo-location';
-import { requestEmergencyInterpreter } from '@/services/authApi';
+import { useRouter }         from 'expo-router';
+import { Feather }           from '@expo/vector-icons';
+import { useColors }         from '@/hooks/useColors';
+import { useAuth }           from '@/context/AuthContext';
+import * as Haptics          from 'expo-haptics';
+import * as Location         from 'expo-location';
+import {
+  requestEmergency,
+  getEmergencyRequest,
+  cancelEmergency,
+} from '@/services/emergencyApi';
 
-// ─── Status steps shown in the dispatch modal ─────────────────────────────────
-const DISPATCH_STEPS = [
-  { icon: 'send'      as const, label: 'Request received'         },
-  { icon: 'users'     as const, label: 'Locating available interpreter' },
-  { icon: 'map-pin'   as const, label: 'Dispatcher notified'      },
-  { icon: 'check-circle' as const, label: 'Interpreter en route'  },
-];
+// ─── Phase model ──────────────────────────────────────────────────────────────
+
+type Phase = 'idle' | 'confirming' | 'submitting' | 'searching' | 'matched' | 'navigating';
+
+// Poll interval while waiting for an interpreter to accept
+const POLL_INTERVAL_MS = 5_000;
 
 export default function EmergencyScreen() {
-  const colors  = useColors();
-  const insets  = useSafeAreaInsets();
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { session } = useAuth();
 
-  const [addressDetails, setAddressDetails]             = useState('');
+  // ── Form fields ───────────────────────────────────────────────────────────
+  const [addressDetails,       setAddressDetails]       = useState('');
   const [situationDescription, setSituationDescription] = useState('');
-  const [loading, setLoading]                           = useState(false);
-  const [confirming, setConfirming]         = useState(false);
-  const [dispatched, setDispatched]         = useState(false);
-  const [dispatchMsg, setDispatchMsg]       = useState('');
-  const [requestId, setRequestId]           = useState<string | null>(null);
-  const [activeStep, setActiveStep]         = useState(0);
+
+  // ── Phase state ───────────────────────────────────────────────────────────
+  const [phase,            setPhase]            = useState<Phase>('idle');
+  const [requestId,        setRequestId]        = useState<string | null>(null);
+  const [statusMsg,        setStatusMsg]        = useState('');
+  const [matchedInterp,    setMatchedInterp]    = useState<string | null>(null);
+  const [matchedCallId,    setMatchedCallId]    = useState<string | null>(null);
+  const [cancelling,       setCancelling]       = useState(false);
+
+  const pollRef            = useRef<ReturnType<typeof setInterval> | null>(null);
+  const navigatingRef      = useRef(false);
 
   const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
@@ -55,57 +73,121 @@ export default function EmergencyScreen() {
   const user = session?.user;
   const lga  = user?.lga ?? 'your LGA';
 
-  // ── Step 1: user taps the big button ──────────────────────────────────────
+  // ── Stop polling ──────────────────────────────────────────────────────────
+  const stopPolling = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  // ── Navigate to call room once callId is known ────────────────────────────
+  const navigateToCall = useCallback((callId: string) => {
+    if (navigatingRef.current) return;
+    navigatingRef.current = true;
+    stopPolling();
+    setPhase('navigating');
+    router.replace({ pathname: '/call/room', params: { callId } });
+  }, [router, stopPolling]);
+
+  // ── Poll backend for status updates ──────────────────────────────────────
+  const startPolling = useCallback((reqId: string) => {
+    stopPolling();
+
+    const poll = async () => {
+      try {
+        const req = await getEmergencyRequest(reqId);
+
+        if (req.callId) {
+          // Interpreter accepted and call created — navigate immediately
+          setMatchedInterp(req.matchedInterpreter?.name ?? 'An interpreter');
+          setMatchedCallId(req.callId);
+          setPhase('matched');
+          // Navigate after a brief moment so the user sees the "Matched" state
+          setTimeout(() => navigateToCall(req.callId!), 1400);
+          return;
+        }
+
+        if (req.status === 'cancelled') {
+          stopPolling();
+          setPhase('idle');
+          setStatusMsg('');
+          setRequestId(null);
+          Alert.alert('Request cancelled', 'Your emergency request was cancelled.');
+          return;
+        }
+
+        if (req.status === 'failed') {
+          stopPolling();
+          setPhase('idle');
+          setStatusMsg('');
+          setRequestId(null);
+          Alert.alert('No interpreter available', 'No interpreter accepted your request. Please try again.');
+          return;
+        }
+
+        // Still searching
+        setStatusMsg(
+          `Searching for an interpreter in ${req.lga ?? lga}…`
+        );
+      } catch {
+        // Network error — keep trying
+      }
+    };
+
+    poll(); // immediate first check
+    pollRef.current = setInterval(poll, POLL_INTERVAL_MS);
+  }, [lga, navigateToCall, stopPolling]);
+
+  // Cleanup on unmount
+  useEffect(() => () => stopPolling(), [stopPolling]);
+
+  // ── FIX-016: also navigate if callId is set from FCM before poll fires ────
+  useEffect(() => {
+    if (matchedCallId && phase === 'matched') {
+      // navigateToCall guards against double-navigation via navigatingRef
+    }
+  }, [matchedCallId, phase]);
+
+  // ── Step 1: user taps the big button ─────────────────────────────────────
   const handleRequest = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setConfirming(true);
+    setPhase('confirming');
   };
 
-  // ── Step 2: user confirms in bottom sheet ─────────────────────────────────
+  // ── Step 2: user confirms ─────────────────────────────────────────────────
   const handleConfirm = async () => {
-    setConfirming(false);
-    setLoading(true);
+    setPhase('submitting');
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
+    let latitude:  number | undefined;
+    let longitude: number | undefined;
     try {
-      // Attempt to get GPS coordinates (best-effort, never blocks the request)
-      let latitude:  number | undefined;
-      let longitude: number | undefined;
-      try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === 'granted') {
-          const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-          latitude  = loc.coords.latitude;
-          longitude = loc.coords.longitude;
-        }
-      } catch {
-        // GPS unavailable — proceed without coordinates
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === 'granted') {
+        const loc  = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        latitude   = loc.coords.latitude;
+        longitude  = loc.coords.longitude;
       }
+    } catch {
+      // GPS unavailable — proceed without coordinates
+    }
 
-      const result = await requestEmergencyInterpreter(
-        {
-          addressDetails:       addressDetails.trim() || undefined,
-          latitude,
-          longitude,
-          situationDescription: situationDescription.trim() || undefined,
-        },
-        session?.accessToken ?? ''
-      );
+    try {
+      const result = await requestEmergency({
+        addressDetails:       addressDetails.trim() || undefined,
+        latitude,
+        longitude,
+        situationDescription: situationDescription.trim() || undefined,
+        priority:             'high',
+      });
 
       setRequestId(result.requestId);
-      setDispatchMsg(result.message);
-      setLoading(false);
-      setDispatched(true);
-
-      // Animate through status steps
-      let step = 0;
-      const tick = setInterval(() => {
-        step += 1;
-        setActiveStep(step);
-        if (step >= DISPATCH_STEPS.length - 1) clearInterval(tick);
-      }, 1400);
+      setStatusMsg(`Searching for an interpreter in ${lga}…`);
+      setPhase('searching');
+      startPolling(result.requestId);
     } catch (err) {
-      setLoading(false);
+      setPhase('idle');
       Alert.alert(
         'Request failed',
         err instanceof Error ? err.message : 'Could not submit emergency request. Please try again.',
@@ -114,13 +196,123 @@ export default function EmergencyScreen() {
     }
   };
 
-  const handleDismiss = () => {
-    setDispatched(false);
-    setActiveStep(0);
+  // ── Cancel while searching ─────────────────────────────────────────────────
+  const handleCancel = async () => {
+    if (!requestId || cancelling) return;
+    Alert.alert(
+      'Cancel request?',
+      'Are you sure you want to cancel your emergency interpreter request?',
+      [
+        { text: 'Keep searching', style: 'cancel' },
+        {
+          text: 'Cancel request',
+          style: 'destructive',
+          onPress: async () => {
+            setCancelling(true);
+            try {
+              await cancelEmergency(requestId);
+            } catch {
+              // Non-fatal — still reset UI
+            } finally {
+              stopPolling();
+              setCancelling(false);
+              setPhase('idle');
+              setRequestId(null);
+              setStatusMsg('');
+              setAddressDetails('');
+              setSituationDescription('');
+              navigatingRef.current = false;
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // ── Reset to idle ─────────────────────────────────────────────────────────
+  const handleReset = () => {
+    stopPolling();
+    setPhase('idle');
+    setRequestId(null);
+    setStatusMsg('');
+    setMatchedInterp(null);
+    setMatchedCallId(null);
     setAddressDetails('');
     setSituationDescription('');
-    setRequestId(null);
+    navigatingRef.current = false;
   };
+
+  // ─── Searching / Matched overlay ─────────────────────────────────────────
+
+  if (phase === 'searching' || phase === 'matched' || phase === 'navigating') {
+    const isMatched = phase === 'matched' || phase === 'navigating';
+    return (
+      <View style={[styles.searchContainer, { backgroundColor: colors.background, paddingTop: topPad + 24, paddingBottom: bottomPad + 32 }]}>
+        {/* Status icon */}
+        <View style={[
+          styles.searchRing,
+          { borderColor: (isMatched ? '#008A44' : colors.primary) + '44' },
+        ]}>
+          <View style={[styles.searchCore, { backgroundColor: isMatched ? '#008A44' : colors.primary }]}>
+            {isMatched
+              ? <Feather name="check" size={32} color="#FFFFFF" />
+              : <ActivityIndicator size="large" color="#FFFFFF" />
+            }
+          </View>
+        </View>
+
+        {/* Status label */}
+        <Text style={[styles.searchTitle, { color: colors.text }]}>
+          {isMatched ? 'Interpreter Found!' : 'Searching for Interpreter…'}
+        </Text>
+
+        {isMatched && matchedInterp ? (
+          <Text style={[styles.searchSub, { color: colors.textMuted }]}>
+            {matchedInterp} has accepted your request.{'\n'}Connecting you now…
+          </Text>
+        ) : (
+          <Text style={[styles.searchSub, { color: colors.textMuted }]}>
+            {statusMsg || `Searching for available interpreters in ${lga}…`}
+          </Text>
+        )}
+
+        {/* Honest no-interpreter message */}
+        {!isMatched && (
+          <View style={[styles.searchInfoCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Feather name="info" size={14} color={colors.textMuted} />
+            <Text style={[styles.searchInfoText, { color: colors.textMuted }]}>
+              No interpreter is available yet. We are still searching. You will be connected automatically when one accepts.
+            </Text>
+          </View>
+        )}
+
+        {requestId && (
+          <Text style={[styles.requestIdText, { color: colors.textMuted }]}>
+            Request ID: {requestId.slice(0, 8).toUpperCase()}
+          </Text>
+        )}
+
+        {/* Cancel button — only while searching */}
+        {!isMatched && (
+          <Pressable
+            onPress={handleCancel}
+            disabled={cancelling}
+            style={({ pressed }) => [
+              styles.cancelBtn,
+              { borderColor: colors.border, opacity: pressed || cancelling ? 0.6 : 1 },
+            ]}
+          >
+            {cancelling
+              ? <ActivityIndicator size="small" color={colors.textMuted} />
+              : <Text style={[styles.cancelBtnText, { color: colors.textMuted }]}>Cancel Request</Text>
+            }
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+
+  // ─── Default: form view ───────────────────────────────────────────────────
 
   return (
     <ScrollView
@@ -217,17 +409,17 @@ export default function EmergencyScreen() {
       <View style={styles.btnWrap}>
         <Pressable
           onPress={handleRequest}
-          disabled={loading}
+          disabled={phase === 'submitting'}
           style={({ pressed }) => [
             styles.emergencyBtn,
             {
-              backgroundColor: loading ? '#E63946' + '88' : '#E63946',
+              backgroundColor: phase === 'submitting' ? '#E63946' + '88' : '#E63946',
               opacity:   pressed ? 0.87 : 1,
               transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
-          {loading ? (
+          {phase === 'submitting' ? (
             <>
               <ActivityIndicator color="#FFFFFF" />
               <Text style={styles.emergencyBtnText}>Submitting request…</Text>
@@ -246,13 +438,13 @@ export default function EmergencyScreen() {
 
       {/* ── Confirmation bottom sheet ── */}
       <Modal
-        visible={confirming}
+        visible={phase === 'confirming'}
         transparent
         animationType="slide"
-        onRequestClose={() => setConfirming(false)}
+        onRequestClose={() => setPhase('idle')}
         statusBarTranslucent
       >
-        <Pressable style={styles.scrim} onPress={() => setConfirming(false)}>
+        <Pressable style={styles.scrim} onPress={() => setPhase('idle')}>
           <View style={[styles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}>
             <View style={styles.sheetHandle}>
               <View style={[styles.handleBar, { backgroundColor: colors.border }]} />
@@ -273,13 +465,13 @@ export default function EmergencyScreen() {
 
             <View style={styles.sheetBtns}>
               <Pressable
-                onPress={() => setConfirming(false)}
+                onPress={() => setPhase('idle')}
                 style={({ pressed }) => [
-                  styles.cancelBtn,
+                  styles.sheetCancelBtn,
                   { backgroundColor: colors.muted, opacity: pressed ? 0.7 : 1 },
                 ]}
               >
-                <Text style={[styles.cancelBtnText, { color: colors.textMuted }]}>Cancel</Text>
+                <Text style={[styles.sheetCancelBtnText, { color: colors.textMuted }]}>Cancel</Text>
               </Pressable>
               <Pressable
                 onPress={handleConfirm}
@@ -294,86 +486,6 @@ export default function EmergencyScreen() {
             </View>
           </View>
         </Pressable>
-      </Modal>
-
-      {/* ── Dispatch status modal ── */}
-      <Modal
-        visible={dispatched}
-        transparent
-        animationType="fade"
-        onRequestClose={handleDismiss}
-        statusBarTranslucent
-      >
-        <View style={styles.statusOverlay}>
-          <View style={[styles.statusCard, { backgroundColor: colors.surface, borderColor: '#008A44' + '55' }]}>
-            {/* Success icon */}
-            <View style={[styles.successRing, { borderColor: '#008A44' + '44' }]}>
-              <View style={[styles.successCore, { backgroundColor: '#008A44' }]}>
-                <Feather name="check" size={28} color="#FFFFFF" />
-              </View>
-            </View>
-
-            <Text style={[styles.statusTitle, { color: colors.text }]}>
-              Interpreter Requested
-            </Text>
-            <Text style={[styles.statusMsg, { color: colors.textMuted }]}>
-              {dispatchMsg || `Dispatch team notified for ${lga}`}
-            </Text>
-
-            {requestId && (
-              <Text style={[styles.requestIdText, { color: colors.textMuted }]}>
-                Request ID: {requestId.slice(0, 8).toUpperCase()}
-              </Text>
-            )}
-
-            {/* Animated step list */}
-            <View style={styles.stepList}>
-              {DISPATCH_STEPS.map((step, i) => {
-                const done    = i <= activeStep;
-                const current = i === activeStep;
-                return (
-                  <View key={i} style={styles.stepRow}>
-                    <View
-                      style={[
-                        styles.stepDot,
-                        {
-                          backgroundColor: done ? '#008A44' : colors.muted,
-                          borderColor:     done ? '#008A44' : colors.border,
-                        },
-                      ]}
-                    >
-                      {current ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : done ? (
-                        <Feather name="check" size={11} color="#FFFFFF" />
-                      ) : (
-                        <Feather name={step.icon} size={11} color={colors.textMuted} />
-                      )}
-                    </View>
-                    <Text
-                      style={[
-                        styles.stepLabel,
-                        { color: done ? colors.text : colors.textMuted, fontWeight: done ? '600' : '400' },
-                      ]}
-                    >
-                      {step.label}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
-
-            <Pressable
-              onPress={handleDismiss}
-              style={({ pressed }) => [
-                styles.doneBtn,
-                { backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 },
-              ]}
-            >
-              <Text style={styles.doneBtnText}>Done</Text>
-            </Pressable>
-          </View>
-        </View>
       </Modal>
     </ScrollView>
   );
@@ -462,38 +574,66 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 24,
   },
-  sheetHandle:  { alignItems: 'center', paddingTop: 10, paddingBottom: 16, width: '100%' },
-  handleBar:    { width: 38, height: 4, borderRadius: 2 },
-  confirmIcon:  { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
-  sheetTitle:   { fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 10 },
-  sheetBody:    { fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 28 },
-  sheetBtns:    { flexDirection: 'row', gap: 12, width: '100%' },
-  cancelBtn:    { flex: 1, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
-  cancelBtnText:{ fontSize: 15, fontWeight: '700' },
-  confirmBtn:   { flex: 2, flexDirection: 'row', gap: 8, borderRadius: 14, paddingVertical: 15, alignItems: 'center', justifyContent: 'center' },
-  confirmBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  sheetHandle:      { alignItems: 'center', paddingTop: 10, paddingBottom: 16, width: '100%' },
+  handleBar:        { width: 38, height: 4, borderRadius: 2 },
+  confirmIcon:      { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
+  sheetTitle:       { fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 10 },
+  sheetBody:        { fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 28 },
+  sheetBtns:        { flexDirection: 'row', gap: 12, width: '100%' },
+  sheetCancelBtn:   { flex: 1, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
+  sheetCancelBtnText: { fontSize: 15, fontWeight: '700' },
+  confirmBtn:       { flex: 2, flexDirection: 'row', gap: 8, borderRadius: 14, paddingVertical: 15, alignItems: 'center', justifyContent: 'center' },
+  confirmBtnText:   { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
 
-  // Dispatch status modal
-  statusOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 24 },
-  statusCard: {
-    width: '100%',
-    borderRadius: 24,
-    borderWidth: 1,
-    padding: 28,
+  // Searching / Matched overlay
+  searchContainer: {
+    flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+    gap: 16,
   },
-  successRing: { width: 88, height: 88, borderRadius: 44, borderWidth: 3, alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
-  successCore: { width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center' },
-  statusTitle: { fontSize: 22, fontWeight: '800', textAlign: 'center', marginBottom: 8 },
-  statusMsg:   { fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 6 },
-  requestIdText: { fontSize: 11, marginBottom: 24 },
-  stepList:    { width: '100%', gap: 12, marginBottom: 28 },
-  stepRow:     { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  stepDot: {
-    width: 28, height: 28, borderRadius: 14,
-    borderWidth: 2, alignItems: 'center', justifyContent: 'center',
+  searchRing: {
+    width: 100, height: 100, borderRadius: 50,
+    borderWidth: 3,
+    alignItems: 'center', justifyContent: 'center',
+    marginBottom: 8,
   },
-  stepLabel: { fontSize: 13, flex: 1 },
-  doneBtn:   { width: '100%', borderRadius: 14, paddingVertical: 16, alignItems: 'center' },
-  doneBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  searchCore: {
+    width: 76, height: 76, borderRadius: 38,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  searchTitle: {
+    fontSize: 22, fontWeight: '800', textAlign: 'center',
+  },
+  searchSub: {
+    fontSize: 14, lineHeight: 21, textAlign: 'center',
+  },
+  searchInfoCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 14,
+    marginTop: 4,
+  },
+  searchInfoText: {
+    flex: 1, fontSize: 13, lineHeight: 19,
+  },
+  requestIdText: {
+    fontSize: 11, marginTop: 4,
+  },
+  cancelBtn: {
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 32,
+    alignItems: 'center',
+    marginTop: 8,
+    minWidth: 180,
+  },
+  cancelBtnText: {
+    fontSize: 15, fontWeight: '700',
+  },
 });

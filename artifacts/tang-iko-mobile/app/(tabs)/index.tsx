@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -15,12 +15,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
+import {
+  getMyEmergencyOffers,
+  acceptEmergency,
+  declineEmergency,
+  updateAvailability,
+} from '@/services/emergencyApi';
+import type { EmergencyRequest } from '@/services/emergencyApi';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { PreCallModal } from '@/components/PreCallModal';
 import { InterpreterCallCard } from '@/components/InterpreterCallCard';
 import { StarRating } from '@/components/StarRating';
-import { CALL_CATEGORIES, CallRequest, PreCallContext } from '@/types/callTypes';
+import { CALL_CATEGORIES, CallCategory, CallRequest, PreCallContext } from '@/types/callTypes';
 import { MOCK_CALL_HISTORY } from '@/data/mockCallHistory';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -39,40 +46,25 @@ const ROLE_COLORS: Record<string, string> = {
   hearing_user: '#14B8A6',
 };
 
-// Seeded requests for interpreter demo
-const SEED_REQUESTS: CallRequest[] = [
-  {
-    id: 'r1',
-    patientName: 'Anamde Udo',
-    patientRole: 'Patient / Deaf User',
-    category: 'medical',
-    notes:
-      'Cardiology appointment with Dr. Ededet Ekpo. Patient has questions about echocardiogram results.',
-    vocabulary: ['echocardiogram', 'arrhythmia', 'cardiology', 'Dr. Ededet Ekpo'],
-    requestedAt: new Date(Date.now() - 90_000).toISOString(),
-    urgency: 'high',
-  },
-  {
-    id: 'r2',
-    patientName: 'Uduak-Obong Ekong',
-    patientRole: 'Family Member',
-    category: 'legal',
-    notes: 'Immigration hearing — client needs NSL interpretation for tribunal proceedings.',
-    vocabulary: ['immigration', 'tribunal', 'solicitor', 'hearing'],
-    requestedAt: new Date(Date.now() - 240_000).toISOString(),
-    urgency: 'normal',
-  },
-  {
-    id: 'r3',
-    patientName: 'Emem Udoh',
-    patientRole: 'Patient / Deaf User',
-    category: 'emergency',
-    notes: 'Emergency room — patient arrived with chest pain, requires urgent interpretation.',
-    vocabulary: ['chest pain', 'triage', 'ECG', 'oxygen saturation'],
-    requestedAt: new Date(Date.now() - 30_000).toISOString(),
-    urgency: 'emergency',
-  },
-];
+// FIX-016: SEED_REQUESTS removed — real requests come from GET /api/emergency/my-offers
+
+/** Map a real EmergencyRequest from the backend to the CallRequest shape used by InterpreterCallCard */
+function mapEmergencyToCallRequest(er: EmergencyRequest): CallRequest {
+  const notes = [er.situationDescription, er.addressDetails].filter(Boolean).join('\n\n') ||
+    'Emergency dispatch request — no description provided';
+  return {
+    id:          er.id,
+    patientName: er.requesterName ?? er.requesterPhone,
+    patientRole: 'Emergency Requester',
+    category:    'emergency' as CallCategory,
+    notes,
+    vocabulary:  er.lga ? [`${er.lga} LGA`] : [],
+    requestedAt: er.createdAt,
+    urgency:     er.priority === 'emergency' ? 'emergency'
+               : er.priority === 'high'      ? 'high'
+               : 'normal',
+  };
+}
 
 // ─── Interpreter Dashboard ────────────────────────────────────────────────────
 
@@ -82,28 +74,63 @@ function InterpreterDashboard() {
   const router = useRouter();
   const { session } = useAuth();
   const [available, setAvailable] = useState(true);
-  const [requests, setRequests] = useState<CallRequest[]>(SEED_REQUESTS);
+  const [requests, setRequests] = useState<CallRequest[]>([]);
+  const [loadingOffers, setLoadingOffers] = useState(false);
 
   const user = session?.user;
   const roleColor = ROLE_COLORS.interpreter;
   const initial = (user?.fullName ?? user?.phone ?? 'I').charAt(0).toUpperCase();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
-  const handleAccept = (id: string) => {
-    const req = requests.find((r) => r.id === id);
-    router.push({
-      pathname: '/call/room',
-      params: {
-        roomName:        `tangiko_${id}`,
-        category:        req?.category ?? 'medical',
-        participantName: user?.fullName ?? user?.phone ?? 'Interpreter',
-      },
-    });
-  };
+  // FIX-016: fetch real pending emergency offers from backend
+  const fetchOffers = useCallback(async () => {
+    try {
+      setLoadingOffers(true);
+      const offers = await getMyEmergencyOffers();
+      setRequests(offers.map(mapEmergencyToCallRequest));
+    } catch {
+      // Non-fatal — empty list is safe to show
+    } finally {
+      setLoadingOffers(false);
+    }
+  }, []);
 
-  const handleDecline = (id: string) => {
-    setRequests((prev) => prev.filter((r) => r.id !== id));
-  };
+  useEffect(() => {
+    fetchOffers();
+    // Poll every 10 s so newly arriving FCM emergency_request notifications
+    // that wake the dashboard are picked up quickly.
+    const interval = setInterval(fetchOffers, 10_000);
+    return () => clearInterval(interval);
+  }, [fetchOffers]);
+
+  // FIX-016: real accept — calls backend, gets callId, navigates to call room
+  const handleAccept = useCallback(async (id: string) => {
+    try {
+      const { callId } = await acceptEmergency(id);
+      // Remove the accepted request from the list immediately (optimistic)
+      setRequests((prev) => prev.filter((r) => r.id !== id));
+      router.push({ pathname: '/call/room', params: { callId } });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not accept request';
+      // If already taken by another interpreter — silently refresh
+      if (msg.includes('already assigned') || msg.includes('HTTP 409')) {
+        setRequests((prev) => prev.filter((r) => r.id !== id));
+        Alert.alert('Request taken', 'Another interpreter just accepted this request.');
+      } else {
+        Alert.alert('Could not accept', msg);
+      }
+    }
+  }, [router]);
+
+  // FIX-016: real decline — backend marks offer declined; request stays searching
+  const handleDecline = useCallback(async (id: string) => {
+    setRequests((prev) => prev.filter((r) => r.id !== id)); // optimistic remove
+    try {
+      await declineEmergency(id);
+    } catch {
+      // Non-fatal — the offer was already declined or expired
+    }
+  }, []);
 
   return (
     <ScrollView
@@ -139,6 +166,8 @@ function InterpreterDashboard() {
             onValueChange={(v) => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               setAvailable(v);
+              // FIX-016: persist availability to backend (fire-and-forget)
+              updateAvailability(v ? 'available' : 'offline').catch(() => {});
             }}
             trackColor={{ false: colors.muted, true: colors.primary }}
             thumbColor="#FFFFFF"

@@ -227,6 +227,15 @@ function NotificationGate() {
           router.back();
         }
       }
+
+      // FIX-016 — Emergency dispatch notification handlers
+      if (data.type === 'emergency_matched' && data.callId) {
+        // Requester: interpreter accepted — navigate directly to call room.
+        // golive.tsx polling is a fallback; FCM gets here faster.
+        router.push({ pathname: '/call/room', params: { callId: data.callId } });
+      }
+      // emergency_request / emergency_taken / emergency_cancelled:
+      // Interpreter dashboard polls every 10 s — no explicit navigation needed.
     });
     return () => sub.remove();
   }, []);
@@ -238,6 +247,10 @@ function NotificationGate() {
         if (shownCallId.current === data.callId) return;
         shownCallId.current = data.callId;
         router.push({ pathname: '/incoming-call', params: { callId: data.callId } });
+      }
+      // FIX-016: tapping an emergency_matched notification opens the call room
+      if (data.type === 'emergency_matched' && data.callId) {
+        router.push({ pathname: '/call/room', params: { callId: data.callId } });
       }
     });
     return () => sub.remove();
