@@ -557,6 +557,52 @@ router.post('/:id/decline', requireAuth, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/fail  —  mark a call as failed (e.g. LiveKit connection error)
+// Only valid when the call has not yet reached a final state.
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/fail', requireAuth, async (req, res) => {
+  const { id: callId } = req.params as Record<string, string>;
+  const userId = req.user!.userId;
+
+  const { rows: callRows } = await pool.query(
+    'SELECT id, status FROM calls WHERE id = $1', [callId]
+  );
+  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
+  const call = callRows[0];
+
+  // Do not overwrite an already final state — return 409 (idempotent-safe)
+  const FINAL_STATUSES = ['completed', 'declined', 'cancelled', 'failed'];
+  if (FINAL_STATUSES.includes(call.status)) {
+    res.status(409).json({ error: 'Call is already in a final state' });
+    return;
+  }
+
+  // Must be a participant in the call
+  const { rows: partRows } = await pool.query(
+    'SELECT id FROM call_participants WHERE call_id = $1 AND user_id = $2',
+    [callId, userId]
+  );
+  if (!partRows.length) {
+    res.status(403).json({ error: 'Forbidden — not a participant in this call' });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE calls SET status = 'failed', ended_at = NOW(), ended_by = $2 WHERE id = $1`,
+    [callId, userId]
+  );
+  // Mark all still-pending participants as left
+  await pool.query(
+    `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
+     WHERE call_id = $1 AND participant_status IN ('invited', 'ringing', 'accepted', 'joined')`,
+    [callId]
+  );
+  await insertEvent(pool, callId, userId, 'call_failed');
+  res.json({ ok: true });
+});
+
 // POST /api/calls/:id/cancel  —  creator cancels before first acceptance
 // ─────────────────────────────────────────────────────────────────────────────
 

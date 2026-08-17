@@ -23,4 +23,5 @@ export {
   registerPushToken,
   addIncomingCallListener,
   addNotificationResponseListener,
+  dismissCallNotification,
 } from './notificationService.native';

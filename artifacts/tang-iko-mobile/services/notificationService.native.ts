@@ -74,6 +74,25 @@ export async function registerPushToken(): Promise<string | null> {
   }
 }
 
+// ─── Call notification dismissal (FIX-015) ───────────────────────────────────
+
+/**
+ * Dismiss any presented system notification whose data.callId matches `callId`.
+ * Called when the call reaches a terminal state (cancelled / declined / completed / failed)
+ * so stale incoming-call notifications don't linger in the notification shade.
+ */
+export async function dismissCallNotification(callId: string): Promise<void> {
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    const matches = presented.filter(
+      (n) => (n.request.content.data as Record<string, unknown> | undefined)?.callId === callId
+    );
+    await Promise.all(matches.map((n) => Notifications.dismissNotificationAsync(n.request.identifier)));
+  } catch (e) {
+    console.warn('[notificationService] dismissCallNotification error:', e);
+  }
+}
+
 // ─── Listener helpers (used by NotificationGate in _layout.tsx) ──────────────
 
 export type NotificationSubscription = { remove(): void };

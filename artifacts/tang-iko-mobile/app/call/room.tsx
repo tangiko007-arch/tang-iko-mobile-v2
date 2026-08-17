@@ -55,8 +55,10 @@ import {
   getCall,
   addParticipant,
   removeParticipant,
-  endCall as apiEndCall,
-  leaveCall as apiLeaveCall,
+  cancelCall as apiCancelCall,
+  endCall    as apiEndCall,
+  leaveCall  as apiLeaveCall,
+  failCall   as apiFailCall,
 } from '@/services/callApi';
 import type { CallParticipant } from '@/services/callApi';
 import { saveTranscript } from '@/services/transcriptApi';
@@ -389,6 +391,11 @@ export default function CallRoomScreen() {
     'connecting' | 'connected' | 'reconnecting' | 'failed'
   >('connecting');
 
+  // ── FIX-015: DB-level call status ─────────────────────────────────────────
+  // Tracks what the server says the call status is (distinct from LiveKit
+  // connectionState). Used to show Calling/Ringing/Declined/Cancelled in HUD.
+  const [dbCallStatus, setDbCallStatus] = useState<string>('calling');
+
   // ── FIX-014: audio output routing ─────────────────────────────────────────
   const [availableOutputs, setAvailableOutputs] = useState<string[]>([]);
   const [currentOutput,    setCurrentOutput]    = useState<string | null>(null);
@@ -416,6 +423,10 @@ export default function CallRoomScreen() {
   const callTypeRef              = useRef<'audio' | 'video'>('audio');
   /** Ensures the duration timer starts exactly once on first connection. */
   const timerStartedRef          = useRef(false);
+  /** Set true when at least one remote participant has joined (LiveKit).
+   *  Used by the Disconnected handler to decide: failCall (never connected)
+   *  vs leaveCall (was connected then lost). */
+  const everConnectedRef         = useRef(false);
 
   // Duration timer — starts when first connected; survives reconnect without reset
   useEffect(() => {
@@ -445,12 +456,27 @@ export default function CallRoomScreen() {
         if (cancelled) return;
         setHostUserId(data.createdBy);
         setDbParticipants(data.participants ?? []);
+        setDbCallStatus(data.status);
+
+        // ── FIX-015: detect remote terminal states ─────────────────────────
+        // If the server has marked the call declined, cancelled, or failed
+        // (e.g. all invitees declined, or caller cancelled from another device),
+        // show the appropriate message in the HUD and navigate away.
+        if (!intentionalDisconnectRef.current &&
+            ['declined', 'cancelled', 'failed'].includes(data.status)) {
+          intentionalDisconnectRef.current = true; // prevent duplicate API calls
+          setConnectionState('failed');             // triggers HUD message
+          setTimeout(() => { if (!cancelled) router.back(); }, 2200);
+          return;
+        }
+
         // Self-removal detection: backend sets participantStatus = 'removed'
         const myPart = (data.participants ?? []).find(
           (p) => p.userId === session?.user.id
         );
         if (myPart?.participantStatus === 'removed') {
           Alert.alert('Removed', 'You have been removed from this call by the host.');
+          intentionalDisconnectRef.current = true;
           roomRef.current?.disconnect();
           router.back();
         }
@@ -537,6 +563,7 @@ export default function CallRoomScreen() {
 
         const resolvedCallType = callData.callType as 'audio' | 'video';
         callTypeRef.current    = resolvedCallType;
+        setDbCallStatus(callData.status); // FIX-015: seed DB status for HUD
         const isCallHost       = callData.createdBy === session?.user.id;
         setIsHost(isCallHost);
         setHostUserId(callData.createdBy);
@@ -614,13 +641,20 @@ export default function CallRoomScreen() {
             // Unexpected permanent disconnect (network totally lost beyond reconnect window)
             console.warn('[room] LiveKit permanently disconnected. Reason:', _reason);
             setConnectionState('failed');
-            // Keep DB consistent — mark the participant as left
+            // FIX-015: if we were never connected (pre-connect failure) → fail the call;
+            // if we had a live session and then lost it → leave so others can continue.
             if (callId) {
-              apiLeaveCall(callId).catch((e) =>
-                console.warn('[room] Leave API on unexpected disconnect:', e)
-              );
+              if (everConnectedRef.current) {
+                apiLeaveCall(callId).catch((e) =>
+                  console.warn('[room] Leave API on unexpected disconnect:', e)
+                );
+              } else {
+                apiFailCall(callId).catch((e) =>
+                  console.warn('[room] Fail API on pre-connect disconnect:', e)
+                );
+              }
             }
-            // Give user 1.8 s to read "Connection lost" before navigating away
+            // Give user 1.8 s to read the state badge before navigating away
             setTimeout(() => { if (!cancelled) router.back(); }, 1800);
           });
 
@@ -663,6 +697,7 @@ export default function CallRoomScreen() {
         setLocalParticipant(room.localParticipant);
         setLkRoom(room);   // expose room instance to LiveCaptionsOverlay
         setConnected(true);
+        everConnectedRef.current = true; // FIX-015: we reached LiveKit connected
         syncRemoteParticipants();
 
         // 10. Fetch available audio outputs and apply call-type default (FIX-014)
@@ -798,46 +833,51 @@ export default function CallRoomScreen() {
 
   const handleEndOrLeave = useCallback(() => {
     const isHostCall = isHost;
-    Alert.alert(
-      isHostCall ? 'End call' : 'Leave call',
-      isHostCall
-        ? 'End this call for everyone?'
-        : 'Leave this call?',
-      [
-        { text: 'Stay', style: 'cancel' },
-        {
-          text: isHostCall ? 'End call' : 'Leave',
-          style: 'destructive',
-          onPress: async () => {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-            try {
-              if (isLiveKitAvailable() && callId) {
-                if (isHostCall) {
-                  await apiEndCall(callId);
-                } else {
-                  await apiLeaveCall(callId);
-                }
-              }
-            } catch (e) {
-              console.warn('[room] end/leave API error:', e);
-            } finally {
-              // FIX-014: flag intentional disconnect BEFORE room.disconnect() so
-              // the RoomEvent.Disconnected handler does not fire a duplicate leave API call.
-              intentionalDisconnectRef.current = true;
-              roomRef.current?.disconnect();
-              // FIX-012: if final segments were captured, offer save before leaving.
-              // Empty-segment guard (§23) prevents saving a meaningless transcript.
-              if (finalSegmentsRef.current.length > 0) {
-                setShowSavePrompt(true);
+    // FIX-015: Before any recipient accepts, the host must CANCEL — not END.
+    // /cancel → status=cancelled (missed for invitees); /end → status=completed.
+    // `connected` is true once we've reached a LiveKit session; while it's false
+    // the call is still in calling/ringing state and /cancel is the correct verb.
+    const isPreConnect = isHostCall && !connected;
+    const title   = isPreConnect ? 'Cancel call'       : isHostCall ? 'End call'                   : 'Leave call';
+    const message = isPreConnect ? 'Cancel this call?' : isHostCall ? 'End this call for everyone?' : 'Leave this call?';
+    const btnText = isPreConnect ? 'Cancel call'       : isHostCall ? 'End call'                   : 'Leave';
+
+    Alert.alert(title, message, [
+      { text: 'Stay', style: 'cancel' },
+      {
+        text: btnText,
+        style: 'destructive',
+        onPress: async () => {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+          try {
+            if (isLiveKitAvailable() && callId) {
+              if (isPreConnect) {
+                // FIX-015: pre-connect cancel — lets invitees see it as missed/cancelled
+                await apiCancelCall(callId);
+              } else if (isHostCall) {
+                await apiEndCall(callId);
               } else {
-                router.back();
+                await apiLeaveCall(callId);
               }
             }
-          },
+          } catch (e) {
+            console.warn('[room] end/leave/cancel API error:', e);
+          } finally {
+            // FIX-014: flag intentional disconnect BEFORE room.disconnect() so
+            // the RoomEvent.Disconnected handler does not fire a duplicate API call.
+            intentionalDisconnectRef.current = true;
+            roomRef.current?.disconnect();
+            // FIX-012: if final segments were captured, offer save before leaving.
+            if (finalSegmentsRef.current.length > 0) {
+              setShowSavePrompt(true);
+            } else {
+              router.back();
+            }
+          }
         },
-      ]
-    );
-  }, [callId, isHost, router]);
+      },
+    ]);
+  }, [callId, isHost, connected, router]);
 
   // ── Group call participant management (host only) ─────────────────────────
 
@@ -939,19 +979,37 @@ export default function CallRoomScreen() {
       <SafeAreaView style={[styles.topHud, { paddingTop: topPad }]}>
         <View style={styles.topHudInner}>
           <View style={styles.roomInfo}>
-            {/* FIX-014: connection state badge */}
+            {/* FIX-014 / FIX-015: connection state badge */}
             {(() => {
-              const STATE_MAP = {
-                connecting:   { bg: '#F59E0B33', dot: '#F59E0B', text: '#F59E0B', label: 'Connecting…'     },
-                connected:    { bg: '#008A4433', dot: '#008A44', text: '#008A44', label: 'Live'             },
-                reconnecting: { bg: '#F36F2133', dot: '#F36F21', text: '#F36F21', label: 'Reconnecting…'   },
-                failed:       { bg: '#E6394633', dot: '#E63946', text: '#E63946', label: 'Connection lost'  },
+              // FIX-015: derive human-readable label from LiveKit state + DB call status
+              const hudLabel =
+                connectionState === 'connecting'   ? 'Connecting…'   :
+                connectionState === 'reconnecting' ? 'Reconnecting…'  :
+                connectionState === 'failed'
+                  ? (dbCallStatus === 'declined'  ? 'Call declined'  :
+                     dbCallStatus === 'cancelled' ? 'Call cancelled' : 'Connection lost')
+                  // connectionState === 'connected':
+                  : remoteParticipants.length > 0  ? 'Live'     :
+                    dbCallStatus === 'ringing'      ? 'Ringing…' : 'Calling…';
+
+              const BASE_STYLES = {
+                connecting:   { bg: '#F59E0B33', dot: '#F59E0B', text: '#F59E0B' },
+                connected:    { bg: '#008A4433', dot: '#008A44', text: '#008A44' },
+                reconnecting: { bg: '#F36F2133', dot: '#F36F21', text: '#F36F21' },
+                failed:       { bg: '#E6394633', dot: '#E63946', text: '#E63946' },
               };
-              const s = STATE_MAP[connectionState];
+              // Declined/cancelled use slate, not failure-red
+              const isDecOrCanc = connectionState === 'failed' &&
+                (dbCallStatus === 'declined' || dbCallStatus === 'cancelled');
+              // Calling/Ringing (connected but no remote participants yet) use amber
+              const isWaiting = connectionState === 'connected' && remoteParticipants.length === 0;
+              const AMBER = { bg: '#F59E0B33', dot: '#F59E0B', text: '#F59E0B' };
+              const SLATE = { bg: '#64748B33', dot: '#64748B', text: '#64748B' };
+              const cs = isDecOrCanc ? SLATE : isWaiting ? AMBER : BASE_STYLES[connectionState];
               return (
-                <View style={[styles.connBadge, { backgroundColor: s.bg }]}>
-                  <View style={[styles.connDot, { backgroundColor: s.dot }]} />
-                  <Text style={[styles.connText, { color: s.text }]}>{s.label}</Text>
+                <View style={[styles.connBadge, { backgroundColor: cs.bg }]}>
+                  <View style={[styles.connDot, { backgroundColor: cs.dot }]} />
+                  <Text style={[styles.connText, { color: cs.text }]}>{hudLabel}</Text>
                 </View>
               );
             })()}

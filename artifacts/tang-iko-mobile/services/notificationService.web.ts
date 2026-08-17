@@ -31,3 +31,6 @@ export function addNotificationResponseListener(
 ): NotificationSubscription {
   return noopSync();
 }
+
+// FIX-015: no-op on web (expo-notifications not available in web bundle)
+export const dismissCallNotification: (_callId: string) => Promise<void> = noop;

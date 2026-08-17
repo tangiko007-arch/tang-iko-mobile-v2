@@ -35,6 +35,7 @@ import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { getCall, markRinging, acceptCall, declineCall } from '@/services/callApi';
 import type { CallRecord } from '@/services/callApi';
+import { dismissCallNotification } from '@/services/notificationService';
 
 // ─── Stale-status guard ───────────────────────────────────────────────────────
 
@@ -76,15 +77,18 @@ export default function IncomingCallScreen() {
   }, [pulseAnim]);
 
   // ── Dismiss helper ────────────────────────────────────────────────────────
+  // FIX-015: also dismiss any system notification for this callId so stale
+  // "Incoming call" banners don't linger in the notification shade.
   const dismiss = useCallback(() => {
     Vibration.cancel();
     if (pollRef.current) clearInterval(pollRef.current);
+    if (callId) dismissCallNotification(callId).catch(() => {});
     if (router.canGoBack()) {
       router.back();
     } else {
       router.replace('/(tabs)');
     }
-  }, [router]);
+  }, [callId, router]);
 
   // ── Load call + start ringing ─────────────────────────────────────────────
   useEffect(() => {
@@ -160,12 +164,28 @@ export default function IncomingCallScreen() {
       await acceptCall(callId);
       router.replace({ pathname: '/call/room', params: { callId } });
     } catch (err: unknown) {
+      // FIX-015 (Part 10): /accept returns 409 when the call is already in a
+      // terminal state (cancelled, declined, completed, failed).  In that case
+      // we show "Call no longer available" and silently dismiss — do NOT
+      // re-enable the button and let the user retry a dead call.
+      const msg = err instanceof Error ? err.message : '';
+      const isStale =
+        msg.includes('current state') ||      // backend 409 text
+        msg.includes('HTTP 409');              // fallback pattern
+      if (isStale) {
+        dismissCallNotification(callId).catch(() => {});
+        Alert.alert(
+          'Call no longer available',
+          'This call has already ended.',
+          [{ text: 'OK', onPress: dismiss }]
+        );
+        return;
+      }
       actionedRef.current = false;
       setActioning(false);
-      const msg = err instanceof Error ? err.message : 'Failed to accept call';
-      Alert.alert('Could not accept', msg);
+      Alert.alert('Could not accept', msg || 'Failed to accept call. Please try again.');
     }
-  }, [callId, router]);
+  }, [callId, dismiss, router]);
 
   // ── Decline ───────────────────────────────────────────────────────────────
   const handleDecline = useCallback(async () => {

@@ -1,0 +1,670 @@
+# TANG FIX-015 — MISSED / DECLINED / CANCELLED / FAILED CALL STATE POLISH
+
+## OBJECTIVE
+
+Make every call outcome behave consistently and visibly for both caller and recipient.
+
+FIX-015 focuses on these final states:
+
+```text
+missed
+declined
+cancelled
+failed
+completed
+```
+
+The same call must not show contradictory states on different devices.
+
+---
+
+# REQUIRED BEHAVIOUR
+
+Examples:
+
+```text
+Caller cancels before answer
+→ caller sees Cancelled
+→ recipient sees Missed
+→ history reflects both correctly
+```
+
+```text
+Recipient declines
+→ caller sees Declined
+→ recipient sees Declined
+→ DB persists decline
+```
+
+```text
+LiveKit connection fails before connected
+→ call = Failed
+→ both sides leave call UI cleanly
+```
+
+---
+
+# PART 1 — INSPECT CURRENT STATE HANDLING
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/app/(tabs)/history.tsx
+artifacts/tang-iko-mobile/services/callApi.ts
+artifacts/api-server/src/routes/calls.ts
+```
+
+Also inspect the incoming-call / FCM implementation from FIX-009.
+
+Search for:
+
+```text
+cancelled
+missed
+declined
+failed
+completed
+effectiveStatus
+call_cancelled
+```
+
+Do not create duplicate state systems.
+
+---
+
+# PART 2 — CALLER CANCEL BEFORE ANSWER
+
+If caller cancels while recipient is still:
+
+```text
+invited
+or
+ringing
+```
+
+backend must persist:
+
+```text
+call.status = cancelled
+ended_at
+ended_by = caller
+```
+
+Recipient history should derive:
+
+```text
+effectiveStatus = missed
+```
+
+Caller history should show:
+
+```text
+effectiveStatus = cancelled
+```
+
+Preserve existing FIX-007 logic if already correct.
+
+---
+
+# PART 3 — RECIPIENT UI ON CALLER CANCEL
+
+If recipient is currently seeing the incoming-call screen and caller cancels:
+
+* stop ringtone
+* stop vibration
+* dismiss incoming-call UI
+* do not allow Accept afterward
+* show a concise missed/cancelled indication if appropriate
+
+Do not leave stale incoming-call UI open.
+
+---
+
+# PART 4 — DECLINE FLOW
+
+Recipient taps Decline:
+
+```text
+POST /api/calls/:id/decline
+```
+
+Backend persists:
+
+```text
+participant = declined
+```
+
+For one-to-one:
+
+```text
+call.status = declined
+```
+
+Caller must be informed.
+
+Caller UI should stop "Calling..." and show:
+
+```text
+Call declined
+```
+
+Then exit cleanly.
+
+---
+
+# PART 5 — GROUP DECLINE
+
+For group call:
+
+```text
+A calls B + C
+B accepts
+C declines
+```
+
+Expected:
+
+```text
+call remains connected
+C = declined
+A + B continue
+```
+
+Do not turn whole group call into `declined`.
+
+---
+
+# PART 6 — FAILED CALL
+
+Define failed call only for genuine failures such as:
+
+* token generation failure
+* LiveKit room connection failure
+* unrecoverable media setup failure
+* permanent connection loss before any successful connection
+
+Use:
+
+```text
+status = failed
+```
+
+Do not use `failed` for:
+
+* user decline
+* caller cancel
+* normal hangup
+* temporary reconnect event
+
+---
+
+# PART 7 — MARK FAILED ENDPOINT
+
+If not already present, use or create the smallest endpoint:
+
+```text
+POST /api/calls/:id/fail
+```
+
+Authorization:
+
+* participant only
+* authenticated
+* call must still be in valid non-final state
+
+Persist:
+
+```text
+status = failed
+ended_at
+ended_by
+call_failed event
+```
+
+Do not overwrite an already completed/declined/cancelled call.
+
+---
+
+# PART 8 — CALLER UI STATES
+
+Caller should visibly distinguish:
+
+```text
+Calling…
+Ringing…
+Connected
+Reconnecting…
+Declined
+Cancelled
+Failed
+```
+
+Use real backend/LiveKit events.
+
+Do not fake progression using timers.
+
+---
+
+# PART 9 — RECIPIENT UI STATES
+
+Recipient should distinguish:
+
+```text
+Incoming audio call
+Incoming video call
+Missed call
+Call cancelled
+Call declined
+```
+
+Do not show "Missed" for a call they themselves declined.
+
+---
+
+# PART 10 — STALE ACCEPT PROTECTION
+
+If recipient taps Accept after caller already cancelled:
+
+```text
+POST /accept
+```
+
+must reject.
+
+Mobile should then:
+
+* stop incoming UI
+* fetch current call state
+* show `Call no longer available`
+* do not join LiveKit
+
+---
+
+# PART 11 — STALE DECLINE PROTECTION
+
+If recipient declines after call already ended/cancelled:
+
+backend should return conflict/not-active.
+
+Mobile should dismiss safely rather than crash.
+
+---
+
+# PART 12 — CALL END AFTER CONNECTED
+
+Once connected:
+
+Normal hangup should become:
+
+```text
+completed
+```
+
+not:
+
+```text
+cancelled
+```
+
+Caller pressing red button after connection is an END, not a CANCEL.
+
+---
+
+# PART 13 — CALLER CANCEL BUTTON SEMANTICS
+
+Before connection:
+
+```text
+Cancel Call
+→ /cancel
+```
+
+After connection:
+
+```text
+End Call
+→ /end
+```
+
+Do not use the same backend endpoint blindly for both states.
+
+---
+
+# PART 14 — MISSED CALL TIMING
+
+If FIX-009 includes a ringing timeout, ensure timeout results in:
+
+```text
+recipient = missed
+```
+
+or backend-derived missed effective status.
+
+If no timeout exists yet, do NOT invent one in this task unless necessary.
+
+Report timeout as a separate remaining issue.
+
+---
+
+# PART 15 — NOTIFICATION CLEANUP
+
+Final call events should clear stale notifications.
+
+On:
+
+```text
+cancelled
+declined
+completed
+failed
+```
+
+remove/dismiss the related incoming-call notification identified by:
+
+```text
+callId
+```
+
+Do not leave call notification after call has ended.
+
+---
+
+# PART 16 — HISTORY CONSISTENCY
+
+Verify FIX-013 displays the final states correctly.
+
+Caller:
+
+```text
+cancelled
+declined
+failed
+completed
+```
+
+Recipient:
+
+```text
+missed
+declined
+failed
+completed
+```
+
+Do not add client-only alternative mapping that disagrees with backend `effectiveStatus`.
+
+---
+
+# PART 17 — CALL EVENTS
+
+Verify appropriate events exist:
+
+```text
+call_cancelled
+participant_declined
+call_declined
+call_failed
+call_completed
+```
+
+Use current project event names where already defined.
+
+Avoid duplicate events for one transition.
+
+---
+
+# PART 18 — IDEMPOTENCY
+
+Repeated final-state requests must not corrupt data.
+
+Examples:
+
+```text
+cancel twice
+end twice
+decline twice
+fail twice
+```
+
+Second request should return conflict/idempotent-safe response.
+
+Do not change timestamps repeatedly.
+
+---
+
+# PART 19 — DATABASE FINALITY
+
+Once call reaches:
+
+```text
+completed
+declined
+cancelled
+failed
+```
+
+do not permit normal lifecycle transitions back to:
+
+```text
+ringing
+connected
+```
+
+unless an explicit new call is created.
+
+---
+
+# PART 20 — REAL TEST MATRIX
+
+Use two real Android devices.
+
+### TEST A — Caller Cancels
+
+```text
+A calls B
+B rings
+A cancels before B accepts
+```
+
+Expected:
+
+```text
+A: Cancelled
+B: Missed
+notification cleared
+```
+
+### TEST B — Decline
+
+```text
+A calls B
+B declines
+```
+
+Expected:
+
+```text
+A: Declined
+B: Declined
+```
+
+### TEST C — Fail Before Connect
+
+Force a LiveKit/token failure.
+
+Expected:
+
+```text
+Failed
+```
+
+not Cancelled or Completed.
+
+### TEST D — Normal Completion
+
+```text
+A calls B
+B accepts
+talk
+A ends
+```
+
+Expected:
+
+```text
+Completed
+```
+
+on both sides.
+
+### TEST E — Group Decline
+
+```text
+A+B connected
+C invited
+C declines
+```
+
+Expected:
+
+```text
+A+B remain connected
+C declined
+```
+
+---
+
+# PART 21 — DO NOT IMPLEMENT
+
+Do not touch:
+
+* emergency dispatch
+* bookings
+* admin dashboard
+* profile
+* captions
+* transcript storage
+* database migration redesign
+* avatar storage
+* accessibility redesign
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run API-server TypeScript if modified.
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-015 passes only if:
+
+1. Caller cancel persists correctly.
+2. Recipient sees missed for unanswered cancelled call.
+3. Decline reaches caller.
+4. Group decline doesn't end active group call.
+5. Failed state used only for genuine failures.
+6. Completed used only after connection.
+7. Notifications clear on terminal states.
+8. Stale Accept is blocked.
+9. Stale Decline is safe.
+10. Final DB state cannot transition backward.
+11. History matches backend state.
+12. Repeated final actions are safe.
+13. TypeScript = 0 errors.
+14. Expo Doctor passes.
+15. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-015 RESULT
+
+### Status
+
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### Caller Cancel Flow
+
+### Recipient Missed Flow
+
+### Decline Flow
+
+### Group Decline
+
+### Failed Call Flow
+
+### Completed Call Flow
+
+### Stale Accept Test
+
+### Notification Cleanup
+
+### History Verification
+
+### Database Finality
+
+### Idempotency Tests
+
+### Real Device Tests
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / exact list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO with reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-016.

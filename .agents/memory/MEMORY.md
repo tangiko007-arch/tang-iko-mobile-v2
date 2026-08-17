@@ -7,3 +7,4 @@
 - [TangIKO FCM push notifications](tangiko-fcm-push.md) — FIX-009 architecture: Firebase Admin lazy init, devices table, platform-split notification service
 - [TangIKO group calls](tangiko-group-calls.md) — FIX-010: FCM on add/remove, LiveKit kick, ParticipantListSheet, ContactPickerModal, 8s DB poll, 5+ grid
 - [TangIKO STT agent](tangiko-stt-agent.md) — FIX-011: @livekit/agents worker, agent=file path not object, stt.SpeechEventType, @types/express v5 param cast
+- [TangIKO call state polish](tangiko-call-state-polish.md) — FIX-015: /fail endpoint, failCall, cancel vs end pre-connect, HUD states, everConnectedRef, notification dismiss

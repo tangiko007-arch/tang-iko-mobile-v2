@@ -151,12 +151,29 @@ export async function acceptCall(callId: string): Promise<CallRecord> {
 /**
  * Decline an incoming call.
  * For 1-to-1 calls this closes the call; for group calls others may still accept.
+ * Returns silently on 409 — the call may already be in a terminal state (stale decline).
  */
 export async function declineCall(callId: string): Promise<void> {
   const res = await authedFetch(`${BASE_URL}/calls/${callId}/decline`, {
     method: 'POST',
   });
+  if (!res.ok && res.status === 409) return; // stale-decline guard — safe to dismiss
   await throwOnError(res, 'declineCall');
+}
+
+/**
+ * Mark a call as failed due to a connection or media error.
+ * Only valid while the call is not yet in a final state.
+ * Returns silently on 409 — call may already be finalised.
+ */
+export async function failCall(callId: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/fail`, {
+    method: 'POST',
+  });
+  if (!res.ok && res.status === 409) return; // already final — harmless
+  if (!res.ok) {
+    console.warn('[failCall] HTTP', res.status, callId);
+  }
 }
 
 /**
