@@ -650,6 +650,11 @@ export default function CallRoomScreen() {
         if (!token || !wsUrl) {
           throw new Error('Call setup failed: server did not return connection credentials.');
         }
+        // HOTFIX-006: log prefix only (never log full token or wsUrl)
+        console.log(
+          '[room] Token OK — wsUrl prefix:', wsUrl.slice(0, 40),
+          '| token length:', token.length
+        );
 
         // 4. Create and configure the LiveKit room
         const room = new Room({
@@ -692,6 +697,15 @@ export default function CallRoomScreen() {
               console.log('[room] LiveKit reconnected');
               setConnectionState('connected');
               syncRemoteParticipants();
+            }
+          })
+          // ── HOTFIX-006: connection state tracing ──────────────────────────
+          // Logs every ConnectionState transition so network stalls are visible
+          // in Metro / device logs. Drives no UI state directly — connectionState
+          // is driven by the other handlers (Reconnecting, Reconnected, Disconnected).
+          .on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
+            if (!cancelled) {
+              console.log('[room] ConnectionStateChanged →', state);
             }
           })
           .on(RoomEvent.Disconnected, (_reason) => {
@@ -740,9 +754,22 @@ export default function CallRoomScreen() {
         });
         await AudioSession.startAudioSession();
 
-        // 7. Connect to LiveKit
+        // 7. Connect to LiveKit — 10 s hard timeout
+        // room.connect() can hang indefinitely if the LiveKit server is
+        // unreachable, the WebSocket handshake stalls, or the token is
+        // rejected silently. Racing against a 10 s timer surfaces the
+        // failure as a clear user-facing error rather than a black screen.
         setConnectionState('connecting');
-        await room.connect(wsUrl, token, { autoSubscribe: true });
+        console.log('[room] Attempting room.connect()…');
+        await Promise.race<void>([
+          room.connect(wsUrl, token, { autoSubscribe: true }),
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error('Connection timed out. Please check your network and try again.')),
+              10_000
+            )
+          ),
+        ]);
         if (cancelled) { room.disconnect(); return; }
 
         // 8. Publish local media tracks
@@ -781,9 +808,24 @@ export default function CallRoomScreen() {
         if (!cancelled) {
           console.error('[room] Connection error:', err);
           setConnectionState('failed');
-          Alert.alert('Unable to connect the call.', String(err), [
-            { text: 'Leave', onPress: () => router.back() },
-          ]);
+
+          // Mark the call as failed on the server so it doesn't stay stuck
+          // in 'calling' — only when we haven't yet established a live session.
+          if (callId && !everConnectedRef.current) {
+            apiFailCall(callId).catch((e) =>
+              console.warn('[room] Fail API on connect error (non-fatal):', e)
+            );
+          }
+
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const isTimeout = errMsg.toLowerCase().includes('timed out');
+          Alert.alert(
+            'Call Connection Failed',
+            isTimeout
+              ? 'The call connection timed out. Please check your network and try again.'
+              : 'Could not connect to the call. Please check your network or try again.',
+            [{ text: 'Go Back', onPress: () => router.back() }]
+          );
         }
       }
     })();
