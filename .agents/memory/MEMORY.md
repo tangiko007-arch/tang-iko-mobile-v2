@@ -14,3 +14,4 @@
 - [TangIKO interpreter booking](tangiko-interpreter-booking.md) — FIX-021: GET /interpreter, atomic accept/reject, FCM 3-way, bookingRefreshBus, interpreter-bookings.tsx
 - [TangIKO security hardening](tangiko-security-hardening.md) — FIX-022: rate limits, refresh sessions, CORS allow-list, helmet, UUID guards, error handler status passthrough, NODE_ENV script coupling
 - [TangIKO accessibility patterns](tangiko-accessibility.md) — FIX-024: live regions, accessibilityViewIsModal, loading spinner text, composite row labels, selection state, decorative props
+- [TangIKO dead-code inventory](tangiko-dead-code.md) — FIX-025: deleted files, retained preview-only items, FK scaffolding rules, streaming vs call route distinction

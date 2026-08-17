@@ -62,7 +62,7 @@ export function CallNotepadModal({ visible, onClose, room }: CallNotepadModalPro
   const handleChange = (value: string) => {
     setText(value);
 
-    // TODO (native build): publish the update via LiveKit DataChannel:
+    // TODO: publish the update via LiveKit DataChannel when shared notepad is implemented:
     //   if (room && isLiveKitAvailable()) {
     //     const lkRoom = room as { localParticipant: { publishData(...): void } };
     //     const encoded = new TextEncoder().encode(value);
@@ -70,7 +70,7 @@ export function CallNotepadModal({ visible, onClose, room }: CallNotepadModalPro
     //   }
   };
 
-  // TODO (native build): add a useEffect that attaches a RoomEvent.DataReceived listener:
+  // TODO: add a useEffect that attaches a RoomEvent.DataReceived listener for shared notepad sync:
   //   room.on(RoomEvent.DataReceived, (payload, _participant, topic) => {
   //     if (topic === NOTEPAD_TOPIC) setText(new TextDecoder().decode(payload));
   //   });

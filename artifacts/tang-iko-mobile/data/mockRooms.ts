@@ -1,3 +1,12 @@
+/**
+ * MOCK_ROOMS — Go Live streaming feature preview data.
+ *
+ * This file belongs to the Go Live / live-streaming product feature
+ * (app/room/[id].tsx, components/RoomCard.tsx). It is NOT part of the
+ * interpreter-call system. Room data is currently local-only while the
+ * streaming backend is in development; it must NOT be imported by any
+ * production call/interpreter/emergency code path.
+ */
 import { Room } from '@/types';
 
 function minsAgo(mins: number): string {

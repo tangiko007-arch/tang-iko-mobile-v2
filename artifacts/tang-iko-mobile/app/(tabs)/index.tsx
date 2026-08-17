@@ -32,8 +32,7 @@ import { useAuth } from '@/context/AuthContext';
 import { PreCallModal } from '@/components/PreCallModal';
 import { InterpreterCallCard } from '@/components/InterpreterCallCard';
 import { StarRating } from '@/components/StarRating';
-import { CALL_CATEGORIES, CallCategory, CallRequest, PreCallContext } from '@/types/callTypes';
-import { MOCK_CALL_HISTORY } from '@/data/mockCallHistory';
+import { CALL_CATEGORIES, CallCategory, CallLog, CallRequest, PreCallContext } from '@/types/callTypes';
 
 const ROLE_LABELS: Record<string, string> = {
   deaf_user: 'Deaf User',
@@ -404,6 +403,9 @@ function InterpreterDashboard() {
 // ─── Patient / General Dashboard ─────────────────────────────────────────────
 
 // ─── Recent Calls filter constants ───────────────────────────────────────────
+// Recent call history is loaded from the real backend in the History tab.
+// The dashboard preview section shows an empty list until a shared data feed
+// is implemented. No mock fallback is used.
 
 const RECENT_CONTACT_TABS = ['ALL'] as const;
 type RecentContactTab = (typeof RECENT_CONTACT_TABS)[number];
@@ -415,23 +417,6 @@ const RECENT_SUB_FILTERS = [
   { id: 'outgoing', label: 'Outgoing'   },
 ] as const;
 type RecentSubFilter = (typeof RECENT_SUB_FILTERS)[number]['id'];
-
-function applyRecentFilters(
-  contactTab: RecentContactTab,
-  subFilter:  RecentSubFilter
-) {
-  let result = [...MOCK_CALL_HISTORY];
-  if (contactTab !== 'ALL') {
-    result = result.filter((l) => l.counterpartName === contactTab);
-  } else if (subFilter === 'missed') {
-    result = result.filter((l) => l.status === 'missed');
-  } else if (subFilter === 'incoming') {
-    result = result.filter((l) => l.direction === 'incoming');
-  } else if (subFilter === 'outgoing') {
-    result = result.filter((l) => l.direction === 'outgoing');
-  }
-  return result.slice(0, 5); // cap at 5 in dashboard preview
-}
 
 function PatientDashboard() {
   const colors = useColors();
@@ -450,12 +435,12 @@ function PatientDashboard() {
   const initial = (user?.fullName ?? user?.phone ?? 'U').charAt(0).toUpperCase();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
-  const recentCalls = applyRecentFilters(recentContactTab, recentSubFilter);
-  const completedTotal = MOCK_CALL_HISTORY.filter((l) => l.status === 'completed').length;
-  const weekCalls = MOCK_CALL_HISTORY.filter((l) => {
-    const diff = (Date.now() - new Date(l.date).getTime()) / 86_400_000;
-    return diff <= 7 && l.status === 'completed';
-  }).length;
+  // Recent calls are loaded from the real backend in the History tab.
+  // These dashboard-preview values will be populated when a shared data feed
+  // is wired up; for now they show 0 / empty rather than any mock fallback.
+  const recentCalls: CallLog[] = [];
+  const completedTotal = 0;
+  const weekCalls = 0;
 
   const handleFindInterpreter = (ctx: PreCallContext) => {
     setLastContext(ctx);
@@ -466,7 +451,6 @@ function PatientDashboard() {
       router.push({
         pathname: '/call/room',
         params: {
-          roomName:        `tangiko_${Date.now()}`,
           category:        ctx.category ?? 'medical',
           participantName: user?.fullName ?? user?.phone ?? 'User',
         },

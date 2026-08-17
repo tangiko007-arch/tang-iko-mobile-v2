@@ -1,0 +1,848 @@
+TANG FIX-025 — REMOVE REMAINING MOCK / DEAD CODE
+
+OBJECTIVE
+
+Perform the final controlled cleanup of Tang Ikô before full production E2E testing.
+
+The app has gone through many staged fixes. During development, several mock files, preview fallbacks, legacy routes, seeded data paths, DEV shortcuts, old API helpers, dead components, and obsolete comments were intentionally left in place until real replacements existed.
+
+FIX-025 must now remove or isolate everything that is no longer part of the real production architecture.
+
+CRITICAL RULE:
+
+Do NOT remove anything simply because its filename contains "mock" or "seed".
+
+First prove whether it is referenced.
+
+Do NOT break:
+- Expo web preview
+- native LiveKit
+- captions
+- emergency flow
+- bookings
+- transcripts
+- admin
+- authentication
+- accessibility
+
+--------------------------------------------------
+PART 1 — COMPLETE DEAD-CODE AUDIT
+--------------------------------------------------
+
+Search the entire workspace for:
+
+MOCK_
+mock
+seed
+SEED_
+fake
+simulate
+__DEV__
+TODO
+FIXME
+placeholder
+demo
+sample
+stub
+hardcoded
+legacy
+
+Also search for old routes and superseded architecture:
+
+roomName
+participantIdentity
+participantName
+app/room/[id]
+mockCallHistory
+mockInterpreters
+MOCK_CAPTIONS
+MOCK_PARTICIPANTS
+SEED_REQUESTS
+isLiveKitAvailable
+data:image
+localhost/api
+
+Create an internal inventory before deleting anything.
+
+For every candidate classify it as:
+
+A. PRODUCTION USED
+B. WEB/PREVIEW ONLY
+C. TEST ONLY
+D. DEAD / UNREFERENCED
+E. LEGACY BUT STILL ROUTED
+
+Only D may be deleted automatically.
+
+B/C may remain but must be isolated clearly.
+
+--------------------------------------------------
+PART 2 — MOCK CALL HISTORY
+--------------------------------------------------
+
+The previous call history mock:
+
+data/mockCallHistory.ts
+
+was reported dead after FIX-013.
+
+Verify:
+
+grep/import graph → zero production references.
+
+If completely unused:
+
+delete it.
+
+Do not touch real:
+GET /api/calls/history
+
+--------------------------------------------------
+PART 3 — MOCK INTERPRETERS
+--------------------------------------------------
+
+The previous:
+
+data/mockInterpreters.ts
+
+was reported dead after FIX-005.
+
+Verify zero production imports.
+
+If dead:
+
+delete it.
+
+Do not remove any real interpreter types/components that happen to live in the same file unless unreferenced.
+
+--------------------------------------------------
+PART 4 — SEED_REQUESTS
+--------------------------------------------------
+
+Search for:
+
+SEED_REQUESTS
+
+Expected:
+
+zero production references after FIX-016/FIX-017.
+
+If an obsolete seed file remains and has zero references:
+
+delete it.
+
+No interpreter dashboard may fall back to seeded requests.
+
+--------------------------------------------------
+PART 5 — MOCK CAPTIONS
+--------------------------------------------------
+
+FIX-011 intentionally retained mock captions for Expo/Web preview.
+
+Do NOT blindly delete them if the web preview still needs them.
+
+Required architecture:
+
+Native production build:
+→ real RoomEvent.TranscriptionReceived only
+
+Web/Expo preview:
+→ preview-safe caption content only if intentionally supported
+
+Ensure the preview path is unmistakably platform-isolated.
+
+Rename/comment if necessary so nobody can accidentally import preview captions into production.
+
+Do not delete preview functionality if doing so breaks Replit web preview.
+
+--------------------------------------------------
+PART 6 — MOCK PARTICIPANTS
+--------------------------------------------------
+
+Inspect MOCK_PARTICIPANTS.
+
+Native production calls must use:
+
+LiveKit RemoteParticipant[]
+
+If mock participants are only used for web preview:
+
+keep them isolated in *.web.ts / preview-only architecture.
+
+If they are truly unused:
+
+delete them.
+
+--------------------------------------------------
+PART 7 — isLiveKitAvailable()
+--------------------------------------------------
+
+Inspect current function.
+
+Originally it returned false and forced mocks.
+
+After FIX-008 it became runtime/platform-aware.
+
+Determine whether the abstraction is still genuinely useful.
+
+If production correctness depends on it:
+
+keep it.
+
+If it is now a redundant wrapper with no purpose:
+
+simplify carefully.
+
+Do NOT reintroduce the web native-module crash from FIX-008B.
+
+--------------------------------------------------
+PART 8 — LEGACY CALL ROUTE
+--------------------------------------------------
+
+Inspect:
+
+app/room/[id].tsx
+
+Previous audit reported that real calling uses:
+
+/call/room?callId=<uuid>
+
+and nothing navigated to /room/[id] for calls.
+
+Determine what app/room/[id].tsx is actually for.
+
+If it belongs to a separate Go Live/streaming product feature:
+
+KEEP IT.
+
+If it is an abandoned legacy call route with zero navigation references:
+
+delete it and remove its Stack.Screen registration.
+
+Do not assume from route name alone.
+
+--------------------------------------------------
+PART 9 — LEGACY CALL PARAMS
+--------------------------------------------------
+
+Search production code for:
+
+roomName
+participantIdentity
+participantName
+
+Client-generated roomName must not be used for real calls.
+
+Backend-generated LiveKit room naming must remain authoritative.
+
+Remove obsolete navigation parameters/types/helpers if dead.
+
+Do not remove legitimate roomName fields returned from backend token response.
+
+--------------------------------------------------
+PART 10 — OLD LIVEKIT STUBS
+--------------------------------------------------
+
+Audit:
+
+services/liveKitClient*
+services/liveKitComponents*
+services/liveKitGlobals*
+
+Keep platform isolation from FIX-008B.
+
+Remove obsolete stub functions only when they are genuinely no longer needed.
+
+Web files must remain free of native LiveKit imports.
+
+--------------------------------------------------
+PART 11 — DEV AUTH BYPASSES
+--------------------------------------------------
+
+Search for:
+
+__DEV__
+123456
+simulate approve
+skip auth
+fake session
+mock login
+
+FIX-022 intentionally allows any OTP development bypass only when:
+
+NODE_ENV !== production
+
+Confirm production cannot use it.
+
+Do not remove a legitimate guarded local-development utility solely because it exists.
+
+Classify it as TEST/DEV rather than dead.
+
+--------------------------------------------------
+PART 12 — OLD ADMIN BYPASSES
+--------------------------------------------------
+
+Verify there is no remaining:
+
+__DEV__
+mock admin
+simulate approve
+local isAdmin mutation
+hardcoded admin phone
+
+Admin privilege must remain database-authoritative from FIX-020.
+
+--------------------------------------------------
+PART 13 — HARDCODED ADMIN PHONES
+--------------------------------------------------
+
+Search specifically for the previously removed values/patterns and:
+
+isAdminPhone
+ADMIN_10_DIGIT
+
+Expected:
+zero executable production references.
+
+Comments documenting removal may remain, but remove misleading obsolete comments if useful.
+
+--------------------------------------------------
+PART 14 — API URL FALLBACKS
+--------------------------------------------------
+
+Search:
+
+localhost/api
+EXPO_PUBLIC_API_URL
+EXPO_PUBLIC_DOMAIN
+
+Current production mobile base URL architecture should have one canonical path.
+
+Remove obsolete API environment variable usage if fully superseded.
+
+Do not remove localhost behavior required for local development unless safely environment-scoped.
+
+--------------------------------------------------
+PART 15 — DEAD API HELPERS
+--------------------------------------------------
+
+Audit mobile services:
+
+authApi.ts
+callApi.ts
+bookingApi.ts
+emergencyApi.ts
+adminApi.ts
+transcriptApi.ts
+apiClient.ts
+
+Find exported functions with zero consumers.
+
+Do not delete solely from grep if used through indirect exports.
+
+Remove only confirmed dead helpers.
+
+--------------------------------------------------
+PART 16 — OLD INLINE FETCH LOGIC
+--------------------------------------------------
+
+Production protected API calls should use:
+
+authedFetch
+
+Search for raw authenticated:
+
+fetch(... Authorization: Bearer ...)
+
+If an old duplicated protected fetch path remains after FIX-006:
+
+migrate to authedFetch only if this is a direct dead/legacy duplicate.
+
+Do not broadly refactor working public fetches.
+
+--------------------------------------------------
+PART 17 — DEAD COMPONENTS
+--------------------------------------------------
+
+Find components never imported anywhere.
+
+Examples may include older cards/modals created before rewrites.
+
+Confirm with import/search graph.
+
+Delete truly orphaned components.
+
+Do not delete Expo Router route files merely because they are not imported conventionally — route files are filesystem-driven.
+
+--------------------------------------------------
+PART 18 — DEAD ROUTES
+--------------------------------------------------
+
+Audit mobile route files using Expo Router conventions.
+
+A route file may be valid without an import.
+
+For each suspicious route:
+
+search router.push
+router.replace
+Link href
+Stack.Screen
+deep-link/notification routing
+
+Only delete after proving it is unreachable and obsolete.
+
+--------------------------------------------------
+PART 19 — BACKEND DEAD ROUTES
+--------------------------------------------------
+
+Review mounted routers.
+
+Identify API routes superseded by newer versions.
+
+Do not delete backwards-compatible endpoints if the current mobile APK/OTA may still use them.
+
+Compatibility with installed builds takes priority over cosmetic cleanup.
+
+--------------------------------------------------
+PART 20 — OLD DATABASE SEEDING
+--------------------------------------------------
+
+Search backend startup/table ensure functions for automatic insertion of:
+
+fake users
+seed interpreters
+sample bookings
+sample calls
+demo requests
+
+If seed data is no longer needed in production:
+
+remove the insertion behavior.
+
+Be careful with shadow/scaffolding rows still required by legacy foreign keys.
+
+FIX-018 explicitly noted the interpreters shadow table may still be needed as FK scaffolding.
+
+Do not delete it merely because availability no longer reads from it.
+
+--------------------------------------------------
+PART 21 — SHADOW INTERPRETERS TABLE
+--------------------------------------------------
+
+Inspect why the legacy/shadow `interpreters` table remains.
+
+If bookings still require it for a foreign key:
+
+KEEP it.
+
+Remove only fake seed creation where safe.
+
+Do not break booking inserts.
+
+Report technical debt if schema cleanup belongs to a future migration.
+
+--------------------------------------------------
+PART 22 — BASE64 AVATAR LEGACY
+--------------------------------------------------
+
+FIX-023 intentionally retains legacy data:image rendering compatibility.
+
+Do NOT remove support yet if production users may still have base64 avatar rows.
+
+Production writes must remain object-storage URLs.
+
+Legacy read compatibility is NOT dead code.
+
+Classify accordingly.
+
+--------------------------------------------------
+PART 23 — OLD IMAGE BASE64 GENERATION
+--------------------------------------------------
+
+Search mobile production code for:
+
+base64: true
+data:image
+readAsStringAsync(...base64)
+
+If old avatar creation logic remains after FIX-023 and has no other valid purpose:
+
+remove it.
+
+Do not remove legacy rendering support.
+
+--------------------------------------------------
+PART 24 — UNUSED DEPENDENCIES
+--------------------------------------------------
+
+Inspect package.json dependencies for packages no longer imported anywhere.
+
+Be cautious with:
+
+Expo plugins
+native autolinking packages
+config plugins
+backend runtime packages
+CLI-only packages
+
+Do not remove a dependency based purely on TS imports.
+
+Only remove clearly obsolete dependencies.
+
+--------------------------------------------------
+PART 25 — LIVEKIT DEPENDENCIES
+--------------------------------------------------
+
+Do NOT remove:
+
+@livekit/react-native
+@livekit/react-native-webrtc
+livekit-client
+livekit-server-sdk
+@livekit/agents
+
+where still used by mobile/backend/transcription agent.
+
+--------------------------------------------------
+PART 26 — NOTIFICATION DEPENDENCIES
+--------------------------------------------------
+
+Do NOT remove FCM/notification packages needed for:
+
+incoming calls
+emergency requests
+booking notifications
+
+even if some imports are indirect/native.
+
+--------------------------------------------------
+PART 27 — DEAD COMMENTS
+--------------------------------------------------
+
+Remove misleading comments such as:
+
+TODO use real API
+mock until backend exists
+LiveKit disabled
+temporary seed
+
+when the real implementation now exists.
+
+Keep useful architectural/security comments.
+
+--------------------------------------------------
+PART 28 — STALE TODO/FIXME
+--------------------------------------------------
+
+Inventory TODO/FIXME.
+
+Resolve/remove only those that have already been completed.
+
+Do not silently implement unrelated future features.
+
+Leave genuine outstanding TODOs clearly worded.
+
+--------------------------------------------------
+PART 29 — UNUSED TYPES
+--------------------------------------------------
+
+Remove types/interfaces that belonged exclusively to deleted mocks/components.
+
+Do not remove shared API types.
+
+--------------------------------------------------
+PART 30 — WEB PREVIEW SAFETY
+--------------------------------------------------
+
+After cleanup:
+
+start Replit/Expo web preview.
+
+Verify:
+
+no:
+requireNativeComponent is not a function
+
+No LiveKit native code should enter web bundle.
+
+Do not sacrifice the platform-specific isolation created by FIX-008B.
+
+--------------------------------------------------
+PART 31 — NATIVE CALL SAFETY
+--------------------------------------------------
+
+Do a static verification that native resolution remains:
+
+liveKitGlobals.native.ts
+liveKitComponents.native.ts
+
+and real call room still imports platform wrappers.
+
+Do not directly import native LiveKit packages into web-shared route files.
+
+--------------------------------------------------
+PART 32 — REAL DATA SAFETY
+--------------------------------------------------
+
+After cleanup, verify production screens still use:
+
+Contacts → real API
+Calls → real PostgreSQL/LiveKit
+Call History → real API
+Captions → real agent
+Transcripts → real DB
+Emergency → real API
+Interpreter offers → real API
+Bookings → real API
+Admin → real API
+Profile avatar → object storage
+
+No production screen should silently fallback to mocks on API failure.
+
+--------------------------------------------------
+PART 33 — MOCK FALLBACK FAILURE TEST
+--------------------------------------------------
+
+Temporarily simulate API failure where practical.
+
+Expected:
+
+error/loading/empty state
+
+NOT:
+mock data appears
+
+PASS required.
+
+--------------------------------------------------
+PART 34 — AUTH SAFETY
+--------------------------------------------------
+
+Confirm cleanup did not remove:
+
+refresh token rotation
+session revocation
+OTP production protections
+requireAuth
+requireAdmin
+
+FIX-022 and FIX-020 security must remain intact.
+
+--------------------------------------------------
+PART 35 — FILE DELETION REPORT
+--------------------------------------------------
+
+Every deleted file must be listed in the final report with why it was safe to delete.
+
+Do not simply say "cleanup".
+
+Example:
+
+data/mockCallHistory.ts
+→ deleted
+→ zero import references
+→ real history uses GET /api/calls/history
+
+--------------------------------------------------
+PART 36 — FILES RETAINED INTENTIONALLY
+--------------------------------------------------
+
+Also report important suspicious-looking files that were deliberately retained.
+
+Example:
+
+MOCK_CAPTIONS
+→ retained only for .web preview
+→ native production cannot import them
+
+This prevents future developers from repeatedly trying to remove necessary preview compatibility.
+
+--------------------------------------------------
+PART 37 — NO FEATURE DEVELOPMENT
+--------------------------------------------------
+
+Do not add:
+
+new screens
+new booking features
+new call features
+new accessibility framework
+new admin features
+new database model
+
+FIX-025 is cleanup only.
+
+--------------------------------------------------
+PART 38 — TYPECHECK ALL WORKSPACES
+--------------------------------------------------
+
+Run TypeScript for:
+
+api-server
+tang-iko-mobile
+transcription-agent
+
+Expected:
+0 errors in all three.
+
+--------------------------------------------------
+PART 39 — EXPO DOCTOR
+--------------------------------------------------
+
+Run:
+
+npx expo-doctor
+
+Expected:
+
+18/18 checks passed.
+
+--------------------------------------------------
+PART 40 — WEB BOOT
+--------------------------------------------------
+
+Start Expo/Replit web.
+
+Expected:
+
+app boots
+no LiveKit native crash
+no deleted-module resolution errors
+
+--------------------------------------------------
+PART 41 — BACKEND BOOT
+--------------------------------------------------
+
+Restart API server.
+
+Expected:
+
+clean startup
+environment validation passes
+no missing imports
+no deleted route errors
+
+--------------------------------------------------
+PART 42 — ACCEPTANCE CRITERIA
+--------------------------------------------------
+
+FIX-025 passes only if:
+
+1. Dead call history mock removed/isolation proven.
+2. Dead interpreter mocks removed/isolation proven.
+3. SEED_REQUESTS has no production path.
+4. Native captions cannot use mock captions.
+5. Native participants cannot use mock participants.
+6. Legacy call route audited before deletion/retention.
+7. No hardcoded admin elevation exists.
+8. No production auth simulation remains.
+9. Obsolete base64 avatar write path removed.
+10. Production screens do not fallback to mocks.
+11. Web preview remains healthy.
+12. Native LiveKit platform isolation remains intact.
+13. Security hardening remains intact.
+14. No required shadow/FK structures are deleted.
+15. Removed dependencies are proven unused.
+16. All deleted files are documented.
+17. Intentionally retained suspicious files are documented.
+18. API server TypeScript = 0 errors.
+19. Mobile TypeScript = 0 errors.
+20. Agent TypeScript = 0 errors.
+21. Expo Doctor passes.
+22. Backend boots.
+23. Web preview boots.
+24. No unrelated feature additions.
+
+--------------------------------------------------
+FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+## TANG FIX-025 RESULT
+
+### Status
+PASS / FAIL
+
+### Audit Summary
+
+### Files Deleted
+Exact list + reason for each.
+
+### Files Modified
+Exact list.
+
+### Mock Call History
+
+### Mock Interpreters
+
+### Seed Requests
+
+### Mock Captions
+
+### Mock Participants
+
+### Legacy Call Routes
+
+### Legacy Navigation Params
+
+### LiveKit Platform Isolation
+
+### Auth / DEV Bypasses
+
+### Admin Hardcoding
+
+### API URL Cleanup
+
+### Dead API Helpers
+
+### Dead Components
+
+### Backend Dead Routes
+
+### Database Seed Logic
+
+### Shadow Interpreter Table
+Explain why kept/removed.
+
+### Legacy Avatar Compatibility
+
+### Obsolete Base64 Writes
+
+### Dependencies Removed
+
+### TODO/FIXME Cleanup
+
+### Production Mock Fallback Test
+
+### Real Data Verification
+
+### Security Regression Check
+
+### Web Preview
+
+### Backend Boot
+
+### API Server TypeScript
+
+### Mobile TypeScript
+
+### Transcription Agent TypeScript
+
+### Expo Doctor
+
+### NEW APK REQUIRED
+YES/NO + exact reason.
+
+### EAS Update
+YES/NO.
+
+### Backend Republish
+YES/NO.
+
+### Remaining Intentionally-Retained Legacy Items
+
+STOP.
+
+Do not begin FIX-026.

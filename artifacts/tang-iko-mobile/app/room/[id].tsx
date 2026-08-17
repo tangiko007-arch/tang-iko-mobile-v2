@@ -1,3 +1,12 @@
+/**
+ * Go Live streaming room viewer — NOT a Tang Ikô interpreter call screen.
+ *
+ * This route (/room/[id]) is the audience viewer for the Go Live streaming
+ * product feature. It uses local preview data (MOCK_ROOMS, SEED_MESSAGES)
+ * while the streaming backend is in development.
+ *
+ * The real interpreter call screen lives at /call/room (app/call/room.tsx).
+ */
 import React, { useEffect, useRef, useState } from 'react';
 import {
   FlatList,
