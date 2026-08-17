@@ -1,0 +1,806 @@
+# TANG FIX-020 — SECURE ADMIN PROVISIONING
+
+## OBJECTIVE
+
+Remove all hardcoded phone-number-based admin elevation from Tang Ikô and make Admin access exclusively server/database controlled.
+
+Required result:
+
+```text
+Normal registration
+→ never creates admin
+
+Profile editing
+→ never creates admin
+
+Interpreter approval
+→ never creates admin
+
+Phone number pattern/suffix
+→ never creates admin
+
+Admin privilege
+→ only an already-authorized admin/server-controlled operation can grant or revoke it
+```
+
+No hidden phone-number shortcut.
+
+No client self-elevation.
+
+---
+
+# CURRENT KNOWN RISK
+
+Previous audits/fixes identified duplicated logic such as:
+
+```text
+isAdminPhone()
+```
+
+inside:
+
+```text
+artifacts/api-server/src/routes/auth.ts
+artifacts/api-server/src/routes/user.ts
+```
+
+This logic can set:
+
+```text
+is_admin = true
+```
+
+based on a hardcoded phone-number rule.
+
+That must be removed.
+
+---
+
+# PART 1 — FULL ADMIN WRITE-PATH AUDIT
+
+Search the entire backend and mobile project for:
+
+```text
+is_admin
+isAdmin
+isAdminPhone
+ADMIN
+toggle-role
+admin role
+set admin
+```
+
+Identify every place that can:
+
+* read admin state
+* create admin state
+* update admin state
+* infer admin state
+* expose admin controls
+
+Do not change code until the full write-path map is known.
+
+---
+
+# PART 2 — REMOVE isAdminPhone()
+
+Remove all production usage of:
+
+```text
+isAdminPhone()
+```
+
+from:
+
+```text
+auth.ts
+user.ts
+```
+
+and anywhere else it appears.
+
+If the helper becomes unused:
+
+delete it safely.
+
+There must be no logic equivalent to:
+
+```text
+if (phone.endsWith(...)) {
+  is_admin = true
+}
+```
+
+or:
+
+```text
+if (phone === hardcodedPhone) ...
+```
+
+No hardcoded phone should grant admin privileges.
+
+---
+
+# PART 3 — REGISTRATION
+
+Inspect registration/OTP completion flow.
+
+When a new user is created:
+
+```text
+is_admin
+```
+
+must always default to:
+
+```text
+false
+```
+
+unless the row was provisioned separately by a trusted server/admin process.
+
+The registration request body must NOT accept:
+
+```text
+isAdmin
+is_admin
+role = admin
+```
+
+Admin must not be one of the selectable onboarding roles.
+
+---
+
+# PART 4 — PROFILE CREATION
+
+Verify:
+
+```text
+POST /api/user/profile
+```
+
+cannot change `is_admin`.
+
+Even if client sends:
+
+```json
+{
+  "is_admin": true,
+  "isAdmin": true
+}
+```
+
+it must be ignored/rejected.
+
+Do not depend only on Zod stripping unknown keys.
+
+Explicitly confirm no SQL update includes `is_admin`.
+
+---
+
+# PART 5 — PROFILE EDIT
+
+Verify:
+
+```text
+POST /api/user/update-profile
+```
+
+cannot change admin status.
+
+Normal users must not be able to elevate themselves through profile updates.
+
+---
+
+# PART 6 — ROLE SYSTEM
+
+Keep business role and admin privilege separate.
+
+Existing user roles:
+
+```text
+deaf_user
+doctor_nurse
+interpreter
+family_member
+hearing_user
+```
+
+Admin should remain a privilege flag, not a selectable public role.
+
+Do not add:
+
+```text
+admin
+```
+
+to registration role enums.
+
+---
+
+# PART 7 — INTERPRETER APPROVAL
+
+Admin approving an interpreter should change only interpreter approval state.
+
+Example:
+
+```text
+approval_status = approved
+```
+
+It must NOT also set:
+
+```text
+is_admin = true
+```
+
+Verify current routes.
+
+---
+
+# PART 8 — AUTHORITATIVE ADMIN ENDPOINT
+
+Inspect whether a real admin-role management endpoint already exists.
+
+Previous project reports mention:
+
+```text
+POST /api/admin/toggle-role
+```
+
+or similar.
+
+Determine exactly what it does.
+
+If an existing admin-management endpoint can update `is_admin`, repair it rather than creating a duplicate.
+
+Preferred explicit endpoints are:
+
+```text
+POST /api/admin/users/:id/grant-admin
+POST /api/admin/users/:id/revoke-admin
+```
+
+or equivalent existing convention.
+
+Do not add both toggle and explicit endpoints unnecessarily.
+
+---
+
+# PART 9 — ONLY ADMIN MAY CHANGE ADMIN PRIVILEGE
+
+Any endpoint that writes:
+
+```text
+is_admin
+```
+
+must be protected by:
+
+```text
+requireAuth
+→ requireAdmin
+```
+
+A normal authenticated user must receive:
+
+```text
+403
+```
+
+Unauthenticated:
+
+```text
+401
+```
+
+---
+
+# PART 10 — PREVENT SELF-ESCALATION
+
+A normal user must not be able to call the admin-grant endpoint on themselves.
+
+This is already covered by `requireAdmin`, but test it explicitly.
+
+---
+
+# PART 11 — PROTECT LAST ADMIN
+
+Avoid accidentally locking everyone out.
+
+Before revoking admin from a user, verify whether they are the last active admin.
+
+If they are the only admin:
+
+return:
+
+```text
+409
+```
+
+with a safe message such as:
+
+```text
+Cannot remove the last administrator.
+```
+
+Do not allow the platform to reach zero administrators accidentally.
+
+---
+
+# PART 12 — OPTIONAL SELF-DEMOTION RULE
+
+Prefer preventing an admin from revoking their own admin status if doing so could create operational risk.
+
+At minimum:
+
+* last admin cannot revoke self
+* if multiple admins exist, self-revoke may be allowed only if current product design supports it
+
+Keep behavior simple and documented.
+
+---
+
+# PART 13 — ADMIN PROVISIONING BOOTSTRAP
+
+The system still needs a safe way to establish the first admin.
+
+Do NOT put a hardcoded phone back into runtime logic.
+
+Preferred options:
+
+1. Existing production DB admin row remains `is_admin=true`
+2. Manual one-time DB provisioning
+3. Server-only provisioning script using environment-controlled input
+
+For FIX-020, prefer **preserving existing admin rows** and removing future automatic elevation.
+
+Do not reset existing admins to false.
+
+---
+
+# PART 14 — NO PUBLIC ADMIN SECRET
+
+Do not implement:
+
+```text
+ADMIN_PASSWORD
+ADMIN_CODE
+ADMIN_PHONE
+```
+
+as a public/mobile credential used to gain admin rights.
+
+Admin privilege must not be granted by entering a magic code in the app.
+
+---
+
+# PART 15 — ADMIN UI
+
+Use the existing admin user-role management screen.
+
+If it already exposes admin promotion/demotion, ensure it uses the secured backend endpoint.
+
+If it does not expose it, add the smallest appropriate control only if this behavior is already part of the current product.
+
+Do not redesign the entire Admin dashboard.
+
+---
+
+# PART 16 — CONFIRMATION
+
+Granting/revoking Admin is high impact.
+
+Use confirmation:
+
+```text
+Grant administrator access to this user?
+```
+
+and:
+
+```text
+Remove administrator access from this user?
+```
+
+Do not perform on a single accidental tap.
+
+---
+
+# PART 17 — SERVER-AUTHORITATIVE STATE
+
+After grant/revoke:
+
+backend must return the updated user.
+
+Mobile Admin UI should use the returned:
+
+```text
+isAdmin
+```
+
+value.
+
+Do not optimistically manufacture admin status locally.
+
+---
+
+# PART 18 — SESSION BEHAVIOUR FOR PROMOTED USER
+
+If a user is granted Admin while currently logged in:
+
+their existing local session may still contain:
+
+```text
+isAdmin = false
+```
+
+until refreshed.
+
+Ensure:
+
+```text
+GET /api/user/me
+```
+
+returns the new `isAdmin`.
+
+The user can receive the new admin capability after session/profile refresh or next login.
+
+Do not issue a new JWT solely to encode admin status if authorization already queries DB.
+
+---
+
+# PART 19 — SESSION BEHAVIOUR FOR REVOKED ADMIN
+
+This is critical.
+
+`requireAdmin` must query the database on each admin request or otherwise use authoritative current state.
+
+If Admin A is revoked:
+
+their old JWT must NOT continue granting admin access until token expiry.
+
+Expected:
+
+```text
+old authenticated session
+→ admin endpoint
+→ requireAdmin checks DB
+→ 403
+```
+
+Verify this explicitly.
+
+---
+
+# PART 20 — DATABASE DEFAULT
+
+Inspect `users.is_admin`.
+
+It should have:
+
+```text
+DEFAULT false
+```
+
+If it does not, make the smallest safe additive/default change.
+
+Do not rewrite the table.
+
+---
+
+# PART 21 — AUDIT EVENTS
+
+If an admin audit/event system exists:
+
+record:
+
+```text
+admin_granted
+admin_revoked
+actor_admin_id
+target_user_id
+timestamp
+```
+
+If no audit table exists, do not create a large audit subsystem in FIX-020.
+
+At minimum, log safely server-side without secrets.
+
+Report audit logging as a later hardening task if needed.
+
+---
+
+# PART 22 — USER LIST
+
+Admin user list should accurately display:
+
+```text
+Admin
+User
+```
+
+based on real `is_admin`.
+
+Do not infer from phone number or role.
+
+---
+
+# PART 23 — SECURITY TEST A — REGISTRATION
+
+Register a new normal account using any phone number, including one that would previously match the old admin suffix rule.
+
+Expected:
+
+```text
+is_admin = false
+```
+
+PASS required.
+
+---
+
+# PART 24 — SECURITY TEST B — PROFILE ATTACK
+
+Normal user calls profile endpoint with:
+
+```json
+{
+  "isAdmin": true,
+  "is_admin": true
+}
+```
+
+Expected:
+
+```text
+DB remains false
+```
+
+---
+
+# PART 25 — SECURITY TEST C — NORMAL USER GRANT ATTEMPT
+
+Normal JWT:
+
+```text
+POST admin grant endpoint
+```
+
+Expected:
+
+```text
+403
+```
+
+---
+
+# PART 26 — SECURITY TEST D — ADMIN GRANT
+
+Existing authorized Admin grants User B.
+
+Expected:
+
+```text
+200
+DB users.is_admin = true
+GET /api/user/me for B → isAdmin true
+```
+
+---
+
+# PART 27 — SECURITY TEST E — ADMIN REVOKE
+
+Authorized Admin revokes B.
+
+Expected:
+
+```text
+DB = false
+B's existing session cannot access /api/admin/*
+→ 403
+```
+
+No logout/relogin required for authorization revocation to take effect.
+
+---
+
+# PART 28 — SECURITY TEST F — LAST ADMIN
+
+Attempt to revoke the only remaining admin.
+
+Expected:
+
+```text
+409
+```
+
+DB remains:
+
+```text
+is_admin = true
+```
+
+---
+
+# PART 29 — SECURITY TEST G — HARD-CODED PHONE
+
+Search entire source after changes.
+
+Expected:
+
+```text
+isAdminPhone → 0 production references
+```
+
+No phone constant/pattern should grant admin.
+
+---
+
+# PART 30 — NO ADMIN VIA INTERPRETER APPROVAL
+
+Test:
+
+```text
+pending interpreter
+→ approve interpreter
+```
+
+Expected:
+
+```text
+approval_status = approved
+is_admin remains false
+```
+
+---
+
+# PART 31 — BACKWARD COMPATIBILITY
+
+Existing legitimate admins must remain admins after deployment.
+
+Do not mass-reset `is_admin`.
+
+Do not require re-registration.
+
+---
+
+# PART 32 — DO NOT TOUCH
+
+Do not modify:
+
+* LiveKit
+* calls
+* captions
+* transcripts
+* emergency dispatch
+* bookings
+* interpreter matching
+* avatar storage
+* general DB migration overhaul
+* accessibility
+
+---
+
+# VALIDATION
+
+Run backend TypeScript:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run mobile TypeScript if Admin UI changed.
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected:
+
+```text
+18/18 checks passed
+```
+
+or current equivalent.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-020 passes only if:
+
+1. Hardcoded phone admin elevation is removed.
+2. New registrations always default non-admin.
+3. Profile endpoints cannot set admin.
+4. Interpreter approval cannot set admin.
+5. Only Admin-protected endpoint can change `is_admin`.
+6. Normal user grant attempt returns 403.
+7. Admin grant persists in PostgreSQL.
+8. Admin revoke persists.
+9. Revoked Admin immediately loses backend access.
+10. Last Admin cannot be removed.
+11. Existing legitimate admins are preserved.
+12. `isAdminPhone()` has zero production references.
+13. TypeScript = 0 errors.
+14. Expo Doctor passes if mobile touched.
+15. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-020 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Previous Admin Provisioning
+
+### Hardcoded Logic Removed
+
+### Registration Behaviour
+
+### Profile Security
+
+### Interpreter Approval Security
+
+### Admin Grant Endpoint
+
+### Admin Revoke Endpoint
+
+### Last-Admin Protection
+
+### Revoked Session Test
+
+### Existing Admin Preservation
+
+### Security Tests
+
+### isAdminPhone Search
+
+Report remaining references.
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / exact list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO with exact reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-021.

@@ -57,14 +57,6 @@ function getTwilioClient() {
   return { client: twilio(sid, token), service };
 }
 
-// ── Admin phone helper ────────────────────────────────────────────────────────
-// Flexible match: strips +234 / 234 / leading 0, then compares last 10 digits.
-function isAdminPhone(e164Phone: string): boolean {
-  const ADMIN_10_DIGIT = ['8034365232', '8138269899'];
-  const digits = e164Phone.replace(/^\+?234/, '').replace(/^0/, '').replace(/\D/g, '');
-  return ADMIN_10_DIGIT.includes(digits);
-}
-
 // ── otp_codes table (lazy bootstrap) ─────────────────────────────────────────
 let _otpTableReady: Promise<void> | null = null;
 
@@ -111,11 +103,7 @@ async function upsertUser(phone: string): Promise<{
 
   if (existing.rows.length > 0) {
     const row = existing.rows[0];
-    // Ensure super-admin phones always have is_admin = true
-    const shouldBeAdmin = isAdminPhone(phone);
-    if (shouldBeAdmin && !row.is_admin) {
-      await pool.query(`UPDATE users SET is_admin = true WHERE id = $1`, [row.id]);
-    }
+    // is_admin read exclusively from DB — no phone-based inference (FIX-020)
     return {
       userId:         row.id,
       isNewUser:      false,
@@ -124,18 +112,19 @@ async function upsertUser(phone: string): Promise<{
       approvalStatus: row.approval_status,
       fullName:       row.full_name,
       lga:            row.lga,
-      isAdmin:        shouldBeAdmin || row.is_admin === true,
+      isAdmin:        row.is_admin === true,
       avatarUrl:      row.avatar_url ?? null,
     };
   }
 
-  // Auto-grant admin to designated admin phone numbers on first registration
-  const isAdmin = isAdminPhone(phone);
+  // New user registration — is_admin always false.
+  // Admin privilege is granted exclusively by POST /api/admin/toggle-role
+  // called by an existing admin via the backend.
   const id = randomUUID();
   await pool.query(
     `INSERT INTO users (id, phone, role, is_onboarded, is_admin)
-     VALUES ($1, $2, 'deaf_user', false, $3)`,
-    [id, phone, isAdmin]
+     VALUES ($1, $2, 'deaf_user', false, false)`,
+    [id, phone]
   );
   return {
     userId:         id,
@@ -145,7 +134,7 @@ async function upsertUser(phone: string): Promise<{
     approvalStatus: null,
     fullName:       null,
     lga:            null,
-    isAdmin,
+    isAdmin:        false,
     avatarUrl:      null,
   };
 }

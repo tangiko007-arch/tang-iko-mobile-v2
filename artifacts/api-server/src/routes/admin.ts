@@ -545,6 +545,20 @@ router.post('/toggle-role', requireAuth, requireAdmin, async (req, res) => {
   }
 
   try {
+    // ── Last-admin protection ────────────────────────────────────────────────
+    // Revoking admin (makeAdmin = false) is only allowed when at least two admins
+    // exist, so the platform can never reach zero administrators.
+    if (!makeAdmin) {
+      const countResult = await pool.query(
+        `SELECT COUNT(*) AS count FROM users WHERE is_admin = true`
+      );
+      const adminCount = parseInt((countResult.rows[0] as { count: string }).count, 10);
+      if (adminCount <= 1) {
+        res.status(409).json({ error: 'Cannot remove the last administrator.' });
+        return;
+      }
+    }
+
     const result = await pool.query(
       `UPDATE users
        SET is_admin = $1, updated_at = NOW()
@@ -556,10 +570,10 @@ router.post('/toggle-role', requireAuth, requireAdmin, async (req, res) => {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-    const row = result.rows[0];
+    const row = result.rows[0] as { id: string; phone: string; full_name: string; is_admin: boolean };
+    const action = makeAdmin ? 'admin_granted' : 'admin_revoked';
     console.log(
-      `[admin/toggle-role] User ${row.id} (${row.phone}) is_admin → ${row.is_admin}` +
-      ` (by admin ${requestingUserId})`
+      `[admin/toggle-role] ${action} — target: ${row.id} (${row.phone}) | actor: ${requestingUserId} | is_admin → ${row.is_admin}`
     );
     res.json({
       success: true,

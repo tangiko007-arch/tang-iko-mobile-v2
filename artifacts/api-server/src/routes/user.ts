@@ -1,11 +1,21 @@
 /**
  * routes/user.ts
  *
+ * GET  /api/user/me
+ *   Returns the authenticated user's current profile from the database.
+ *   is_admin is read exclusively from the DB — no phone-based inference.
+ *
+ * POST /api/user/update-profile
+ *   Updates full_name, lga, state, avatar_url.
+ *   Cannot set is_admin — not in SQL, not via Zod, not via any side-effect.
+ *
  * POST /api/user/profile
- *   Saves the user's onboarding profile (full name, role, LGA, etc.).
+ *   Saves onboarding profile (full_name, role, lga, etc.).
  *   Sets is_onboarded = true.
- *   Returns the updated user record.
- *   Requires: Authorization: Bearer <accessToken>
+ *   Cannot set is_admin — not in SQL, not via any path.
+ *   Admin is not a selectable onboarding role.
+ *
+ * FIX-020: isAdminPhone() removed. is_admin is DB-authoritative only.
  */
 
 import { Router, type IRouter } from 'express';
@@ -14,13 +24,6 @@ import { pool } from '@workspace/db';
 import { requireAuth } from '../middleware/requireAuth.js';
 
 const router: IRouter = Router();
-
-// Flexible admin phone matcher — strips +234/234/leading 0, checks last 10 digits
-function isAdminPhone(phone: string): boolean {
-  const ADMIN_10_DIGIT = ['8034365232', '8138269899'];
-  const digits = phone.replace(/^\+?234/, '').replace(/^0/, '').replace(/\D/g, '');
-  return ADMIN_10_DIGIT.includes(digits);
-}
 
 // ─── GET /api/user/me ─────────────────────────────────────────────────────────
 
@@ -41,12 +44,8 @@ router.get('/me', requireAuth, async (req, res) => {
     }
     const row = rows[0];
 
-    // Force admin status for designated super-admin phones
-    const forceAdmin = isAdminPhone(row.phone);
-    if (forceAdmin && !row.is_admin) {
-      await pool.query(`UPDATE users SET is_admin = true WHERE id = $1`, [userId]);
-    }
-
+    // is_admin is read directly from the database.
+    // No phone-number logic. No side-effects. No automatic elevation.
     res.json({
       id:             row.id,
       phone:          row.phone,
@@ -57,7 +56,7 @@ router.get('/me', requireAuth, async (req, res) => {
       role:           row.role,
       approvalStatus: row.approval_status,
       isOnboarded:    row.is_onboarded,
-      isAdmin:        forceAdmin || row.is_admin === true,
+      isAdmin:        row.is_admin === true,
       availability:   row.availability ?? 'available',
     });
   } catch (err) {
@@ -69,11 +68,13 @@ router.get('/me', requireAuth, async (req, res) => {
 
 // ─── POST /api/user/update-profile ───────────────────────────────────────────
 
+// Explicitly excludes is_admin, isAdmin, role promotion.
+// Zod strips unknown keys; SQL also does not reference is_admin.
 const UpdateProfileSchema = z.object({
   fullName:  z.string().min(1).max(80).optional(),
   lga:       z.string().min(1).max(80).optional(),
   state:     z.string().min(1).max(80).optional(),
-  avatarUrl: z.string().max(8_000_000).nullable().optional(), // data URL or null (10 MB safe)
+  avatarUrl: z.string().max(8_000_000).nullable().optional(),
 });
 
 router.post('/update-profile', requireAuth, async (req, res) => {
@@ -87,6 +88,9 @@ router.post('/update-profile', requireAuth, async (req, res) => {
   const userId = req.user!.userId;
 
   try {
+    // is_admin is NOT referenced in this UPDATE.
+    // Even if the client sends isAdmin or is_admin in the body, it is stripped
+    // by Zod and never reaches SQL.
     const result = await pool.query(
       `UPDATE users
        SET full_name  = COALESCE($1, full_name),
@@ -107,12 +111,7 @@ router.post('/update-profile', requireAuth, async (req, res) => {
 
     const row = result.rows[0];
 
-    // Force admin status for designated super-admin phones
-    const forceAdmin = isAdminPhone(row.phone);
-    if (forceAdmin && !row.is_admin) {
-      await pool.query(`UPDATE users SET is_admin = true WHERE id = $1`, [userId]);
-    }
-
+    // is_admin returned directly from DB — no side-effects, no phone check.
     console.log('[user/update-profile] updated userId:', userId);
     res.json({
       success: true,
@@ -123,7 +122,7 @@ router.post('/update-profile', requireAuth, async (req, res) => {
         lga:       row.lga,
         state:     row.state,
         avatarUrl: row.avatar_url,
-        isAdmin:   forceAdmin || row.is_admin === true,
+        isAdmin:   row.is_admin === true,
       },
     });
   } catch (err) {
@@ -133,6 +132,11 @@ router.post('/update-profile', requireAuth, async (req, res) => {
   }
 });
 
+// ─── POST /api/user/profile ───────────────────────────────────────────────────
+
+// Onboarding profile save.
+// Role enum explicitly excludes 'admin' — Admin is a privilege flag, not a role.
+// is_admin is not in the SQL UPDATE and not in the response body.
 const ProfileSchema = z.object({
   fullName:         z.string().min(1, 'Full name is required').max(80),
   role:             z.enum(['deaf_user', 'doctor_nurse', 'interpreter', 'family_member', 'hearing_user']),
@@ -193,6 +197,7 @@ router.post('/profile', requireAuth, async (req, res) => {
         isOnboarded:      row.is_onboarded,
         gender:           row.gender,
         emergencyContact: row.emergency_contact,
+        // is_admin intentionally omitted — not changed by this endpoint
       },
     });
   } catch (err) {

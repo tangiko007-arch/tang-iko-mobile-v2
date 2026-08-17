@@ -24,12 +24,7 @@ app.listen(port, (err) => {
 
   logger.info({ port }, "Server listening");
 
-  // Idempotent super-admin grant — runs every startup to catch pre-existing rows
-  pool.query(`UPDATE users SET is_admin = true WHERE phone LIKE '%8138269899'`)
-    .then(({ rowCount }) => {
-      if (rowCount && rowCount > 0) {
-        logger.info({ rowCount }, "[startup] Super-admin grant applied to existing user(s)");
-      }
-    })
-    .catch((err) => logger.warn({ err }, "[startup] Super-admin grant query failed (non-fatal)"));
+  // Ensure is_admin column has a safe default (idempotent, non-destructive)
+  pool.query(`ALTER TABLE IF EXISTS users ALTER COLUMN is_admin SET DEFAULT false`)
+    .catch((err) => logger.warn({ err }, "[startup] is_admin DEFAULT migration skipped (non-fatal)"));
 });

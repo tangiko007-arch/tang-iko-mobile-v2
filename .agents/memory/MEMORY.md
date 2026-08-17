@@ -9,3 +9,4 @@
 - [TangIKO STT agent](tangiko-stt-agent.md) — FIX-011: @livekit/agents worker, agent=file path not object, stt.SpeechEventType, @types/express v5 param cast
 - [TangIKO call state polish](tangiko-call-state-polish.md) — FIX-015: /fail endpoint, failCall, cancel vs end pre-connect, HUD states, everConnectedRef, notification dismiss
 - [TangIKO emergency dispatch](tangiko-emergency-dispatch.md) — FIX-016/017: state machine, atomic accept, dashboardRefreshBus, availability lifecycle
+- [TangIKO admin provisioning](tangiko-admin-provisioning.md) — FIX-020: isAdminPhone() removed, DB-only is_admin, toggle-role is sole write path, last-admin protection

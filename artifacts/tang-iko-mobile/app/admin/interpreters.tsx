@@ -90,12 +90,16 @@ async function fetchAdminUsers(_token: string): Promise<AdminUser[]> {
   return data.users as AdminUser[];
 }
 
+/**
+ * Toggle admin privilege for a user.
+ * Returns the server-authoritative isAdmin value from the response body.
+ * The __DEV__ stub was removed in FIX-020 — real API call always fires.
+ */
 async function toggleRole(
   targetUserId: string,
   makeAdmin: boolean,
   token: string
-): Promise<void> {
-  if (__DEV__) { await new Promise((r) => setTimeout(r, 600)); return; }
+): Promise<{ isAdmin: boolean }> {
   const res = await fetch(`${BASE_URL}/admin/toggle-role`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -105,6 +109,9 @@ async function toggleRole(
     const body = await res.json().catch(() => ({}));
     throw new Error((body as any).error ?? 'Failed to toggle role');
   }
+  const data = await res.json() as { success: boolean; user: { id: string; isAdmin: boolean } };
+  // Use the server-returned value — never manufacture admin state locally (FIX-020 Part 17)
+  return { isAdmin: data.user.isAdmin };
 }
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
@@ -247,9 +254,10 @@ export default function AdminInterpretersScreen() {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
             setTogglingId(user.id);
             try {
-              await toggleRole(user.id, makeAdmin, token);
+              // Use server-returned isAdmin — never manufacture admin state locally (FIX-020)
+              const { isAdmin: confirmedAdmin } = await toggleRole(user.id, makeAdmin, token);
               setUsers((prev) =>
-                prev.map((u) => u.id === user.id ? { ...u, isAdmin: makeAdmin } : u)
+                prev.map((u) => u.id === user.id ? { ...u, isAdmin: confirmedAdmin } : u)
               );
             } catch (err: any) {
               Alert.alert('Error', err?.message ?? 'Could not update admin status.');
