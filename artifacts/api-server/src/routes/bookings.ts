@@ -35,6 +35,8 @@ import {
   sendBookingRequestNotification,
   sendBookingAcceptedNotification,
   sendBookingRejectedNotification,
+  sendBookingCancelledNotification,
+  sendBookingRescheduledNotification,
 } from '../services/pushNotifications.js';
 
 const router: IRouter = Router();
@@ -377,6 +379,286 @@ router.get('/interpreter', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('[bookings/interpreter] DB error:', err);
     res.status(500).json({ error: 'Failed to fetch interpreter bookings' });
+  }
+});
+
+// Statuses that allow cancellation / rescheduling by the requester
+const CANCELLABLE_STATUSES   = ['pending', 'confirmed', 'accepted'];
+const RESCHEDULABLE_STATUSES = ['pending', 'confirmed', 'accepted'];
+
+const RescheduleSchema = z.object({
+  date:      z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date must be YYYY-MM-DD'),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, 'startTime must be HH:MM'),
+  duration:  z.number().int().min(1).max(480),
+});
+
+// ─── POST /api/bookings/:id/cancel ────────────────────────────────────────────
+//
+// Only the booking owner (requester) may cancel.
+// Cancellation is atomic — single conditional UPDATE.
+// Only pending/confirmed/accepted bookings can be cancelled.
+// Past bookings (scheduled_start <= NOW) cannot be cancelled.
+// Cancelled status is non-blocking so the interpreter's slot is released immediately.
+
+router.post('/:id/cancel', requireAuth, async (req, res) => {
+  const bookingId = req.params['id'];
+  const { userId } = req.user!;
+
+  try {
+    await ensureTablesAndSeed();
+
+    // ── Atomic UPDATE: owner match + cancellable status + not yet started ────
+    const { rows } = await pool.query(
+      `UPDATE bookings
+       SET status = 'cancelled'
+       WHERE id              = $1
+         AND user_id         = $2
+         AND status          = ANY($3::text[])
+         AND scheduled_start > NOW()
+       RETURNING id, status, interpreter_id`,
+      [bookingId, userId, CANCELLABLE_STATUSES]
+    );
+
+    if (rows.length > 0) {
+      // ── Success — notify interpreter (non-fatal) ───────────────────────────
+      const cancelled = rows[0] as { id: string; status: string; interpreter_id: string };
+      console.log(`[bookings/cancel] id:${cancelled.id} cancelled by requester:${userId}`);
+
+      getDeviceTokensForUsers([cancelled.interpreter_id])
+        .then((tokens) => {
+          if (tokens.length === 0) return;
+          return sendBookingCancelledNotification({ deviceTokens: tokens, bookingId: cancelled.id });
+        })
+        .catch((fcmErr: unknown) => {
+          console.error('[bookings/cancel] FCM notify interpreter failed (non-fatal):', fcmErr);
+        });
+
+      res.json({ success: true, status: cancelled.status, bookingId: cancelled.id });
+      return;
+    }
+
+    // ── 0 rows — determine reason ─────────────────────────────────────────────
+    const check = await pool.query(
+      `SELECT status, user_id, scheduled_start FROM bookings WHERE id = $1`,
+      [bookingId]
+    );
+
+    if (check.rows.length === 0) {
+      res.status(404).json({ error: 'Booking not found' });
+      return;
+    }
+
+    const b = check.rows[0] as { status: string; user_id: string; scheduled_start: Date | null };
+
+    if (b.user_id !== userId) {
+      res.status(403).json({ error: 'You are not the owner of this booking' });
+      return;
+    }
+
+    // Check: past booking?
+    if (b.scheduled_start && new Date(b.scheduled_start) <= new Date()) {
+      res.status(409).json({
+        error:         'Cannot cancel a booking that has already started or passed.',
+        currentStatus: b.status,
+      });
+      return;
+    }
+
+    // Terminal status (cancelled / rejected / completed)
+    res.status(409).json({
+      error:         'This booking cannot be cancelled.',
+      currentStatus: b.status,
+    });
+  } catch (err) {
+    console.error('[bookings/cancel] error:', err);
+    res.status(500).json({ error: 'Failed to cancel booking' });
+  }
+});
+
+// ─── POST /api/bookings/:id/reschedule ────────────────────────────────────────
+//
+// Only the booking owner (requester) may reschedule.
+// Runs inside a transaction with an interpreter-scoped advisory lock.
+// Overlap check excludes the current booking being rescheduled.
+// Status rule:
+//   pending   → stays pending
+//   accepted / confirmed → reverts to pending  (interpreter must re-approve new slot)
+// The interpreter is notified via FCM after commit (non-fatal).
+
+router.post('/:id/reschedule', requireAuth, async (req, res) => {
+  const bookingId = req.params['id'];
+  const { userId } = req.user!;
+
+  const parsed = RescheduleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid reschedule data', issues: parsed.error.issues });
+    return;
+  }
+
+  const { date, startTime, duration } = parsed.data;
+  const newScheduledStart = `${date} ${startTime}:00+01:00`;
+
+  try {
+    await ensureTablesAndSeed();
+
+    // 1. Must be in the future
+    const nowCheck = await pool.query(
+      `SELECT ($1::timestamptz) <= NOW() AS is_past`,
+      [newScheduledStart]
+    );
+    if ((nowCheck.rows[0] as { is_past: boolean })?.is_past) {
+      res.status(400).json({ error: 'Cannot reschedule to a time in the past' });
+      return;
+    }
+
+    // 2. Load booking — verify ownership + reschedulable status + not past start
+    const bookingCheck = await pool.query(
+      `SELECT id, user_id, status, interpreter_id, scheduled_start
+       FROM bookings WHERE id = $1`,
+      [bookingId]
+    );
+
+    if (bookingCheck.rows.length === 0) {
+      res.status(404).json({ error: 'Booking not found' });
+      return;
+    }
+
+    const booking = bookingCheck.rows[0] as {
+      id: string; user_id: string; status: string;
+      interpreter_id: string; scheduled_start: Date | null;
+    };
+
+    if (booking.user_id !== userId) {
+      res.status(403).json({ error: 'You are not the owner of this booking' });
+      return;
+    }
+
+    if (!RESCHEDULABLE_STATUSES.includes(booking.status)) {
+      res.status(409).json({
+        error:         'This booking cannot be rescheduled.',
+        currentStatus: booking.status,
+      });
+      return;
+    }
+
+    if (booking.scheduled_start && new Date(booking.scheduled_start) <= new Date()) {
+      res.status(409).json({
+        error: 'Cannot reschedule a booking that has already started or passed.',
+      });
+      return;
+    }
+
+    // 3. Interpreter still active and approved
+    const interpCheck = await pool.query(
+      `SELECT id FROM users
+       WHERE id = $1 AND role = 'interpreter' AND approval_status = 'approved'`,
+      [booking.interpreter_id]
+    );
+    if (interpCheck.rows.length === 0) {
+      res.status(409).json({ error: 'The assigned interpreter is no longer available.' });
+      return;
+    }
+
+    // 4. Transaction + advisory lock → overlap check (excluding this booking) → UPDATE
+    const client = await pool.connect();
+    let updatedBookingId = '';
+    let interpreterIdForFcm = booking.interpreter_id;
+    let newStatus = booking.status;
+
+    try {
+      await client.query('BEGIN');
+
+      // Interpreter-scoped advisory lock (same pattern as /create)
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [booking.interpreter_id]);
+
+      // Overlap check — CRITICAL: exclude the booking being rescheduled (AND b.id <> $2)
+      const overlapCheck = await client.query(
+        `SELECT COUNT(*) AS cnt
+         FROM bookings b
+         WHERE b.interpreter_id = $1
+           AND b.id             <> $2
+           AND b.status         = ANY($3::text[])
+           AND b.scheduled_start IS NOT NULL
+           AND b.scheduled_start < ($4::timestamptz + ($5 || ' minutes')::interval)
+           AND b.scheduled_end   > $4::timestamptz`,
+        [booking.interpreter_id, bookingId, BLOCKING_STATUSES, newScheduledStart, duration]
+      );
+      const overlapCount = parseInt((overlapCheck.rows[0] as { cnt: string }).cnt, 10);
+      if (overlapCount > 0) {
+        await client.query('ROLLBACK');
+        res.status(409).json({ error: 'Interpreter is no longer available for that time.' });
+        return;
+      }
+
+      // Status rule: accepted/confirmed → pending (interpreter must re-approve new slot)
+      if (booking.status === 'accepted' || booking.status === 'confirmed') {
+        newStatus = 'pending';
+      }
+
+      // Update schedule + status
+      const { rows: updated } = await client.query(
+        `UPDATE bookings
+         SET booking_date    = $1,
+             start_time      = $2,
+             duration        = $3,
+             scheduled_start = $4::timestamptz,
+             scheduled_end   = ($4::timestamptz + ($5 || ' minutes')::interval),
+             status          = $6
+         WHERE id = $7
+         RETURNING id, status, scheduled_start, scheduled_end, interpreter_id`,
+        [date, startTime, duration, newScheduledStart, duration, newStatus, bookingId]
+      );
+
+      await client.query('COMMIT');
+
+      const upd = updated[0] as {
+        id: string; status: string;
+        scheduled_start: Date; scheduled_end: Date;
+        interpreter_id: string;
+      };
+      updatedBookingId    = upd.id;
+      interpreterIdForFcm = upd.interpreter_id;
+      newStatus           = upd.status;
+
+      console.log(
+        `[bookings/reschedule] id:${upd.id} rescheduled to ${newScheduledStart} ` +
+        `(${duration}min) status:${upd.status}`
+      );
+
+      res.json({
+        success:        true,
+        bookingId:      upd.id,
+        status:         upd.status,
+        scheduledStart: upd.scheduled_start,
+        scheduledEnd:   upd.scheduled_end,
+        date,
+        startTime,
+        duration,
+      });
+    } catch (txErr) {
+      await client.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    // 5. Notify interpreter (non-fatal, after response)
+    if (updatedBookingId) {
+      getDeviceTokensForUsers([interpreterIdForFcm])
+        .then((tokens) => {
+          if (tokens.length === 0) return;
+          return sendBookingRescheduledNotification({
+            deviceTokens: tokens,
+            bookingId:    updatedBookingId,
+          });
+        })
+        .catch((fcmErr: unknown) => {
+          console.error('[bookings/reschedule] FCM notify interpreter failed (non-fatal):', fcmErr);
+        });
+    }
+  } catch (err) {
+    console.error('[bookings/reschedule] error:', err);
+    res.status(500).json({ error: 'Failed to reschedule booking' });
   }
 });
 

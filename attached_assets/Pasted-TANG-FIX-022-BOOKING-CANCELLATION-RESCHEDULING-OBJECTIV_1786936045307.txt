@@ -1,0 +1,753 @@
+TANG FIX-022 — BOOKING CANCELLATION & RESCHEDULING
+
+OBJECTIVE
+
+Add real requester-controlled booking cancellation and safe rescheduling.
+
+Required flow:
+
+Requester has booking
+→ can Cancel
+→ DB status becomes cancelled
+→ interpreter is notified
+→ slot becomes available again
+
+OR
+
+Requester chooses Reschedule
+→ chooses new date/time/duration
+→ backend checks real interpreter availability
+→ prevents overlap/race conditions
+→ existing booking is safely updated or replaced
+→ both requester and interpreter see authoritative new schedule
+
+No mock booking changes.
+No client-only cancellation.
+No unsafe status overwrite.
+
+--------------------------------------------------
+PART 1 — AUDIT CURRENT BOOKING FLOW
+--------------------------------------------------
+
+Inspect:
+
+artifacts/api-server/src/routes/bookings.ts
+artifacts/api-server/src/routes/interpreters.ts
+artifacts/tang-iko-mobile/services/bookingApi.ts
+artifacts/tang-iko-mobile/app/my-bookings.tsx
+artifacts/tang-iko-mobile/app/interpreter-bookings.tsx
+artifacts/api-server/src/services/pushNotifications.ts
+
+Determine:
+
+- actual booking status enum/values
+- current blocking statuses
+- whether any cancel/reschedule endpoint already exists
+- whether booking timestamps are TIMESTAMPTZ
+- how advisory locking is currently implemented
+- existing FCM booking payload architecture
+
+Do not duplicate working functionality.
+
+--------------------------------------------------
+PART 2 — REQUESTER CANCEL ENDPOINT
+--------------------------------------------------
+
+Create:
+
+POST /api/bookings/:id/cancel
+
+Protected by requireAuth.
+
+Requester identity comes from req.user.userId.
+
+Only the booking owner may cancel.
+
+Do not accept requester user ID in the body.
+
+Allowed only for cancellable states such as:
+
+pending
+accepted
+confirmed
+
+Use actual current project statuses.
+
+Do not allow cancelling:
+
+cancelled
+rejected
+completed
+
+or other terminal states.
+
+--------------------------------------------------
+PART 3 — ATOMIC CANCELLATION
+--------------------------------------------------
+
+Prefer single conditional UPDATE:
+
+UPDATE bookings
+SET status = 'cancelled'
+WHERE id = $1
+  AND user_id = $2
+  AND status IN (...)
+RETURNING ...
+
+If no row returned:
+
+- booking missing → 404
+- wrong requester → 403
+- already terminal → 409
+
+Do not overwrite terminal state.
+
+--------------------------------------------------
+PART 4 — SLOT RELEASE
+--------------------------------------------------
+
+FIX-018 defines cancelled as non-blocking.
+
+Verify immediately after cancellation:
+
+GET /api/interpreters/available
+
+for the same interpreter/date/time/duration.
+
+Expected:
+
+interpreter appears again
+
+provided no other overlapping blocking booking exists.
+
+PASS required.
+
+--------------------------------------------------
+PART 5 — INTERPRETER NOTIFICATION
+--------------------------------------------------
+
+After successful cancellation:
+
+send FCM to assigned interpreter:
+
+type = booking_cancelled
+bookingId
+
+Suggested notification:
+
+Title:
+Booking Cancelled
+
+Body:
+A booking on your schedule has been cancelled.
+
+Notification failure must not roll back the DB cancellation.
+
+--------------------------------------------------
+PART 6 — REQUESTER CANCEL UX
+--------------------------------------------------
+
+In:
+
+app/my-bookings.tsx
+
+For cancellable upcoming bookings add:
+
+Cancel Booking
+
+Use confirmation:
+
+Cancel this booking?
+
+Cancel
+Confirm Cancellation
+
+Do not cancel on one accidental tap.
+
+--------------------------------------------------
+PART 7 — CANCEL LOADING STATE
+--------------------------------------------------
+
+While cancellation is running:
+
+- disable repeat tap
+- prevent duplicate requests
+- keep row visible until backend confirms
+
+After success:
+
+update from server-authoritative response
+or refresh bookings immediately.
+
+Do not optimistically mark cancelled before backend success.
+
+--------------------------------------------------
+PART 8 — INTERPRETER SCHEDULE REFRESH
+--------------------------------------------------
+
+When interpreter receives:
+
+booking_cancelled
+
+trigger booking refresh using existing bookingRefreshBus.
+
+Cancelled booking should leave Upcoming and appear in Past/Cancelled as appropriate.
+
+No app restart required.
+
+--------------------------------------------------
+PART 9 — RESCHEDULE ENDPOINT
+--------------------------------------------------
+
+Create:
+
+POST /api/bookings/:id/reschedule
+
+Requester only.
+
+Input:
+
+date
+startTime
+duration
+
+and only other currently-supported reschedulable fields if necessary.
+
+Do NOT permit changing booking owner.
+
+Prefer keeping the same interpreter initially.
+
+--------------------------------------------------
+PART 10 — RESCHEDULE VALIDATION
+--------------------------------------------------
+
+Server validates:
+
+- booking exists
+- requester owns it
+- booking status is reschedulable
+- new start is in the future
+- duration valid
+- assigned interpreter still exists and is approved
+- new interval does not overlap another blocking booking
+
+Critical:
+
+When checking overlap, exclude the booking being rescheduled itself.
+
+Example:
+
+AND b.id <> currentBookingId
+
+--------------------------------------------------
+PART 11 — ADVISORY LOCK
+--------------------------------------------------
+
+Reuse the FIX-018 interpreter advisory lock:
+
+pg_advisory_xact_lock(hashtext(interpreterId))
+
+Reschedule must run inside a transaction.
+
+Required flow:
+
+BEGIN
+→ lock interpreter
+→ overlap re-check excluding current booking
+→ update scheduled_start / scheduled_end
+→ COMMIT
+
+Do not do check outside the transaction and update later.
+
+--------------------------------------------------
+PART 12 — RESCHEDULE RACE PROTECTION
+--------------------------------------------------
+
+Two requesters trying to move bookings into the same slot:
+
+exactly one should succeed.
+
+Other should receive:
+
+409 Interpreter is no longer available for that time.
+
+No overlapping final DB rows.
+
+--------------------------------------------------
+PART 13 — RESCHEDULE STATUS
+--------------------------------------------------
+
+Determine safest status behavior.
+
+If booking was:
+
+pending
+→ remain pending
+
+If booking was:
+accepted / confirmed
+→ either preserve accepted status
+OR return it to pending only if product rules require interpreter re-approval.
+
+DO NOT guess.
+
+Inspect current intended booking semantics.
+
+Preferred safety rule:
+
+If interpreter already accepted and the requester changes date/time, require interpreter to approve the new schedule again.
+
+That means:
+
+accepted → pending after reschedule
+
+and notify interpreter as a new/revised request.
+
+Use this rule unless the current codebase clearly specifies otherwise.
+
+Document final decision.
+
+--------------------------------------------------
+PART 14 — RESCHEDULE FCM
+--------------------------------------------------
+
+After successful reschedule notify interpreter:
+
+type = booking_rescheduled
+bookingId
+
+Suggested:
+
+Title:
+Booking Rescheduled
+
+Body:
+A booking request has a new date or time.
+
+If accepted bookings revert to pending, make that clear in UI/state.
+
+--------------------------------------------------
+PART 15 — RESCHEDULE MOBILE API
+--------------------------------------------------
+
+Extend:
+
+services/bookingApi.ts
+
+with:
+
+cancelBooking(bookingId)
+rescheduleBooking(bookingId, input)
+
+Use authedFetch.
+
+No duplicated JWT logic.
+
+--------------------------------------------------
+PART 16 — RESCHEDULE UI
+--------------------------------------------------
+
+In My Bookings, for eligible upcoming bookings provide:
+
+Reschedule
+
+Use the existing date/time/duration UI patterns from:
+
+book-interpreter.tsx
+
+Do not add a calendar library.
+
+Reuse current picker style/components where practical.
+
+--------------------------------------------------
+PART 17 — RESCHEDULE FAILURE
+--------------------------------------------------
+
+If new slot becomes unavailable:
+
+show:
+
+This interpreter is no longer available at that time. Please choose another time.
+
+Keep existing booking unchanged.
+
+Do not partially update date/time.
+
+--------------------------------------------------
+PART 18 — PAST BOOKING
+--------------------------------------------------
+
+Past bookings cannot be:
+
+cancelled
+rescheduled
+
+Backend must enforce this.
+
+Do not rely only on hiding buttons.
+
+--------------------------------------------------
+PART 19 — REJECTED/CANCELLED BOOKING
+--------------------------------------------------
+
+A booking already:
+
+rejected
+cancelled
+completed
+
+cannot be rescheduled through this endpoint.
+
+Require a new booking instead.
+
+Return 409.
+
+--------------------------------------------------
+PART 20 — REQUESTER SECURITY
+--------------------------------------------------
+
+Booking belonging to User A.
+
+User B:
+
+POST /:id/cancel
+POST /:id/reschedule
+
+Expected:
+
+403 or 404
+
+DB unchanged.
+
+--------------------------------------------------
+PART 21 — INTERPRETER SECURITY
+--------------------------------------------------
+
+Interpreter must not cancel the requester’s booking using requester cancellation endpoint.
+
+Their actions remain:
+
+accept
+reject
+
+Do not conflate roles.
+
+--------------------------------------------------
+PART 22 — MY BOOKINGS STATUS
+--------------------------------------------------
+
+After cancellation:
+
+Requester My Bookings must show:
+
+Cancelled
+
+After reschedule:
+
+Requester sees new date/time immediately from backend.
+
+No stale form-state confirmation.
+
+--------------------------------------------------
+PART 23 — INTERPRETER BOOKING SCREEN
+--------------------------------------------------
+
+After cancellation:
+
+interpreter schedule refreshes and shows cancelled appropriately.
+
+After reschedule:
+
+interpreter sees updated schedule.
+
+If status reverted to pending:
+
+booking appears under Booking Requests again.
+
+--------------------------------------------------
+PART 24 — FCM EVENT HANDLING
+--------------------------------------------------
+
+Update app/_layout.tsx and bookingRefreshBus integration for:
+
+booking_cancelled
+booking_rescheduled
+
+Do not create another event bus.
+
+Reuse bookingRefreshBus.
+
+--------------------------------------------------
+PART 25 — TEST A — CANCEL PENDING
+--------------------------------------------------
+
+Create future pending booking.
+
+Requester cancels.
+
+Expected:
+
+status = cancelled
+
+Interpreter availability for same slot:
+
+available
+
+Interpreter receives booking_cancelled FCM.
+
+PASS.
+
+--------------------------------------------------
+PART 26 — TEST B — CANCEL ACCEPTED
+--------------------------------------------------
+
+Create accepted future booking.
+
+Requester cancels.
+
+Expected:
+
+status = cancelled
+
+slot released
+
+interpreter notified
+
+PASS.
+
+--------------------------------------------------
+PART 27 — TEST C — CANCEL PAST
+--------------------------------------------------
+
+Attempt cancellation after scheduled start.
+
+Expected:
+
+409
+
+DB unchanged.
+
+--------------------------------------------------
+PART 28 — TEST D — RESCHEDULE PENDING
+--------------------------------------------------
+
+Pending booking:
+
+10:00–11:00
+
+Move to:
+
+12:00–13:00
+
+Expected:
+
+same booking ID
+new scheduled_start
+new scheduled_end
+status consistent with rule
+
+Old 10:00 slot becomes available.
+New 12:00 slot blocked.
+
+--------------------------------------------------
+PART 29 — TEST E — RESCHEDULE ACCEPTED
+--------------------------------------------------
+
+Accepted booking moved to new time.
+
+If using safe rule:
+
+status becomes pending
+interpreter notified
+booking returns to Booking Requests
+
+Verify requester sees Pending.
+
+--------------------------------------------------
+PART 30 — TEST F — RESCHEDULE CONFLICT
+--------------------------------------------------
+
+Interpreter already booked:
+
+14:00–15:00
+
+Attempt move another booking to:
+
+14:30–15:30
+
+Expected:
+
+409
+
+Original booking keeps its old schedule.
+
+--------------------------------------------------
+PART 31 — TEST G — RESCHEDULE ADJACENT
+--------------------------------------------------
+
+Existing booking:
+
+14:00–15:00
+
+Move to:
+
+15:00–16:00
+
+Expected:
+
+success
+
+No false overlap.
+
+--------------------------------------------------
+PART 32 — TEST H — CONCURRENT RESCHEDULE
+--------------------------------------------------
+
+Two concurrent reschedules to overlapping slot.
+
+Expected:
+
+one succeeds
+one 409
+
+No double booking.
+
+--------------------------------------------------
+PART 33 — MOCK AUDIT
+--------------------------------------------------
+
+No mock/fake/seed cancellation or reschedule behavior.
+
+No __DEV__ bypass.
+
+--------------------------------------------------
+PART 34 — DO NOT TOUCH
+--------------------------------------------------
+
+Do not modify:
+
+LiveKit
+calls
+captions
+transcripts
+emergency matching
+admin provisioning
+avatar storage
+language capability schema
+general migration architecture
+
+--------------------------------------------------
+VALIDATION
+--------------------------------------------------
+
+Backend:
+
+npx tsc -p tsconfig.json --noEmit
+
+Expected:
+0 errors
+
+Mobile:
+
+npx tsc -p tsconfig.json --noEmit
+
+Expected:
+0 errors
+
+Expo:
+
+npx expo-doctor
+
+Expected all checks pass.
+
+--------------------------------------------------
+ACCEPTANCE CRITERIA
+--------------------------------------------------
+
+FIX-022 passes only if:
+
+1. Requester can cancel pending booking.
+2. Requester can cancel future accepted booking.
+3. Cancellation is atomic.
+4. Cancelled booking releases the slot.
+5. Interpreter receives cancellation update.
+6. Requester can reschedule eligible booking.
+7. New slot is server-validated.
+8. Reschedule uses transaction + advisory lock.
+9. Conflict leaves original booking unchanged.
+10. Race protection works.
+11. Past bookings cannot cancel/reschedule.
+12. Other users cannot modify booking.
+13. Interpreter UI refreshes.
+14. Requester UI refreshes.
+15. FCM failure is non-fatal.
+16. TypeScript = 0 errors.
+17. Expo Doctor passes.
+18. No unrelated changes.
+
+--------------------------------------------------
+FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+## TANG FIX-022 RESULT
+
+### Status
+
+### Files Changed
+
+### Cancellation Endpoint
+
+### Cancellation UX
+
+### Slot Release Test
+
+### Cancellation FCM
+
+### Reschedule Endpoint
+
+### Reschedule Status Rule
+
+### Advisory Lock / Transaction
+
+### Conflict Test
+
+### Race Test
+
+### Past Booking Protection
+
+### Ownership Security
+
+### Requester Synchronization
+
+### Interpreter Synchronization
+
+### FCM Reschedule
+
+### Mock Audit
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+YES/NO + reason
+
+### EAS Update
+YES/NO
+
+### Backend Republish
+YES/NO
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-023.

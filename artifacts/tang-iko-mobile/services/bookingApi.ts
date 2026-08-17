@@ -14,6 +14,10 @@
  *  - getInterpreterBookings() — GET /api/bookings/interpreter
  *  - acceptBooking(bookingId) — POST /api/bookings/:id/accept
  *  - rejectBooking(bookingId) — POST /api/bookings/:id/reject
+ *
+ * FIX-022:
+ *  - cancelBooking(bookingId)                   — POST /api/bookings/:id/cancel
+ *  - rescheduleBooking(bookingId, RescheduleInput) — POST /api/bookings/:id/reschedule
  */
 
 import { authedFetch, BASE_URL } from '@/services/apiClient';
@@ -104,6 +108,23 @@ export interface BookingActionResult {
   success: boolean;
   status: string;
   bookingId: string;
+}
+
+export interface RescheduleInput {
+  date:      string;   // YYYY-MM-DD
+  startTime: string;   // HH:MM
+  duration:  number;   // minutes (1-480)
+}
+
+export interface RescheduleResult {
+  success:        boolean;
+  bookingId:      string;
+  status:         string;
+  scheduledStart: string | null;
+  scheduledEnd:   string | null;
+  date:           string;
+  startTime:      string;
+  duration:       number;
 }
 
 // ─── API calls ────────────────────────────────────────────────────────────────
@@ -263,6 +284,77 @@ export async function rejectBooking(bookingId: string): Promise<BookingActionRes
     };
   } catch (err) {
     console.error(`[bookingApi] rejectBooking FAILED — ${String(err)}`);
+    throw err;
+  }
+}
+
+/**
+ * Cancel an upcoming booking as the requester.
+ * Only pending/confirmed/accepted bookings with a future scheduled_start can be cancelled.
+ * Throws on 409 (already terminal or past) so the caller can handle gracefully.
+ */
+export async function cancelBooking(bookingId: string): Promise<BookingActionResult> {
+  const url = `${BASE_URL}/bookings/${bookingId}/cancel`;
+  console.log(`[bookingApi] POST ${url}`);
+  try {
+    const res = await authedFetch(url, { method: 'POST' });
+    const body = await res.json().catch(() => ({})) as {
+      success?: boolean; status?: string; bookingId?: string; error?: string;
+    };
+    if (!res.ok) {
+      const err = new Error(body.error ?? `Server error ${res.status}`) as Error & { status: number };
+      (err as Error & { status: number }).status = res.status;
+      throw err;
+    }
+    return {
+      success:   body.success  ?? true,
+      status:    body.status   ?? 'cancelled',
+      bookingId: body.bookingId ?? bookingId,
+    };
+  } catch (err) {
+    console.error(`[bookingApi] cancelBooking FAILED — ${String(err)}`);
+    throw err;
+  }
+}
+
+/**
+ * Reschedule an upcoming booking as the requester.
+ * The server validates the new slot, runs a transaction with an advisory lock,
+ * and re-checks availability excluding the current booking.
+ * If the booking was accepted/confirmed it reverts to pending so the interpreter
+ * must re-approve the new time.
+ * Throws on 409 (conflict / terminal state) so the caller can surface the right error.
+ */
+export async function rescheduleBooking(
+  bookingId: string,
+  input: RescheduleInput,
+): Promise<RescheduleResult> {
+  const url = `${BASE_URL}/bookings/${bookingId}/reschedule`;
+  console.log(`[bookingApi] POST ${url}`);
+  try {
+    const res = await authedFetch(url, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify(input),
+    });
+    const body = await res.json().catch(() => ({})) as Partial<RescheduleResult> & { error?: string };
+    if (!res.ok) {
+      const err = new Error(body.error ?? `Server error ${res.status}`) as Error & { status: number };
+      err.status = res.status;
+      throw err;
+    }
+    return {
+      success:        body.success        ?? true,
+      bookingId:      body.bookingId      ?? bookingId,
+      status:         body.status         ?? 'pending',
+      scheduledStart: body.scheduledStart ?? null,
+      scheduledEnd:   body.scheduledEnd   ?? null,
+      date:           body.date           ?? input.date,
+      startTime:      body.startTime      ?? input.startTime,
+      duration:       body.duration       ?? input.duration,
+    };
+  } catch (err) {
+    console.error(`[bookingApi] rescheduleBooking FAILED — ${String(err)}`);
     throw err;
   }
 }

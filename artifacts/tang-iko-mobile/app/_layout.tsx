@@ -245,11 +245,13 @@ function NotificationGate() {
         triggerDashboardRefresh();
       }
 
-      // FIX-021 — Booking FCM: refresh interpreter schedule and requester bookings
+      // FIX-021/022 — Booking FCM: refresh interpreter schedule and requester bookings
       if (
-        data.type === 'booking_request'  ||
-        data.type === 'booking_accepted' ||
-        data.type === 'booking_rejected'
+        data.type === 'booking_request'     ||
+        data.type === 'booking_accepted'    ||
+        data.type === 'booking_rejected'    ||
+        data.type === 'booking_cancelled'   ||
+        data.type === 'booking_rescheduled'
       ) {
         triggerBookingRefresh();
       }

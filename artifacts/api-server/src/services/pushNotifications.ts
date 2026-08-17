@@ -455,3 +455,97 @@ export async function sendBookingRejectedNotification(
     console.error('[push] sendBookingRejectedNotification error (non-fatal):', err);
   }
 }
+
+// ─── Booking cancelled notification (to interpreter) ─────────────────────────
+
+export interface BookingCancelledPayload {
+  deviceTokens: string[];
+  bookingId:    string;
+}
+
+/**
+ * Notify the assigned interpreter that the requester cancelled their booking.
+ * Non-fatal — cancel transaction is already committed before this fires.
+ */
+export async function sendBookingCancelledNotification(
+  payload: BookingCancelledPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    const result = await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'booking_cancelled', bookingId: payload.bookingId },
+        android: {
+          priority: 'high' as const,
+          notification: {
+            title: 'Booking Cancelled',
+            body:  'A booking on your schedule has been cancelled.',
+          },
+        },
+      }))
+    );
+    for (let i = 0; i < result.responses.length; i++) {
+      const r = result.responses[i];
+      if (!r.success && isDeadTokenError(r.error?.code)) {
+        await markTokenInvalid(payload.deviceTokens[i]);
+      }
+    }
+    if (result.failureCount > 0) {
+      console.warn(
+        `[push] sendBookingCancelledNotification: ${result.failureCount}/${payload.deviceTokens.length} failed`
+      );
+    }
+  } catch (err) {
+    console.error('[push] sendBookingCancelledNotification error (non-fatal):', err);
+  }
+}
+
+// ─── Booking rescheduled notification (to interpreter) ───────────────────────
+
+export interface BookingRescheduledPayload {
+  deviceTokens: string[];
+  bookingId:    string;
+}
+
+/**
+ * Notify the assigned interpreter that a booking has been rescheduled.
+ * If the booking was accepted, it has reverted to pending — the interpreter
+ * must review and accept the new time.
+ * Non-fatal — reschedule transaction is already committed before this fires.
+ */
+export async function sendBookingRescheduledNotification(
+  payload: BookingRescheduledPayload
+): Promise<void> {
+  const messaging = getMessaging();
+  if (!messaging || payload.deviceTokens.length === 0) return;
+  try {
+    const result = await messaging.sendEach(
+      payload.deviceTokens.map((token) => ({
+        token,
+        data: { type: 'booking_rescheduled', bookingId: payload.bookingId },
+        android: {
+          priority: 'high' as const,
+          notification: {
+            title: 'Booking Rescheduled',
+            body:  'A booking request has a new date or time.',
+          },
+        },
+      }))
+    );
+    for (let i = 0; i < result.responses.length; i++) {
+      const r = result.responses[i];
+      if (!r.success && isDeadTokenError(r.error?.code)) {
+        await markTokenInvalid(payload.deviceTokens[i]);
+      }
+    }
+    if (result.failureCount > 0) {
+      console.warn(
+        `[push] sendBookingRescheduledNotification: ${result.failureCount}/${payload.deviceTokens.length} failed`
+      );
+    }
+  } catch (err) {
+    console.error('[push] sendBookingRescheduledNotification error (non-fatal):', err);
+  }
+}

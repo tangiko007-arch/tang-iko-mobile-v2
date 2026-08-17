@@ -1,19 +1,55 @@
 ---
-name: TangIKO interpreter booking (FIX-021)
-description: Interpreter schedule, accept/reject endpoints, FCM booking notifications, bookingRefreshBus
+name: TangIKO interpreter booking (FIX-021 + FIX-022)
+description: Full booking lifecycle — create, accept/reject, cancel, reschedule; FCM events; bookingRefreshBus
 ---
+
+## Status enum & blocking
+
+- `pending | confirmed | accepted | cancelled | rejected | completed`
+- `BLOCKING_STATUSES = ['pending', 'confirmed', 'accepted']` — cancelled/rejected/completed release slot
+- `CANCELLABLE_STATUSES = RESCHEDULABLE_STATUSES = ['pending', 'confirmed', 'accepted']`
 
 ## Rules
 
-1. **`GET /api/bookings/interpreter`** — identity from `req.user.userId` only; role + approval_status verified server-side via `SELECT FROM users`. Never accept interpreter ID from query/body.
-2. **All three new routes must call `ensureTablesAndSeed()`** before any SQL — `bookings.scheduled_start/end` are added by that function and will be missing on fresh installs.
-3. **Accept is atomic**: single `UPDATE … WHERE status='pending' AND interpreter_id=$2 AND scheduled_start > NOW()`. 0 rows → check ownership to return 403 vs 409.
-4. **Reject is atomic**: single `UPDATE … WHERE status='pending' AND interpreter_id=$2`. Rejected status is NOT in BLOCKING_STATUSES so it releases the slot immediately.
-5. **FCM non-fatal**: `getDeviceTokensForUsers([...]).then(sendXxx).catch(...)` fires after response is sent. Never awaited in the hot path.
-6. **`bookingRefreshBus.ts`** mirrors `dashboardRefreshBus.ts`; `_layout.tsx` triggers it on `booking_request`, `booking_accepted`, `booking_rejected`.
-7. **Classification client-side**: pending = `status==='pending'`; upcoming = accepted/confirmed AND scheduledStart > now; past = rejected/cancelled/completed OR accepted with past start.
-8. **Automatic completion** (pending → completed when session ends) is NOT built — past accepted bookings are displayed as past based on timestamp only. Flagged as future task.
+### All new booking routes
+1. Call `ensureTablesAndSeed()` before any SQL — `scheduled_start`/`scheduled_end` columns are added by this function and missing on fresh installs.
+2. Identity always comes from `req.user.userId` only — never from body/query.
 
-**Why:** Atomic UPDATE prevents TOCTOU corruption; ensureTablesAndSeed is the schema migration path for scheduled_start/end; FCM non-fatal because booking state must not roll back on push failure.
+### Cancel (`POST /api/bookings/:id/cancel`)
+- Only the booking owner (user_id) may cancel.
+- Atomic single UPDATE: `WHERE id=$1 AND user_id=$2 AND status=ANY($3) AND scheduled_start>NOW()`
+- 0 rows → inspect row to return 403 (wrong owner), 409 (past start), or 409 (terminal status)
+- FCM `booking_cancelled` to interpreter non-fatally after response
 
-**How to apply:** Any new booking route must (1) call ensureTablesAndSeed(), (2) use atomic single-UPDATE for state transitions, (3) fire FCM in a detached .then()/.catch() after the response.
+### Reschedule (`POST /api/bookings/:id/reschedule`)
+- Only the booking owner may reschedule.
+- Pre-checks: future start, reschedulable status, not past start, interpreter still approved.
+- **Transaction + advisory lock** (`pg_advisory_xact_lock(hashtext(interpreterId))`) — same as create.
+- **Overlap check excludes current booking** (`AND b.id <> currentBookingId`) — critical to prevent self-conflict.
+- **Status rule**: pending → pending; accepted/confirmed → pending (interpreter must re-approve new slot).
+- FCM `booking_rescheduled` to interpreter non-fatally after response.
+
+### FCM non-fatal pattern
+```typescript
+getDeviceTokensForUsers([recipientId])
+  .then((tokens) => sendXxxNotification({ deviceTokens: tokens, bookingId }))
+  .catch(() => {});
+```
+Fire after response is sent. Never awaited in hot path.
+
+### Mobile refresh
+- `bookingRefreshBus` used by all booking FCM types.
+- `_layout.tsx` triggers `triggerBookingRefresh()` on: `booking_request | booking_accepted | booking_rejected | booking_cancelled | booking_rescheduled`.
+- `my-bookings.tsx` subscribes via `subscribeToBookingRefresh`.
+
+### my-bookings.tsx UX rules (FIX-022)
+- Cancel button shows only when `booking.isUpcoming && ACTIONABLE_STATUSES.includes(booking.status)`.
+- Cancel requires `Alert.alert` confirmation ("Keep Booking" / "Confirm Cancellation") before API call.
+- `actionLoading: string | null` (bookingId) prevents duplicate requests per card.
+- Reschedule opens full-screen `RescheduleModal` — date (next 14 days), time (07:00–19:00 30-min slots), duration (30/45/60/90/120 mins) — same patterns as book-interpreter.tsx.
+- Past cards have no action buttons at all; backend enforces the same rule independently.
+- After success: `fetchBookings(true)` — server-authoritative refresh, never optimistic.
+
+**Why:** Atomic UPDATE prevents TOCTOU; advisory lock on reschedule prevents race-condition double-booking; self-exclusion in overlap check prevents false conflict when rescheduling to the same slot; status revert ensures interpreter consent for new times.
+
+**How to apply:** Any future booking state mutation must (1) ensureTablesAndSeed, (2) use atomic conditional UPDATE or transaction+lock, (3) fire FCM non-fatally after response, (4) trigger bookingRefreshBus on both sides.
