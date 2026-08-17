@@ -1,0 +1,653 @@
+# TANG FIX-017 — REAL INTERPRETER DASHBOARD / REMOVE ALL SEED REQUESTS
+
+## OBJECTIVE
+
+Finish the interpreter dashboard so it is 100% driven by real backend data.
+
+FIX-016 already connected:
+
+```text
+GET /api/emergency/my-offers
+```
+
+to the interpreter dashboard.
+
+FIX-017 must now remove all remaining fake/seed request logic and make the dashboard a stable real operations screen.
+
+Required result:
+
+```text
+Interpreter opens dashboard
+→ real availability state
+→ real pending emergency offers
+→ real accepted/active work
+→ real accept/decline actions
+→ real counts
+→ real empty states
+```
+
+No `SEED_REQUESTS`.
+
+No fake caller records.
+
+No development-only success shortcuts.
+
+---
+
+# PART 1 — INSPECT CURRENT INTERPRETER DASHBOARD
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/(tabs)/index.tsx
+```
+
+Search for:
+
+```text
+SEED_REQUESTS
+mock
+demo
+sample
+__DEV__
+simulate
+fake
+```
+
+Also inspect:
+
+```text
+artifacts/tang-iko-mobile/services/emergencyApi.ts
+artifacts/api-server/src/routes/emergency.ts
+```
+
+Determine which parts are now real after FIX-016 and which old paths remain.
+
+Do not redesign the dashboard unnecessarily.
+
+---
+
+# PART 2 — REMOVE SEED REQUEST DATA
+
+Production interpreter dashboard must not initialize from:
+
+```text
+SEED_REQUESTS
+```
+
+or any hardcoded request array.
+
+Remove all production imports/references.
+
+If a seed file remains unused on disk, report it as dead code rather than deleting automatically unless completely safe.
+
+---
+
+# PART 3 — REAL OFFER SOURCE
+
+Dashboard request cards must come only from:
+
+```text
+GET /api/emergency/my-offers
+```
+
+or the canonical real endpoint created in FIX-016.
+
+Each card must map from real backend fields such as:
+
+```text
+emergencyRequestId
+requester name
+priority
+LGA/location
+description
+createdAt
+status
+```
+
+Use actual response fields.
+
+Do not manufacture missing information.
+
+---
+
+# PART 4 — REAL AVAILABILITY
+
+Interpreter availability toggle must reflect persisted backend state.
+
+Required:
+
+```text
+toggle available
+→ POST /api/emergency/availability
+→ backend confirms
+→ UI updates
+```
+
+If save fails:
+
+```text
+toggle rolls back
+→ clear error shown
+```
+
+Do not leave UI showing available if backend save failed.
+
+---
+
+# PART 5 — AVAILABILITY ON RELOAD
+
+When interpreter opens/reloads dashboard:
+
+retrieve their actual availability from backend.
+
+Do not default to `true` just because the component mounted.
+
+If the current endpoint response does not expose current availability, make the smallest backend adjustment necessary.
+
+---
+
+# PART 6 — PENDING OFFERS
+
+Only genuine active offers should appear in the main request queue.
+
+Do not show:
+
+```text
+cancelled
+taken by another interpreter
+completed
+declined by this interpreter
+```
+
+as active actionable requests.
+
+Backend should be authoritative.
+
+---
+
+# PART 7 — REAL ACCEPT
+
+When interpreter taps Accept:
+
+```text
+POST /api/emergency/:id/accept
+```
+
+Expected:
+
+```text
+backend 200
+→ authoritative matched request/callId
+→ remove from pending list
+→ navigate to real call when appropriate
+```
+
+Do not optimistically show connected before backend confirms.
+
+---
+
+# PART 8 — REAL DECLINE
+
+When interpreter taps Decline:
+
+```text
+POST /api/emergency/:id/decline
+```
+
+Expected:
+
+```text
+backend success
+→ remove offer from current interpreter queue
+→ request remains available to other interpreters
+```
+
+No fake local-only removal.
+
+---
+
+# PART 9 — ALREADY TAKEN
+
+If interpreter tries to accept an offer already won by someone else:
+
+```text
+409
+```
+
+UI should show:
+
+```text
+This request has already been accepted by another interpreter.
+```
+
+Then remove it from the local list.
+
+Do not keep retrying a dead offer.
+
+---
+
+# PART 10 — REQUEST CANCELLED
+
+If requester cancels while request is visible:
+
+next poll / FCM refresh should remove the card.
+
+If interpreter taps it after cancellation:
+
+handle conflict cleanly.
+
+No stale actionable cards.
+
+---
+
+# PART 11 — POLLING
+
+Current dashboard reportedly polls every 10 seconds.
+
+Verify polling:
+
+* starts only while dashboard is active
+* stops on unmount/background where appropriate
+* does not create overlapping requests
+* does not duplicate cards
+* preserves loading/error state sensibly
+
+Do not poll more aggressively without need.
+
+---
+
+# PART 12 — FOCUS REFRESH
+
+On dashboard focus:
+
+refresh real offers immediately.
+
+This avoids waiting up to the polling interval for newly arrived requests.
+
+Use existing Expo Router/React Navigation focus utilities.
+
+---
+
+# PART 13 — FCM REFRESH
+
+If FIX-016/FIX-009 notification architecture receives:
+
+```text
+emergency_request
+emergency_taken
+emergency_cancelled
+```
+
+do not merely suppress useful state changes.
+
+Use the event to trigger a lightweight refresh where practical.
+
+Avoid duplicate banners if the dashboard itself is visible.
+
+---
+
+# PART 14 — REAL COUNTS
+
+If dashboard shows metrics/counts such as:
+
+```text
+Pending Requests
+Completed Calls
+Today's Requests
+```
+
+they must come from real data.
+
+Do not calculate from old seed arrays.
+
+If no real endpoint exists for a displayed metric, either:
+
+* derive it from real available data, or
+* hide/defer that metric
+
+Do not fake values.
+
+---
+
+# PART 15 — ACTIVE / CURRENT ASSIGNMENT
+
+If interpreter has accepted an emergency request and call is active:
+
+dashboard should be able to represent:
+
+```text
+Current Assignment
+```
+
+using real request/call state.
+
+Do not let an accepted request disappear with no way to understand current work.
+
+Use current backend state if available.
+
+Keep implementation minimal.
+
+---
+
+# PART 16 — EMPTY STATE
+
+If no active emergency offers:
+
+show:
+
+```text
+No emergency requests right now.
+```
+
+or the existing design equivalent.
+
+Do not populate the dashboard with sample requests.
+
+---
+
+# PART 17 — OFFLINE / UNAVAILABLE STATE
+
+If interpreter sets themselves unavailable:
+
+show a clear dashboard state such as:
+
+```text
+You are currently unavailable for emergency requests.
+```
+
+They may still view relevant historical/current assignment information.
+
+Do not continue presenting fresh emergency offers as if they are available.
+
+---
+
+# PART 18 — APPROVAL SECURITY
+
+Only:
+
+```text
+role = interpreter
+approval_status = approved
+```
+
+should access interpreter emergency operations.
+
+If a non-approved interpreter somehow reaches the screen:
+
+backend endpoints must still reject them.
+
+Do not rely on UI route hiding alone.
+
+---
+
+# PART 19 — ERROR HANDLING
+
+API failure must not silently replace data with mocks.
+
+If fetch fails:
+
+* keep last known real data if already loaded
+* show retry / error state
+* do not switch to seed requests
+
+---
+
+# PART 20 — DUPLICATE OFFER PROTECTION
+
+Key offers by:
+
+```text
+emergencyRequestId
+```
+
+Do not show duplicate cards from poll + FCM refresh.
+
+---
+
+# PART 21 — REAL TEST A
+
+Use approved interpreter B.
+
+Requester A creates emergency request.
+
+Expected:
+
+```text
+B dashboard refreshes
+→ real request card appears
+→ real requester name/location/priority shown
+```
+
+---
+
+# PART 22 — REAL TEST B
+
+B accepts.
+
+Expected:
+
+```text
+request disappears from pending queue
+→ DB assigned to B
+→ real callId available
+```
+
+---
+
+# PART 23 — REAL TEST C
+
+A creates another request.
+
+B declines.
+
+Expected:
+
+```text
+offer disappears for B
+→ remains searchable for other interpreters
+```
+
+---
+
+# PART 24 — REAL TEST D
+
+A creates request.
+
+C accepts before B.
+
+B's dashboard refresh:
+
+```text
+request disappears
+```
+
+If B taps stale card first:
+
+```text
+409
+→ friendly already-taken message
+→ remove card
+```
+
+---
+
+# PART 25 — REAL TEST E
+
+B toggles availability OFF.
+
+Create new request A.
+
+Expected:
+
+```text
+B is not matched/notified as eligible
+```
+
+Toggle ON.
+
+New request:
+
+```text
+B becomes eligible again
+```
+
+---
+
+# PART 26 — REMOVE DEV BYPASSES
+
+Search interpreter dashboard and emergency API paths for:
+
+```text
+__DEV__
+simulate
+mock success
+local approval
+fake queue
+```
+
+Remove any dev bypass that prevents real backend testing.
+
+Development and production should use the same business logic.
+
+---
+
+# PART 27 — DO NOT TOUCH
+
+Do not modify:
+
+* LiveKit media layer
+* captions
+* transcripts
+* call history
+* booking system
+* admin dashboard
+* profile
+* database migration overhaul
+* avatar storage
+* accessibility redesign
+
+---
+
+# VALIDATION
+
+Run mobile:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run API server TypeScript if backend changed.
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected all checks pass.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-017 passes only if:
+
+1. `SEED_REQUESTS` no longer powers production dashboard.
+2. All request cards come from PostgreSQL/backend.
+3. Availability is persisted.
+4. Availability reloads correctly.
+5. Accept is real.
+6. Decline is real.
+7. Taken/cancelled offers disappear.
+8. Polling does not overlap/duplicate.
+9. Focus refresh works.
+10. Empty state contains no fake data.
+11. Unavailable interpreters do not receive new offers.
+12. Dev bypasses are removed.
+13. Backend authorization remains enforced.
+14. TypeScript = 0 errors.
+15. Expo Doctor passes.
+16. No unrelated changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-017 RESULT
+
+### Status
+
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### Previous Seed/Mock Behaviour
+
+### Real Offer Source
+
+### Availability Flow
+
+### Availability Reload
+
+### Accept Flow
+
+### Decline Flow
+
+### Already-Taken Handling
+
+### Cancellation Handling
+
+### Polling
+
+### FCM Refresh
+
+### Current Assignment
+
+### Empty State
+
+### Security
+
+### Mock/Dev Code
+
+Confirm whether SEED_REQUESTS or any bypass remains.
+
+### Tests
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies
+
+None / exact list.
+
+### Backend Changes
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO with reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-018.

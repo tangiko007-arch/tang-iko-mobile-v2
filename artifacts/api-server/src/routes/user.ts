@@ -30,7 +30,8 @@ router.get('/me', requireAuth, async (req, res) => {
     const { rows } = await pool.query(
       `SELECT id, phone, full_name, lga, state, avatar_url,
               role, approval_status, is_onboarded,
-              COALESCE(is_admin, false) AS is_admin
+              COALESCE(is_admin, false) AS is_admin,
+              COALESCE(availability, 'available') AS availability
        FROM users WHERE id = $1`,
       [userId]
     );
@@ -57,6 +58,7 @@ router.get('/me', requireAuth, async (req, res) => {
       approvalStatus: row.approval_status,
       isOnboarded:    row.is_onboarded,
       isAdmin:        forceAdmin || row.is_admin === true,
+      availability:   row.availability ?? 'available',
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

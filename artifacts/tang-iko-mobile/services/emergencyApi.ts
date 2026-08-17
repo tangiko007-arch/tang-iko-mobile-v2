@@ -130,6 +130,30 @@ export async function cancelEmergency(id: string): Promise<void> {
 }
 
 /**
+ * Fetch the authenticated interpreter's current availability from the backend.
+ * Returns 'available' as a safe fallback if the field is absent.
+ */
+export async function getMyAvailability(): Promise<'available' | 'busy' | 'offline'> {
+  const res = await authedFetch(`${BASE_URL}/user/me`);
+  await throwOnError(res, 'getMyAvailability');
+  const data = await res.json() as { availability?: string };
+  const v = data.availability;
+  if (v === 'busy' || v === 'offline') return v;
+  return 'available';
+}
+
+/**
+ * Fetch the authenticated interpreter's current active emergency assignment.
+ * Returns null when there is no active assignment (interpreter is free).
+ */
+export async function getMyActiveAssignment(): Promise<EmergencyRequest | null> {
+  const res = await authedFetch(`${BASE_URL}/emergency/my-active`);
+  await throwOnError(res, 'getMyActiveAssignment');
+  const data = await res.json() as { assignment: EmergencyRequest | null };
+  return data.assignment;
+}
+
+/**
  * Interpreter updates their availability.
  * 'available' — ready for dispatch
  * 'busy'      — on an active call

@@ -29,6 +29,7 @@ import {
   addIncomingCallListener,
   addNotificationResponseListener,
 } from '@/services/notificationService';
+import { triggerDashboardRefresh } from '@/services/dashboardRefreshBus';
 
 // ─── Splash screen: guard at module level ─────────────────────────────────────
 // Called before any React renders, so no error boundary can catch a throw here.
@@ -234,8 +235,14 @@ function NotificationGate() {
         // golive.tsx polling is a fallback; FCM gets here faster.
         router.push({ pathname: '/call/room', params: { callId: data.callId } });
       }
-      // emergency_request / emergency_taken / emergency_cancelled:
-      // Interpreter dashboard polls every 10 s — no explicit navigation needed.
+      // FIX-017 — FCM refresh: signal interpreter dashboard to re-fetch offers
+      if (
+        data.type === 'emergency_request' ||
+        data.type === 'emergency_taken'   ||
+        data.type === 'emergency_cancelled'
+      ) {
+        triggerDashboardRefresh();
+      }
     });
     return () => sub.remove();
   }, []);

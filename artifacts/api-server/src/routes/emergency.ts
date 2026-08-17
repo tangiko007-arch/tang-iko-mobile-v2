@@ -423,6 +423,55 @@ router.post('/availability', requireAuth, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// GET /api/emergency/my-active  — interpreter's current active assignment
+// Returns the most recent accepted emergency request (status = 'accepted') that
+// has a call_id assigned to this interpreter.
+// Returns { assignment: null } when there is no active assignment.
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.get('/my-active', requireAuth, async (req, res) => {
+  const userId = req.user!.userId;
+
+  const { rows: userRows } = await pool.query(
+    `SELECT role, approval_status FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!userRows.length) { res.status(404).json({ error: 'User not found' }); return; }
+  const u = userRows[0] as { role: string; approval_status: string };
+  if (u.role !== 'interpreter' || u.approval_status !== 'approved') {
+    res.status(403).json({ error: 'Forbidden — approved interpreters only' }); return;
+  }
+
+  const { rows } = await pool.query(
+    `SELECT er.*,
+            u.full_name  AS requester_name,
+            u.phone      AS requester_phone
+     FROM emergency_requests er
+     JOIN users u ON u.id = er.user_id
+     WHERE er.matched_interpreter_id = $1
+       AND er.status = 'accepted'
+       AND er.call_id IS NOT NULL
+     ORDER BY er.accepted_at DESC
+     LIMIT 1`,
+    [userId]
+  );
+
+  if (!rows.length) {
+    res.json({ assignment: null });
+    return;
+  }
+
+  const r = rows[0];
+  res.json({
+    assignment: {
+      ...formatRequest(r),
+      requesterName:  r.requester_name ?? null,
+      requesterPhone: r.requester_phone,
+    },
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // GET /api/emergency/my-offers  — interpreter's pending emergency offers
 // ─────────────────────────────────────────────────────────────────────────────
 

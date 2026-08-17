@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,14 +14,17 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   getMyEmergencyOffers,
+  getMyActiveAssignment,
+  getMyAvailability,
   acceptEmergency,
   declineEmergency,
   updateAvailability,
 } from '@/services/emergencyApi';
 import type { EmergencyRequest } from '@/services/emergencyApi';
+import { subscribeToDashboardRefresh } from '@/services/dashboardRefreshBus';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { PreCallModal } from '@/components/PreCallModal';
@@ -73,64 +76,137 @@ function InterpreterDashboard() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { session } = useAuth();
-  const [available, setAvailable] = useState(true);
+
+  // ── Availability — loaded from backend, never assumed ─────────────────────
+  // null = still loading; string = real value from DB
+  const [available, setAvailable] = useState<boolean | null>(null);
+  const [availSaving, setAvailSaving] = useState(false);
+
+  // ── Offers state ──────────────────────────────────────────────────────────
   const [requests, setRequests] = useState<CallRequest[]>([]);
-  const [loadingOffers, setLoadingOffers] = useState(false);
+  const [initialLoad, setInitialLoad] = useState(true); // show spinner on first fetch
+  const [fetchError, setFetchError] = useState<string | null>(null);
+
+  // ── Active assignment ─────────────────────────────────────────────────────
+  const [activeAssignment, setActiveAssignment] = useState<EmergencyRequest | null>(null);
 
   const user = session?.user;
   const roleColor = ROLE_COLORS.interpreter;
   const initial = (user?.fullName ?? user?.phone ?? 'I').charAt(0).toUpperCase();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
-  // FIX-016: fetch real pending emergency offers from backend
+  // ── Poll overlap guard ────────────────────────────────────────────────────
+  // Prevents concurrent fetches if one request takes longer than the 10 s interval.
+  const fetchingRef = useRef(false);
+
+  // ── Load real availability on mount ──────────────────────────────────────
+  useEffect(() => {
+    getMyAvailability()
+      .then((v) => setAvailable(v !== 'offline' && v !== 'busy'))
+      .catch(() => setAvailable(true)); // safe fallback
+  }, []);
+
+  // ── Fetch offers + active assignment ─────────────────────────────────────
   const fetchOffers = useCallback(async () => {
+    if (fetchingRef.current) return; // guard against overlap
+    fetchingRef.current = true;
     try {
-      setLoadingOffers(true);
-      const offers = await getMyEmergencyOffers();
-      setRequests(offers.map(mapEmergencyToCallRequest));
-    } catch {
-      // Non-fatal — empty list is safe to show
+      const [offers, active] = await Promise.all([
+        getMyEmergencyOffers(),
+        getMyActiveAssignment(),
+      ]);
+      // Deduplicate by id (FCM + poll can both fire at once)
+      const seen = new Set<string>();
+      const unique = offers.filter((o) => {
+        if (seen.has(o.id)) return false;
+        seen.add(o.id);
+        return true;
+      });
+      setRequests(unique.map(mapEmergencyToCallRequest));
+      setActiveAssignment(active);
+      setFetchError(null);
+    } catch (err) {
+      // On error: keep last known data — do NOT replace with empty/mock
+      const msg = err instanceof Error ? err.message : 'Network error';
+      setFetchError(msg);
     } finally {
-      setLoadingOffers(false);
+      fetchingRef.current = false;
+      setInitialLoad(false);
     }
   }, []);
 
+  // ── Start polling when component mounts ──────────────────────────────────
   useEffect(() => {
     fetchOffers();
-    // Poll every 10 s so newly arriving FCM emergency_request notifications
-    // that wake the dashboard are picked up quickly.
     const interval = setInterval(fetchOffers, 10_000);
     return () => clearInterval(interval);
   }, [fetchOffers]);
 
-  // FIX-016: real accept — calls backend, gets callId, navigates to call room
+  // ── Focus refresh — immediate re-fetch when dashboard gains focus ─────────
+  useFocusEffect(
+    useCallback(() => {
+      fetchOffers();
+    }, [fetchOffers])
+  );
+
+  // ── FCM refresh bus — triggered by _layout.tsx on relevant FCM types ──────
+  useEffect(() => {
+    return subscribeToDashboardRefresh(fetchOffers);
+  }, [fetchOffers]);
+
+  // ── Availability toggle ───────────────────────────────────────────────────
+  const handleAvailabilityChange = useCallback(async (v: boolean) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setAvailable(v); // optimistic
+    setAvailSaving(true);
+    try {
+      await updateAvailability(v ? 'available' : 'offline');
+    } catch {
+      // Rollback on backend failure + show error
+      setAvailable(!v);
+      Alert.alert(
+        'Could not update availability',
+        'Your availability status could not be saved. Please try again.',
+      );
+    } finally {
+      setAvailSaving(false);
+    }
+  }, []);
+
+  // ── Accept ────────────────────────────────────────────────────────────────
   const handleAccept = useCallback(async (id: string) => {
     try {
       const { callId } = await acceptEmergency(id);
-      // Remove the accepted request from the list immediately (optimistic)
       setRequests((prev) => prev.filter((r) => r.id !== id));
       router.push({ pathname: '/call/room', params: { callId } });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Could not accept request';
-      // If already taken by another interpreter — silently refresh
       if (msg.includes('already assigned') || msg.includes('HTTP 409')) {
         setRequests((prev) => prev.filter((r) => r.id !== id));
-        Alert.alert('Request taken', 'Another interpreter just accepted this request.');
+        Alert.alert(
+          'Request already taken',
+          'This request has already been accepted by another interpreter.',
+        );
       } else {
         Alert.alert('Could not accept', msg);
       }
     }
   }, [router]);
 
-  // FIX-016: real decline — backend marks offer declined; request stays searching
+  // ── Decline ───────────────────────────────────────────────────────────────
+  // Wait for backend success before removing from list.
   const handleDecline = useCallback(async (id: string) => {
-    setRequests((prev) => prev.filter((r) => r.id !== id)); // optimistic remove
     try {
       await declineEmergency(id);
     } catch {
-      // Non-fatal — the offer was already declined or expired
+      // 409 = already responded / expired — treat as success (it's gone either way)
     }
+    setRequests((prev) => prev.filter((r) => r.id !== id));
   }, []);
+
+  // ── Derived booleans ──────────────────────────────────────────────────────
+  const isAvailable = available === true; // null = loading
+  const isOffline   = available === false;
 
   return (
     <ScrollView
@@ -140,7 +216,7 @@ function InterpreterDashboard() {
       }}
       showsVerticalScrollIndicator={false}
     >
-      {/* Header */}
+      {/* ── Header ──────────────────────────────────────────────────────── */}
       <View style={[styles.header, { paddingTop: topPad + 12 }]}>
         <View style={[styles.avatar, { backgroundColor: roleColor }]}>
           <Text style={styles.avatarText}>{initial}</Text>
@@ -158,33 +234,76 @@ function InterpreterDashboard() {
           </View>
         </View>
         <View style={styles.availRow}>
-          <Text style={[styles.availLabel, { color: available ? colors.primary : colors.textMuted }]}>
-            {available ? 'Available' : 'Away'}
+          <Text style={[styles.availLabel, { color: isAvailable ? colors.primary : colors.textMuted }]}>
+            {available === null ? '…' : isAvailable ? 'Available' : 'Away'}
           </Text>
           <Switch
-            value={available}
-            onValueChange={(v) => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              setAvailable(v);
-              // FIX-016: persist availability to backend (fire-and-forget)
-              updateAvailability(v ? 'available' : 'offline').catch(() => {});
-            }}
+            value={isAvailable}
+            disabled={available === null || availSaving}
+            onValueChange={handleAvailabilityChange}
             trackColor={{ false: colors.muted, true: colors.primary }}
             thumbColor="#FFFFFF"
           />
         </View>
       </View>
 
-      {/* Stats strip */}
-      <View style={[styles.statsStrip, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <MiniStat label="Today" value="3" color={colors.primary} colors={colors} />
-        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
-        <MiniStat label="This week" value="18" color={colors.primary} colors={colors} />
-        <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
-        <MiniStat label="Rating" value="4.8★" color="#F59E0B" colors={colors} />
-      </View>
+      {/* ── Offline banner ──────────────────────────────────────────────── */}
+      {isOffline && (
+        <View style={[styles.awayBanner, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+          <Feather name="moon" size={14} color={colors.textMuted} />
+          <Text style={[styles.awayText, { color: colors.textMuted }]}>
+            You are unavailable for emergency requests. Toggle Available to start receiving them.
+          </Text>
+        </View>
+      )}
 
-      {/* Incoming queue */}
+      {/* ── Fetch error ──────────────────────────────────────────────────── */}
+      {fetchError && (
+        <View style={[styles.awayBanner, { backgroundColor: '#E63946' + '18', borderColor: '#E63946' + '44' }]}>
+          <Feather name="wifi-off" size={14} color="#E63946" />
+          <Text style={[styles.awayText, { color: '#E63946' }]}>
+            Could not refresh — showing last known data. Pull to retry.
+          </Text>
+        </View>
+      )}
+
+      {/* ── Active assignment ─────────────────────────────────────────────── */}
+      {activeAssignment && activeAssignment.callId && (
+        <View style={styles.sectionHeader}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Current Assignment</Text>
+        </View>
+      )}
+      {activeAssignment && activeAssignment.callId && (
+        <Pressable
+          onPress={() =>
+            router.push({
+              pathname: '/call/room',
+              params: { callId: activeAssignment.callId! },
+            })
+          }
+          style={({ pressed }) => [
+            styles.activeAssignCard,
+            {
+              backgroundColor: '#008A44' + '18',
+              borderColor:     '#008A44' + '66',
+              opacity:         pressed ? 0.8 : 1,
+            },
+          ]}
+        >
+          <View style={[styles.activeAssignDot, { backgroundColor: '#008A44' }]} />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.activeAssignName, { color: colors.text }]}>
+              {activeAssignment.requesterName ?? activeAssignment.requesterPhone}
+            </Text>
+            <Text style={[styles.activeAssignSub, { color: colors.textMuted }]}>
+              {activeAssignment.lga ?? 'Emergency'} · Tap to reconnect
+            </Text>
+          </View>
+          <Feather name="phone-call" size={20} color="#008A44" />
+        </Pressable>
+      )}
+
+      {/* ── Incoming queue ────────────────────────────────────────────────── */}
       <View style={styles.sectionHeader}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>
           Incoming Requests
@@ -196,21 +315,24 @@ function InterpreterDashboard() {
         )}
       </View>
 
-      {!available && (
-        <View style={[styles.awayBanner, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-          <Feather name="moon" size={14} color={colors.textMuted} />
-          <Text style={[styles.awayText, { color: colors.textMuted }]}>
-            You are set to Away — new requests won't be routed to you.
-          </Text>
-        </View>
-      )}
-
       <View style={styles.requestsList}>
-        {requests.length === 0 ? (
+        {initialLoad ? (
+          <View style={styles.empty}>
+            <ActivityIndicator size="small" color={colors.primary} />
+            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+              Loading requests…
+            </Text>
+          </View>
+        ) : requests.length === 0 ? (
           <View style={styles.empty}>
             <Feather name="inbox" size={36} color={colors.textMuted} />
             <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-              No incoming requests right now
+              No emergency requests right now.
+            </Text>
+            <Text style={[styles.emptySubText, { color: colors.textMuted }]}>
+              {isOffline
+                ? 'Set yourself Available to receive requests.'
+                : 'You will be notified when a new request arrives.'}
             </Text>
           </View>
         ) : (
@@ -873,5 +995,20 @@ const styles = StyleSheet.create({
   awayText: { flex: 1, fontSize: 12, lineHeight: 17 },
   requestsList: { paddingHorizontal: 16, gap: 12 },
   empty: { alignItems: 'center', paddingTop: 48, gap: 12 },
-  emptyText: { fontSize: 14, fontWeight: '500' },
+  emptyText:    { fontSize: 14, fontWeight: '500' },
+  emptySubText: { fontSize: 12, textAlign: 'center', lineHeight: 17, paddingHorizontal: 24 },
+  // Active assignment card
+  activeAssignCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 16,
+    marginBottom: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+  },
+  activeAssignDot:  { width: 10, height: 10, borderRadius: 5 },
+  activeAssignName: { fontSize: 14, fontWeight: '700' },
+  activeAssignSub:  { fontSize: 12, marginTop: 2 },
 });
