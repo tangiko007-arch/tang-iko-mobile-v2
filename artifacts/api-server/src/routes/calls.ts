@@ -217,9 +217,41 @@ router.post('/', requireAuth, async (req, res) => {
   //   • Only for the current caller (targeted, not a global sweep)
   //   • 'connected' calls are never touched — only explicit /end or /leave
   //
-  // Runs BEFORE the duplicate guard so stale records cannot block new calls.
+  // Verify all invited users exist (read-only, safe outside the lock)
+  const { rows: foundUsers } = await pool.query(
+    'SELECT id FROM users WHERE id = ANY($1::uuid[])',
+    [uniqueInvitees]
+  );
+  if (foundUsers.length !== uniqueInvitees.length) {
+    res.status(404).json({ error: 'One or more invited users not found' });
+    return;
+  }
+
+  // ── Single transaction: advisory lock → stale sweep → dup guard → INSERT ──
+  //
+  // Two identical requests arriving in the same millisecond must not both
+  // create a call. We take a transaction-scoped advisory lock keyed on
+  // (caller_id, sorted participant ids), so the second request blocks until
+  // the first commits, then sees the freshly inserted call in the duplicate
+  // guard and returns 409. The lock is released automatically at COMMIT /
+  // ROLLBACK, so no lock-wait issues are introduced for the normal
+  // non-concurrent path (the lock is uncontended and acquired instantly).
+  const lockKey = `${callerId}:${[...uniqueInvitees].sort().join(',')}`;
+
+  const client = await pool.connect();
   try {
-    const { rows: staleCalls } = await pool.query<{ id: string }>(
+    await client.query('BEGIN');
+
+    // hashtext() maps the key string to a 32-bit int; combined with a fixed
+    // namespace int this gives a two-int advisory lock scoped to this pair.
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext('tangiko_call_create'), hashtext($1))`,
+      [lockKey]
+    );
+
+    // ── Stale pre-connect timeout sweep (90 s, this caller only) ──────────
+    // Runs BEFORE the duplicate guard so stale records cannot block new calls.
+    const { rows: staleCalls } = await client.query(
       `UPDATE calls SET status = 'failed', ended_at = NOW()
        WHERE created_by = $1
          AND status IN ('calling', 'ringing')
@@ -230,11 +262,11 @@ router.post('/', requireAuth, async (req, res) => {
     );
 
     if (staleCalls.length > 0) {
-      const staleIds = staleCalls.map((r) => r.id);
+      const staleIds = staleCalls.map((r: { id: string }) => r.id);
       console.info(`[calls] Stale timeout: ${staleIds.length} call(s) → failed`, staleIds);
 
       // Move pending participants to 'left' (consistent with how /end and /fail work)
-      await pool.query(
+      await client.query(
         `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
          WHERE call_id = ANY($1::uuid[])
            AND participant_status IN ('invited', 'ringing')`,
@@ -243,32 +275,18 @@ router.post('/', requireAuth, async (req, res) => {
 
       // Record a call_failed event for each stale call (audit trail)
       for (const staleCall of staleCalls) {
-        await insertEvent(pool, staleCall.id, null, 'call_failed', { reason: 'stale_timeout' });
+        await insertEvent(client, staleCall.id, null, 'call_failed', { reason: 'stale_timeout' });
       }
     }
-  } catch (expireErr) {
-    // Non-fatal: if the sweep fails, proceed — worst case is a 409 that the
-    // user can retry once the stale record ages past 90 s on the next attempt.
-    console.warn('[calls] Stale timeout sweep failed (non-fatal):', expireErr);
-  }
 
-  // ── Duplicate active-call guard ───────────────────────────────────────────
-  //
-  // Block a second call only when there is a genuinely unresolved call —
-  // one still in 'calling', 'ringing', or 'connected' — between the same
-  // caller and at least one of the same participants.
-  //
-  // This is safe to check across all three live statuses because the stale
-  // sweep above already cleaned up any abandoned pre-connect records for this
-  // caller. Any remaining 'calling' or 'ringing' record is therefore fresh
-  // (< 90 s old) and represents a real in-flight call attempt.
-  //
-  // NOTE: This check is not inside the same transaction as call INSERT, so a
-  // narrow race between two simultaneous requests from the same caller is
-  // theoretically possible. In practice, mobile clients serialize call
-  // creation and the INSERT itself is atomic. Reported as tech-debt.
-  try {
-    const { rows: dupeRows } = await pool.query(
+    // ── Duplicate active-call guard ────────────────────────────────────────
+    //
+    // Block a second call only when there is a genuinely unresolved call —
+    // one still in 'calling', 'ringing', or 'connected' — between the same
+    // caller and at least one of the same participants. Because we hold the
+    // advisory lock for this (caller, participants) pair, a concurrent
+    // identical request cannot pass this check until our INSERT commits.
+    const { rows: dupeRows } = await client.query(
       `SELECT 1 FROM calls c
        JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $1
        WHERE c.status IN ('calling', 'ringing', 'connected')
@@ -281,29 +299,12 @@ router.post('/', requireAuth, async (req, res) => {
       [callerId, uniqueInvitees]
     );
     if (dupeRows.length > 0) {
+      await client.query('ROLLBACK');
       res.status(409).json({
         error: 'An active call with one or more of these participants already exists',
       });
       return;
     }
-  } catch (dupErr) {
-    // Non-fatal: if the check itself fails (e.g. table not yet created) just proceed
-    console.warn('[calls] Duplicate call guard failed (non-fatal):', dupErr);
-  }
-
-  // Verify all invited users exist
-  const { rows: foundUsers } = await pool.query(
-    'SELECT id FROM users WHERE id = ANY($1::uuid[])',
-    [uniqueInvitees]
-  );
-  if (foundUsers.length !== uniqueInvitees.length) {
-    res.status(404).json({ error: 'One or more invited users not found' });
-    return;
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
 
     const callId = randomUUID();
 
