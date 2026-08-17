@@ -21,7 +21,7 @@ import { Router, type IRouter } from 'express';
 import { pool } from '@workspace/db';
 import { randomUUID } from 'crypto';
 import { z } from 'zod/v4';
-import { AccessToken, RoomServiceClient, type VideoGrant } from 'livekit-server-sdk';
+import { AccessToken, AgentDispatchClient, RoomServiceClient, type VideoGrant } from 'livekit-server-sdk';
 import { requireAuth } from '../middleware/requireAuth.js';
 import {
   sendIncomingCallNotification,
@@ -269,6 +269,27 @@ router.post('/', requireAuth, async (req, res) => {
         console.error('[calls] FCM incoming-call notify error (non-fatal):', err);
       }
     });
+
+    // ── Transcription agent dispatch (fire-and-forget, non-blocking) ──────────
+    // Asks the TangIKO Transcription Agent worker to join the LiveKit room so
+    // that live captions are available to all participants.
+    // Non-fatal: if the agent worker is not running, calls proceed normally
+    // and captions simply show "Captions unavailable" on the mobile client.
+    setImmediate(async () => {
+      const livekitUrl     = process.env.LIVEKIT_URL ?? '';
+      const livekitHttpUrl = livekitUrl.replace(/^wss?:\/\//, 'https://');
+      const apiKey         = process.env.LIVEKIT_API_KEY;
+      const apiSecret      = process.env.LIVEKIT_API_SECRET;
+      if (!livekitHttpUrl || !apiKey || !apiSecret) return;
+
+      try {
+        const agentDispatch = new AgentDispatchClient(livekitHttpUrl, apiKey, apiSecret);
+        await agentDispatch.createDispatch(`tangiko-call-${callId}`, 'tangiko-transcription');
+        console.info(`[calls] Transcription agent dispatched to room tangiko-call-${callId}`);
+      } catch (err) {
+        console.warn('[calls] Transcription agent dispatch failed (non-fatal):', err);
+      }
+    });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('[POST /api/calls]', err);
@@ -355,7 +376,7 @@ router.get('/history', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.get('/:id', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const callData = await fetchCallWithParticipants(callId);
@@ -378,7 +399,7 @@ router.get('/:id', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/:id/ringing', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const { rows: callRows } = await pool.query(
@@ -425,7 +446,7 @@ router.post('/:id/ringing', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/:id/accept', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const { rows: callRows } = await pool.query(
@@ -478,7 +499,7 @@ router.post('/:id/accept', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/:id/decline', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const { rows: callRows } = await pool.query(
@@ -535,7 +556,7 @@ router.post('/:id/decline', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/:id/cancel', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const { rows: callRows } = await pool.query(
@@ -585,7 +606,7 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/:id/end', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const { rows: callRows } = await pool.query(
@@ -628,7 +649,7 @@ router.post('/:id/end', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/:id/leave', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const { rows: callRows } = await pool.query(
@@ -687,7 +708,7 @@ router.post('/:id/leave', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/:id/participants', requireAuth, async (req, res) => {
-  const { id: callId } = req.params;
+  const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const parsed = AddParticipantSchema.safeParse(req.body);
@@ -783,7 +804,7 @@ router.post('/:id/participants', requireAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.delete('/:id/participants/:targetId', requireAuth, async (req, res) => {
-  const { id: callId, targetId } = req.params;
+  const { id: callId, targetId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
   const { rows: callRows } = await pool.query(

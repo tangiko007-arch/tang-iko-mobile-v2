@@ -64,6 +64,8 @@ import { ContactPickerModal }   from '@/components/call/ContactPickerModal';
 // livekit-client is a pure JS SDK — safe to import statically on all platforms.
 import { Room, RoomEvent, Track } from 'livekit-client';
 import type { RemoteParticipant, LocalParticipant, VideoTrack as LKVideoTrack } from 'livekit-client';
+// Room type alias for the LiveCaptionsOverlay prop (same type, explicit alias for clarity)
+type LiveKitRoom = Room;
 // VideoView and AudioSession are native-only components.
 // Platform-split module resolution: Metro picks liveKitComponents.native.ts on
 // Android/iOS (real @livekit/react-native exports) and liveKitComponents.web.ts
@@ -352,6 +354,9 @@ export default function CallRoomScreen() {
 
   // ── LiveKit room (ref — mutating it does not cause re-renders) ──
   const roomRef = useRef<Room | null>(null);
+  // lkRoom is state (not ref) so LiveCaptionsOverlay re-renders and subscribes
+  // to RoomEvent.TranscriptionReceived when the room instance becomes available.
+  const [lkRoom, setLkRoom] = useState<LiveKitRoom | null>(null);
 
   // ── UI state ──
   const [connected,        setConnected]        = useState(false);
@@ -523,6 +528,7 @@ export default function CallRoomScreen() {
 
         // 9. Update state
         setLocalParticipant(room.localParticipant);
+        setLkRoom(room);   // expose room instance to LiveCaptionsOverlay
         setConnected(true);
         syncRemoteParticipants();
 
@@ -543,6 +549,7 @@ export default function CallRoomScreen() {
         room.disconnect();
         roomRef.current = null;
       }
+      setLkRoom(null);   // clear so LiveCaptionsOverlay removes its listener
       AudioSession.stopAudioSession().catch(() => {});
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -688,7 +695,11 @@ export default function CallRoomScreen() {
       />
 
       {/* Live captions */}
-      <LiveCaptionsOverlay visible={captions && connected} />
+      <LiveCaptionsOverlay
+        visible={captions && connected}
+        room={lkRoom}
+        myUserId={session?.user.id ?? ''}
+      />
 
       {/* Top HUD */}
       <SafeAreaView style={[styles.topHud, { paddingTop: topPad }]}>

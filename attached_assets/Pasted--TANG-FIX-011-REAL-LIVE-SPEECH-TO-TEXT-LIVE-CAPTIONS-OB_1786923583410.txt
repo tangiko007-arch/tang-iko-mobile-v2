@@ -1,0 +1,698 @@
+# TANG FIX-011 — REAL LIVE SPEECH-TO-TEXT + LIVE CAPTIONS
+
+## OBJECTIVE
+
+Implement real-time speech-to-text captions during Tang Ikô audio and video calls.
+
+Current production call captions must stop relying on:
+
+```text
+MOCK_CAPTIONS
+```
+
+The required experience is:
+
+```text
+Person speaks
+→ audio is transcribed
+→ text appears live on call screen
+→ speaker name is shown
+→ captions update while call continues
+```
+
+This must work for:
+
+* 1-to-1 audio calls
+* 1-to-1 video calls
+* 3-person group calls
+* 4-person group calls
+* larger group calls where technically supported
+
+---
+
+# CRITICAL PRODUCT REQUIREMENT
+
+Live captions must be REAL.
+
+Do not display:
+
+* hardcoded caption samples
+* generated placeholder text
+* local demo transcripts
+* fake subtitles
+
+If transcription service is unavailable:
+
+```text
+show captions unavailable
+```
+
+Do NOT fake captions.
+
+---
+
+# PART 1 — INSPECT CURRENT CAPTION ARCHITECTURE
+
+Inspect:
+
+```text
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/services/liveKitClient.ts
+artifacts/tang-iko-mobile/package.json
+artifacts/api-server/src/routes/calls.ts
+```
+
+Search the project for:
+
+```text
+MOCK_CAPTIONS
+caption
+transcript
+transcription
+speech
+STT
+speech-to-text
+LiveKit transcription
+```
+
+Determine whether any real transcription backend already exists.
+
+Do not install another system before confirming existing infrastructure.
+
+---
+
+# PART 2 — CHOOSE THE REAL TRANSCRIPTION ARCHITECTURE
+
+Prefer the most appropriate LiveKit-compatible server-side transcription architecture.
+
+Evaluate whether the project can use:
+
+```text
+LiveKit Agents transcription
+```
+
+or another existing project-compatible speech-to-text provider.
+
+The mobile client must NOT contain privileged STT API secrets.
+
+Required architecture:
+
+```text
+LiveKit audio
+→ backend/agent transcription service
+→ transcription segments
+→ LiveKit realtime data/transcription events
+→ mobile captions
+```
+
+Do not send raw privileged provider keys to the app.
+
+---
+
+# PART 3 — NO CLIENT SECRET
+
+Any STT provider credential must remain server-side.
+
+Examples:
+
+```text
+OPENAI_API_KEY
+DEEPGRAM_API_KEY
+GOOGLE_APPLICATION_CREDENTIALS
+```
+
+or equivalent.
+
+Never expose them through:
+
+```text
+EXPO_PUBLIC_*
+```
+
+Never place them in:
+
+```text
+app.json
+eas.json public env
+mobile source
+```
+
+---
+
+# PART 4 — SPEAKER ATTRIBUTION
+
+Each caption segment must identify who spoke.
+
+Display:
+
+```text
+Speaker Name: transcribed words...
+```
+
+Use real participant identity/profile data.
+
+Do not show raw UUID unless no display name is available.
+
+For local user:
+
+```text
+You: ...
+```
+
+may be used.
+
+---
+
+# PART 5 — LIVE PARTIAL CAPTIONS
+
+If the transcription provider supports interim/partial results:
+
+Display them progressively.
+
+Example:
+
+```text
+John: I need an inter...
+John: I need an interpreter please.
+```
+
+Final results should replace/update the interim segment instead of creating duplicated lines.
+
+---
+
+# PART 6 — FINAL CAPTION SEGMENTS
+
+A completed speech segment should include at minimum:
+
+```text
+segmentId
+callId
+speakerUserId
+speakerName
+text
+isFinal
+startedAt
+endedAt
+```
+
+Use provider timestamps where available.
+
+Do not store these permanently yet unless required for live operation.
+
+Permanent transcript storage belongs to FIX-012.
+
+---
+
+# PART 7 — CAPTION DISPLAY
+
+Use the existing call UI.
+
+Do not redesign the entire call screen.
+
+Provide a readable caption overlay/panel with:
+
+* speaker name
+* caption text
+* high contrast
+* appropriate text size
+* newest text visible
+
+The caption area must not cover important call controls unnecessarily.
+
+---
+
+# PART 8 — CAPTION TOGGLE
+
+Provide:
+
+```text
+CC / Live Captions
+```
+
+control.
+
+User should be able to:
+
+```text
+turn captions ON
+turn captions OFF
+```
+
+Turning display off should not necessarily shut down transcription for everyone if call architecture uses shared transcription.
+
+Choose the safest architecture and report behaviour.
+
+---
+
+# PART 9 — DEFAULT BEHAVIOUR
+
+Given Tang Ikô's accessibility purpose, preserve the current product intent if captions are expected by default.
+
+If no previous setting exists:
+
+Prefer captions ON by default during calls for deaf/hard-of-hearing accessibility.
+
+Do not make this a permanent user setting in this task unless such architecture already exists.
+
+---
+
+# PART 10 — MULTI-SPEAKER GROUP CALL
+
+Group call:
+
+```text
+A
+B
+C
+D
+```
+
+Each speaker must produce distinct caption attribution.
+
+Example:
+
+```text
+A: Good evening.
+C: Can everyone hear me?
+B: Yes.
+```
+
+Do not merge all speech under one participant name.
+
+---
+
+# PART 11 — OVERLAPPING SPEECH
+
+If two people speak at the same time:
+
+Use the transcription system's available speaker/source track identity.
+
+Do not arbitrarily overwrite one user's text with another's.
+
+Display concurrent/finalized segments in chronological order.
+
+---
+
+# PART 12 — CALL-SCOPED TRANSCRIPTION
+
+Transcription must be tied to:
+
+```text
+callId
+```
+
+Do not use a global transcript stream across calls.
+
+When call changes:
+
+```text
+old captions cleared
+new call receives new segments
+```
+
+---
+
+# PART 13 — STOP TRANSCRIPTION
+
+When a call ends or user leaves:
+
+* unsubscribe from caption events
+* clear interim captions
+* stop any user-specific transcription resources if appropriate
+* avoid continued caption delivery after leaving
+
+No cross-call leakage.
+
+---
+
+# PART 14 — NETWORK INTERRUPTION
+
+If transcription stream temporarily disconnects:
+
+Do not crash the call.
+
+Media calling should continue.
+
+Show something like:
+
+```text
+Captions reconnecting…
+```
+
+if appropriate.
+
+When transcription reconnects:
+
+resume receiving segments.
+
+---
+
+# PART 15 — TRANSCRIPTION FAILURE
+
+If the STT provider fails:
+
+```text
+Audio/video call continues
+Captions show unavailable/retrying
+```
+
+Do NOT terminate the call merely because captions fail.
+
+Calling and captioning must be decoupled.
+
+---
+
+# PART 16 — LANGUAGE
+
+Inspect current supported spoken languages/settings.
+
+Do NOT invent broad multilingual support in this task.
+
+If the app currently supports English/Ibibio UI but the selected STT engine does not accurately transcribe Ibibio, report that explicitly.
+
+Do not falsely claim Ibibio speech recognition if the selected provider/model does not support it reliably.
+
+---
+
+# PART 17 — PRIVACY
+
+Do not permanently save call speech automatically in FIX-011.
+
+Live captions may exist in memory while the call is active.
+
+Permanent transcript saving must require the later FIX-012 user-controlled save flow.
+
+After call ends:
+
+```text
+temporary caption state
+→ cleared
+```
+
+unless the user explicitly chooses Save Transcript in FIX-012.
+
+---
+
+# PART 18 — NO AUTOMATIC RECORDING
+
+Do NOT introduce audio recording or cloud call recording merely to produce captions unless technically required.
+
+Prefer realtime audio transcription.
+
+Do not save raw call audio.
+
+---
+
+# PART 19 — BACKEND TRANSCRIPTION AUTHORIZATION
+
+Only active call participants may receive caption/transcription events for that call.
+
+A random authenticated user must not be able to subscribe to another call's transcript.
+
+Use the same authoritative:
+
+```text
+call_participants
+```
+
+membership model.
+
+---
+
+# PART 20 — REAL 2-PERSON TEST
+
+Use two Android phones.
+
+A speaks:
+
+```text
+Hello, can you hear me?
+```
+
+B's device must show actual recognized words attributed to A.
+
+Then B speaks.
+
+A's device must show B's actual words.
+
+Do not claim PASS from mocked/transcribed test fixtures.
+
+---
+
+# PART 21 — REAL 3-PERSON TEST
+
+A + B + C in one real call.
+
+Each participant speaks individually.
+
+All devices should receive caption segments from the speakers.
+
+Verify correct name attribution.
+
+---
+
+# PART 22 — CAPTION LATENCY
+
+Measure rough end-to-end latency.
+
+Report:
+
+```text
+speech → visible partial caption
+speech → final caption
+```
+
+Do not promise a specific latency unless observed.
+
+Target should feel conversational.
+
+---
+
+# PART 23 — ACCURACY CHECK
+
+Test several clear English phrases.
+
+Report examples of:
+
+```text
+spoken phrase
+recognized phrase
+```
+
+Do not manufacture accuracy percentages without a proper test sample.
+
+---
+
+# PART 24 — REMOVE PRODUCTION MOCK CAPTIONS
+
+Production/native call path must no longer use:
+
+```text
+MOCK_CAPTIONS
+```
+
+If mock captions remain solely for isolated web/preview UI:
+
+they must be clearly isolated from native production calling.
+
+Report this.
+
+---
+
+# PART 25 — ACCESSIBILITY
+
+Caption text should support:
+
+* high contrast
+* screen scaling reasonably
+* deafblind/high-contrast theme if existing theme architecture supports it
+
+Do not redesign theme system.
+
+---
+
+# PART 26 — DO NOT SAVE YET
+
+Do NOT build:
+
+```text
+Save Transcript
+Delete Transcript
+Transcript History
+```
+
+in FIX-011.
+
+That is FIX-012.
+
+FIX-011 = LIVE CAPTIONS ONLY.
+
+---
+
+# ALLOWED FILES
+
+Potential mobile:
+
+```text
+app/call/room.tsx
+components/call/*
+services/transcriptionService.ts
+services/liveKitClient.ts
+```
+
+Potential backend/service:
+
+```text
+services/transcription/*
+routes/calls.ts
+LiveKit agent/worker files
+```
+
+Use the minimum necessary architecture.
+
+---
+
+# DO NOT TOUCH
+
+Do not modify:
+
+* call database lifecycle unless required for transcription authorization
+* group call participant rules
+* admin
+* profiles
+* bookings
+* emergency dispatch
+* contacts
+* call history UI
+* transcript storage
+* recording
+* screen sharing
+
+---
+
+# VALIDATION
+
+Run:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run:
+
+```bash
+npx expo-doctor
+```
+
+Expected all checks pass.
+
+Backend/agent process must also start cleanly.
+
+Real-device caption testing is mandatory.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-011 passes only if:
+
+1. Real spoken audio produces live text.
+2. No fake production captions.
+3. Speaker attribution works.
+4. 1-to-1 captions work.
+5. Group captions work.
+6. Partial/final handling avoids duplicate text.
+7. Caption toggle works.
+8. Call continues if STT fails.
+9. No STT secret exists in mobile app.
+10. No raw call audio is stored automatically.
+11. Temporary caption state clears on call end.
+12. TypeScript remains zero-error.
+13. Expo Doctor passes.
+14. Real-device test succeeds.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-011 RESULT
+
+### Status
+
+PASS / FAIL / DEVICE TEST PARTIAL
+
+### Files Changed
+
+### STT Provider / Architecture
+
+State exactly what real transcription technology was used.
+
+### Credentials
+
+Confirm all provider credentials remain server-side.
+
+### LiveKit Integration
+
+Explain how audio becomes transcription events.
+
+### Speaker Attribution
+
+### Partial Caption Behaviour
+
+### Final Caption Behaviour
+
+### Caption Toggle
+
+### 2-Person Device Test
+
+### 3-Person Device Test
+
+### Latency Observed
+
+### Accuracy Examples
+
+### Failure Behaviour
+
+### Privacy
+
+Confirm raw audio and transcripts are not automatically retained.
+
+### Mock Captions
+
+State whether any remain and where.
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies Added
+
+Exact list / None.
+
+### Backend/Agent Changes
+
+### Database Changes
+
+Prefer None for this task.
+
+### NEW APK REQUIRED
+
+YES/NO with exact reason.
+
+### EAS Update
+
+### Backend/Agent Deployment Required
+
+### Remaining Issues
+
+STOP.
+
+Do not implement transcript saving/deletion.
