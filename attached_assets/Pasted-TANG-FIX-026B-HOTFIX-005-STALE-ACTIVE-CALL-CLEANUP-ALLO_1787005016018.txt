@@ -1,0 +1,526 @@
+TANG FIX-026B-HOTFIX-005
+STALE ACTIVE CALL CLEANUP + ALLOW REAL NEW CALL
+
+SEVERITY: P1
+SOURCE: Physical Android device
+STATUS: REPRODUCED
+
+REAL DEVICE EVIDENCE
+
+Find an Interpreter now works.
+
+The user can see approved interpreters and tap Audio Call / Video Call.
+
+But Android shows:
+
+"Call Already Active"
+
+"You already have an active call with this interpreter. Please end it
+before starting a new one."
+
+The user does NOT actually have a live call.
+
+This means the backend duplicate-call guard is treating an abandoned
+database call as active.
+
+Previous diagnostic found multiple historical calls stuck in:
+
+status = 'calling'
+
+We need to fix stale-call handling safely.
+
+DO NOT disable duplicate-call protection.
+DO NOT simply remove the 409 guard.
+DO NOT mass-delete legitimate call history.
+DO NOT change LiveKit.
+DO NOT create fake calls.
+DO NOT redesign the UI.
+
+==================================================
+PART 1 — REPRODUCE EXACT BACKEND 409
+==================================================
+
+Using the same caller and interpreter from the real-device failure:
+
+identify the exact call rows that cause:
+
+POST /api/calls
+→ 409 Call Already Active
+
+Report:
+
+call id
+call type
+status
+created_at
+ringing_at
+connected_at
+ended_at
+caller
+participant statuses
+
+MASK user-identifying information in the report.
+
+Do not delete anything yet.
+
+==================================================
+PART 2 — DEFINE A GENUINELY ACTIVE CALL
+==================================================
+
+A call should be considered active only if it is meaningfully unresolved.
+
+Existing active states:
+
+calling
+ringing
+connected
+
+But:
+
+a call stuck in 'calling' from an old test/session forever must NOT block
+a user permanently.
+
+Inspect current data and determine how old the blocking stale call is.
+
+==================================================
+PART 3 — STALE PRE-CONNECTION TIMEOUT RULE
+==================================================
+
+Implement a backend-controlled stale rule for calls that never connect.
+
+Recommended:
+
+calling/ringing calls older than a reasonable short window
+and with connected_at IS NULL
+
+should be transitioned to:
+
+failed
+or
+cancelled
+
+Use existing call-state conventions.
+
+Preferred for abandoned setup/ringing timeout:
+
+failed
+
+if it represents an unsuccessful call attempt.
+
+Do NOT change connected calls automatically based only on age.
+
+Choose a clear timeout such as:
+
+90 seconds
+
+or another current product-appropriate value.
+
+Document exact value.
+
+==================================================
+PART 4 — CLEAN BEFORE DUPLICATE CHECK
+==================================================
+
+In POST /api/calls:
+
+Before deciding:
+
+"Call Already Active"
+
+perform a targeted cleanup/check for stale unresolved calls involving the
+same caller and selected participant(s).
+
+Example logic:
+
+UPDATE calls
+SET status = 'failed',
+    ended_at = NOW()
+WHERE id IN (
+  qualifying stale calling/ringing calls
+)
+
+Only stale calls:
+
+status IN ('calling','ringing')
+connected_at IS NULL
+created_at older than timeout
+
+Do not touch:
+
+connected
+completed
+declined
+cancelled
+failed
+
+Then run the existing duplicate active call check.
+
+==================================================
+PART 5 — CALL EVENTS
+==================================================
+
+If the project uses call_events:
+
+record the existing appropriate failed/timeout event.
+
+Example:
+
+call_failed
+
+metadata may safely indicate:
+
+reason = stale_timeout
+
+Do not create duplicate event naming if an existing convention exists.
+
+==================================================
+PART 6 — PARTICIPANT STATE
+==================================================
+
+For a stale failed call:
+
+pending participants still in:
+
+invited
+ringing
+
+should be moved to an inactive status consistent with the existing
+schema.
+
+Use existing valid participant status such as:
+
+left
+
+if that is already how failed calls are closed.
+
+Do not invent unsupported enum values.
+
+==================================================
+PART 7 — CURRENT STALE TEST DATA
+==================================================
+
+There are historical stale calls already in the DB.
+
+Inspect them carefully.
+
+Do NOT delete them.
+
+For calls that clearly satisfy the new stale-timeout rule:
+
+transition them to the appropriate terminal status.
+
+Preserve them in call history.
+
+Do not alter legitimate completed/connected records.
+
+Return:
+
+number of stale rows transitioned.
+
+==================================================
+PART 8 — DUPLICATE CHECK AFTER CLEANUP
+==================================================
+
+Retest with same caller + interpreter.
+
+POST /api/calls
+
+Expected:
+
+201/200
+new real callId
+
+NOT:
+
+409
+
+Verify:
+
+calls:
+new row status = calling
+call_type = requested audio/video
+
+call_participants:
+caller = joined
+interpreter = invited
+
+==================================================
+PART 9 — TRUE DUPLICATE PROTECTION
+==================================================
+
+Immediately attempt a SECOND call to the same interpreter while the
+new first call is still genuinely active.
+
+Expected:
+
+409 Call Already Active
+
+This proves protection is still working.
+
+Do not weaken the guard.
+
+==================================================
+PART 10 — CALLER CANCEL CLEANUP
+==================================================
+
+Cancel the active test call normally.
+
+Then immediately start another call to the same interpreter.
+
+Expected:
+
+new call succeeds.
+
+A properly cancelled call must not block future calls.
+
+==================================================
+PART 11 — DECLINED CLEANUP
+==================================================
+
+If interpreter declines:
+
+the declined call must not block the next call.
+
+Retest:
+
+A calls B
+B declines
+A calls B again
+
+Expected:
+new call can be created.
+
+==================================================
+PART 12 — MISSED / RING TIMEOUT
+==================================================
+
+If no recipient accepts:
+
+the call must eventually stop being considered active.
+
+Do not leave:
+
+calling
+
+forever.
+
+If no existing server scheduler exists, the duplicate-check cleanup is
+acceptable as minimum protection, but also inspect whether the incoming
+call flow should mark timeout itself.
+
+Report whether a full automatic timeout still remains as future work.
+
+==================================================
+PART 13 — MOBILE 409 UX
+==================================================
+
+Do not remove the current "Call Already Active" Alert for a REAL active
+call.
+
+But if backend response includes an existing active callId, inspect
+whether the UI can offer:
+
+"Return to Call"
+
+only if that call is genuinely active and current architecture safely
+supports rejoining.
+
+Do NOT add this unless small and already supported.
+
+Core requirement is fixing stale rows server-side.
+
+==================================================
+PART 14 — VIDEO RETEST
+==================================================
+
+After stale cleanup:
+
+Find an Interpreter
+→ select approved interpreter
+→ Video Call
+
+Expected:
+
+POST /api/calls succeeds
+real callId returned
+navigate to /call/room?callId=<UUID>
+
+The previous "Call Already Active" dialog must not appear unless there
+really is a current unresolved call.
+
+==================================================
+PART 15 — AUDIO RETEST
+==================================================
+
+Repeat with Audio Call.
+
+Expected:
+real new call created.
+
+==================================================
+PART 16 — FCM NEXT-STAGE CHECK
+==================================================
+
+After successful call creation, report:
+
+selected interpreter has registered device token?
+YES / NO
+
+If NO:
+
+do NOT call this fix failed.
+
+Report:
+
+"Call creation works; incoming-call delivery requires interpreter device
+registration."
+
+Do not expose token.
+
+==================================================
+PART 17 — DATABASE CONSISTENCY
+==================================================
+
+After tests verify:
+
+no duplicate active calls for same caller/interpreter pair
+no stale calling rows older than timeout among the tested pair
+failed/cancelled historical rows preserved
+no orphan call_participants
+
+==================================================
+PART 18 — SECURITY / RACE CONDITION
+==================================================
+
+Two simultaneous POST /api/calls requests for same caller+interpreter
+must not both create active calls.
+
+Test concurrency if practical.
+
+Expected:
+one succeeds
+one 409
+
+If current check is not transactionally race-safe, report it.
+
+Do not silently introduce broad schema changes unless necessary.
+
+==================================================
+PART 19 — VALIDATION
+==================================================
+
+Run:
+
+API server TypeScript
+Mobile TypeScript if mobile touched
+Expo Doctor if mobile touched
+
+Expected:
+0 TypeScript errors.
+
+==================================================
+DEPLOYMENT
+==================================================
+
+Expected:
+
+Backend Republish = YES
+
+Mobile code should not need modification for the core fix.
+
+Therefore likely:
+
+EAS Update = NO
+New APK = NO
+
+If mobile 409 UX is changed:
+EAS Update = YES
+New APK = NO
+
+Do not build another APK.
+
+==================================================
+ACCEPTANCE CRITERIA
+==================================================
+
+PASS only if:
+
+1. Exact stale blocking call identified.
+2. Stale timeout rule implemented.
+3. Historical stale calls cleaned safely.
+4. New call to same interpreter succeeds.
+5. Real duplicate active call still returns 409.
+6. Cancelled call does not block future call.
+7. Declined call does not block future call.
+8. Video call creates real callId.
+9. Audio call creates real callId.
+10. No legitimate history deleted.
+11. DB remains consistent.
+12. TypeScript = 0 errors.
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+## TANG FIX-026B-HOTFIX-005 RESULT
+
+### Status
+
+### Severity
+P1
+
+### Blocking Call Identified
+
+### Blocking Call Age
+
+### Root Cause
+
+### Stale Timeout Rule
+
+### Timeout Duration
+
+### Files Changed
+
+### Historical Stale Calls Transitioned
+Count:
+
+### Status Used
+
+### Participant Cleanup
+
+### New Video Call Test
+
+### New Audio Call Test
+
+### True Duplicate Test
+
+### Cancel Then Recall Test
+
+### Decline Then Recall Test
+
+### New callId Proof
+
+### FCM Device Registration
+REGISTERED / NOT REGISTERED
+
+### Database Consistency
+
+### Race Test
+
+### TypeScript
+
+### Backend Republish
+YES
+
+### EAS Update
+YES/NO
+
+### New APK Required
+NO
+
+### Can Physical Call Testing Continue?
+YES/NO
+
+STOP.

@@ -201,34 +201,77 @@ router.post('/', requireAuth, async (req, res) => {
     return;
   }
 
-  // ── Auto-expire stale pre-connect calls (>5 min, this caller only) ─────────
-  // A crash, network drop, or app kill can leave a call stuck in 'calling'
-  // forever because the client never calls /cancel. Auto-expiring these records
-  // unblocks the caller without requiring manual DB intervention.
-  // Only 'calling' (never reached a real session) is auto-expired; 'connected'
-  // calls are live sessions and must be explicitly ended by a participant.
+  // ── Stale pre-connect timeout (90 s, this caller only) ───────────────────
+  //
+  // A call stuck in 'calling' or 'ringing' with connected_at IS NULL for more
+  // than 90 seconds represents an abandoned setup (crash, network drop, app
+  // kill, or ring timeout). The mobile client never called /cancel or /end.
+  //
+  // Transition these to 'failed' (not 'ended' or 'cancelled' — it was an
+  // unsuccessful call attempt). Preserve the record in call history.
+  //
+  // Rules:
+  //   • Only pre-connect states: calling, ringing
+  //   • Only when connected_at IS NULL (never reached a real session)
+  //   • Only calls created more than 90 seconds ago
+  //   • Only for the current caller (targeted, not a global sweep)
+  //   • 'connected' calls are never touched — only explicit /end or /leave
+  //
+  // Runs BEFORE the duplicate guard so stale records cannot block new calls.
   try {
-    await pool.query(
-      `UPDATE calls SET status = 'ended', ended_at = NOW()
+    const { rows: staleCalls } = await pool.query<{ id: string }>(
+      `UPDATE calls SET status = 'failed', ended_at = NOW()
        WHERE created_by = $1
-         AND status = 'calling'
-         AND created_at < NOW() - INTERVAL '5 minutes'`,
+         AND status IN ('calling', 'ringing')
+         AND connected_at IS NULL
+         AND created_at < NOW() - INTERVAL '90 seconds'
+       RETURNING id`,
       [callerId]
     );
+
+    if (staleCalls.length > 0) {
+      const staleIds = staleCalls.map((r) => r.id);
+      console.info(`[calls] Stale timeout: ${staleIds.length} call(s) → failed`, staleIds);
+
+      // Move pending participants to 'left' (consistent with how /end and /fail work)
+      await pool.query(
+        `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
+         WHERE call_id = ANY($1::uuid[])
+           AND participant_status IN ('invited', 'ringing')`,
+        [staleIds]
+      );
+
+      // Record a call_failed event for each stale call (audit trail)
+      for (const staleCall of staleCalls) {
+        await insertEvent(pool, staleCall.id, null, 'call_failed', { reason: 'stale_timeout' });
+      }
+    }
   } catch (expireErr) {
-    console.warn('[calls] Stale calling auto-expire failed (non-fatal):', expireErr);
+    // Non-fatal: if the sweep fails, proceed — worst case is a 409 that the
+    // user can retry once the stale record ages past 90 s on the next attempt.
+    console.warn('[calls] Stale timeout sweep failed (non-fatal):', expireErr);
   }
 
   // ── Duplicate active-call guard ───────────────────────────────────────────
-  // Only block on genuinely active 'connected' sessions created within the last
-  // 2 hours. Pre-connect states ('calling'/'ringing') are auto-expired above,
-  // so a crash or network drop can no longer permanently block the caller.
+  //
+  // Block a second call only when there is a genuinely unresolved call —
+  // one still in 'calling', 'ringing', or 'connected' — between the same
+  // caller and at least one of the same participants.
+  //
+  // This is safe to check across all three live statuses because the stale
+  // sweep above already cleaned up any abandoned pre-connect records for this
+  // caller. Any remaining 'calling' or 'ringing' record is therefore fresh
+  // (< 90 s old) and represents a real in-flight call attempt.
+  //
+  // NOTE: This check is not inside the same transaction as call INSERT, so a
+  // narrow race between two simultaneous requests from the same caller is
+  // theoretically possible. In practice, mobile clients serialize call
+  // creation and the INSERT itself is atomic. Reported as tech-debt.
   try {
     const { rows: dupeRows } = await pool.query(
       `SELECT 1 FROM calls c
        JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $1
-       WHERE c.status = 'connected'
-         AND c.created_at > NOW() - INTERVAL '2 hours'
+       WHERE c.status IN ('calling', 'ringing', 'connected')
          AND EXISTS (
            SELECT 1 FROM call_participants cp2
            WHERE cp2.call_id = c.id
