@@ -1,0 +1,605 @@
+TANG FIX-026B-HOTFIX-003
+IMPLEMENT REAL "FIND AN INTERPRETER" + AUDIO/VIDEO CALL START
+
+GOAL
+
+Replace the fake "Find an Interpreter" flow with a real production flow:
+
+User
+→ Find an Interpreter
+→ real approved interpreters displayed
+→ user selects interpreter
+→ Audio Call OR Video Call
+→ POST /api/calls
+→ real callId returned
+→ navigate to /call/room using that exact callId
+→ selected interpreter receives incoming_call FCM when device token exists
+→ interpreter accepts
+→ both users join the same LiveKit room.
+
+IMPORTANT:
+This is NORMAL immediate calling.
+
+DO NOT modify:
+- Emergency interpreter flow
+- Scheduled booking flow
+- Existing booking availability endpoint behavior
+- LiveKit architecture
+- Database schema unless absolutely required
+- Authentication architecture
+- Admin approval architecture
+
+Do not add mocks or seed interpreters.
+
+==================================================
+PART 1 — BACKEND IMMEDIATE INTERPRETER ENDPOINT
+==================================================
+
+Create a dedicated authenticated endpoint:
+
+GET /api/interpreters/immediate
+
+Do NOT repurpose:
+
+GET /api/interpreters/available
+
+That endpoint belongs to scheduled bookings and requires
+date/startTime/duration.
+
+The new endpoint must query the authoritative users table.
+
+Required base filter:
+
+WHERE role = 'interpreter'
+AND approval_status = 'approved'
+
+For immediate calling, also require the interpreter to be currently
+available if the existing availability field is authoritative:
+
+availability = 'available'
+
+However:
+
+Do NOT require is_onboarded=true merely to display an approved
+interpreter unless existing product rules explicitly require it.
+
+Return only safe public interpreter information:
+
+{
+  id,              // MUST be users.id UUID
+  fullName,
+  avatarUrl,
+  state,
+  lga,
+  availability
+}
+
+Include existing specialty/language fields only if they are backed by
+real current data.
+
+Never return:
+password data
+OTP data
+refresh sessions
+admin flags unless needed
+FCM token
+internal device information
+
+Protect endpoint with requireAuth.
+
+==================================================
+PART 2 — CREATE MOBILE API FUNCTION
+==================================================
+
+Add the appropriate function to the existing interpreter/mobile API
+service.
+
+Example:
+
+getImmediateInterpreters()
+
+→ GET /api/interpreters/immediate
+→ authedFetch
+→ typed response
+
+Do not create duplicate authentication logic.
+
+Use existing authedFetch.
+
+==================================================
+PART 3 — CREATE FIND INTERPRETER SCREEN
+==================================================
+
+Create:
+
+artifacts/tang-iko-mobile/app/find-interpreter.tsx
+
+This must be a REAL production screen.
+
+On mount:
+
+GET /api/interpreters/immediate
+
+Display loading state.
+
+Then display approved interpreters as cards.
+
+Each interpreter card should show:
+
+- avatar
+- full name
+- LGA/state where available
+- availability indicator
+
+Do NOT expose UUID to the user.
+
+Each card must provide:
+
+Audio Call
+Video Call
+
+Use accessible labels/roles consistent with FIX-024.
+
+Include:
+
+loading state
+empty state
+network error state
+retry
+
+Empty state copy:
+
+"No interpreters are available right now."
+
+Do not fabricate interpreters.
+
+==================================================
+PART 4 — FIX DASHBOARD HANDLER
+==================================================
+
+Find:
+
+handleFindInterpreter
+
+in:
+
+artifacts/tang-iko-mobile/app/(tabs)/index.tsx
+
+REMOVE the fake:
+
+setSearching(true)
+setTimeout(...1800...)
+router.push('/call/room' without callId)
+
+Replace it with navigation to:
+
+/find-interpreter
+
+Preserve relevant context such as:
+
+category
+notes
+
+if useful to the call flow.
+
+The dashboard must NEVER navigate directly to /call/room without a
+valid callId.
+
+==================================================
+PART 5 — AUDIO CALL
+==================================================
+
+When user taps Audio Call on Interpreter C:
+
+call existing:
+
+createCall(...)
+
+using:
+
+callType = 'audio'
+
+participantIds = [interpreter.id]
+
+IMPORTANT:
+
+interpreter.id MUST be the real users.id UUID returned by the new
+endpoint.
+
+Expected request:
+
+POST /api/calls
+
+{
+  "callType": "audio",
+  "participantIds": ["<users.id UUID>"]
+}
+
+Wait for backend success.
+
+Extract the REAL callId returned by the existing API.
+
+Only after success navigate:
+
+/call/room?callId=<REAL UUID>
+
+Do not generate callId client-side.
+
+Do not generate LiveKit room names client-side.
+
+==================================================
+PART 6 — VIDEO CALL
+==================================================
+
+Video Call uses exactly the same lifecycle except:
+
+callType = 'video'
+
+Expected:
+
+POST /api/calls
+
+{
+  "callType": "video",
+  "participantIds": ["<users.id UUID>"]
+}
+
+After successful response:
+
+router.push({
+  pathname: '/call/room',
+  params: {
+    callId: REAL_CALL_ID
+  }
+})
+
+Do NOT navigate before POST /api/calls succeeds.
+
+==================================================
+PART 7 — DOUBLE TAP PROTECTION
+==================================================
+
+Prevent duplicate calls if the user taps Audio/Video repeatedly.
+
+Maintain:
+
+callingInterpreterId
+callingType
+
+or equivalent.
+
+While createCall is in progress:
+
+disable both call buttons for that interpreter.
+
+Show appropriate progress text:
+
+"Starting audio call…"
+
+or
+
+"Starting video call…"
+
+On failure:
+
+re-enable buttons
+show meaningful Alert
+do not navigate
+
+==================================================
+PART 8 — DUPLICATE ACTIVE CALL HANDLING
+==================================================
+
+The backend already has duplicate-active-call protection.
+
+If POST /api/calls returns 409:
+
+show a meaningful message.
+
+Do not crash.
+
+Do not create another local call.
+
+IMPORTANT:
+
+There are currently historical/stale calls in status 'calling'.
+
+Before modifying data, inspect them.
+
+Do NOT mass-delete calls.
+
+If stale calling rows are genuinely abandoned test calls, report their
+IDs and recommend a safe cleanup strategy separately.
+
+Do not silently delete production call history.
+
+==================================================
+PART 9 — FCM
+==================================================
+
+Do NOT redesign FCM.
+
+Existing POST /api/calls already sends:
+
+incoming_call
+
+to invited users.
+
+Verify this remains intact.
+
+Important:
+
+Some currently approved test interpreters have no registered device
+token because they have not completed onboarding on physical Android
+devices.
+
+The UI must still allow them to appear if product rules permit.
+
+But report:
+
+"Interpreter has no registered push device; incoming notification
+cannot be delivered until that interpreter logs into/onboards on a
+physical device."
+
+Do not expose the FCM token.
+
+==================================================
+PART 10 — CALL ROOM SAFETY
+==================================================
+
+Strengthen navigation safety if necessary:
+
+/call/room must never attempt:
+
+getCall('')
+
+If callId is absent or invalid:
+
+show:
+
+"Unable to start call."
+
+and navigate back safely.
+
+Do NOT make an API request with an empty callId.
+
+This is defensive protection only.
+
+==================================================
+PART 11 — VIDEO PATH VERIFICATION
+==================================================
+
+After implementing discovery, trace:
+
+Find Interpreter
+→ choose Interpreter C
+→ Video Call
+→ createCall
+→ POST /api/calls
+→ callId
+→ /call/room?callId=UUID
+→ getCall(callId)
+→ fetchCallToken(callId)
+→ LiveKit Room.connect()
+
+Confirm there is no remaining fake path.
+
+==================================================
+PART 12 — DIRECT BACKEND TEST
+==================================================
+
+Using controlled test accounts:
+
+User A
+Approved Interpreter C
+
+Test:
+
+GET /api/interpreters/immediate
+
+Expected:
+200
+
+Interpreter C must appear if they satisfy the endpoint filters.
+
+Then:
+
+POST /api/calls
+
+{
+  "callType": "video",
+  "participantIds": ["C users.id"]
+}
+
+Expected:
+201/200 according to existing contract.
+
+Verify DB:
+
+calls:
+call_type = video
+created_by = A
+
+call_participants:
+A = joined
+C = invited
+
+Record callId.
+
+==================================================
+PART 13 — TOKEN TEST
+==================================================
+
+Using that exact callId:
+
+Caller:
+
+POST /api/calls/token
+
+Expected:
+200
+
+Interpreter participant:
+
+POST /api/calls/token
+
+Expected:
+200 if existing membership/token rules allow invited/accepted
+participant at that stage.
+
+Do not print LiveKit tokens.
+
+==================================================
+PART 14 — TYPESCRIPT / EXPO
+==================================================
+
+Run:
+
+pnpm TypeScript checks for mobile
+pnpm TypeScript checks for API server
+
+Expected:
+0 errors
+
+Run:
+
+npx expo-doctor
+
+Expected:
+18/18 or current clean baseline.
+
+==================================================
+PART 15 — DEPLOYMENT
+==================================================
+
+This fix changes backend code.
+
+Therefore:
+
+BACKEND REPUBLISH = YES
+
+Mobile changes are JS/TS only.
+
+Current APK already contains:
+- LiveKit native modules
+- HOTFIX-002
+- expo-updates
+- runtimeVersion 1.2.3
+
+Therefore:
+
+NEW APK REQUIRED = NO
+
+provided no native dependencies/configuration are changed.
+
+After backend republish, publish OTA to the existing preview channel
+for runtime 1.2.3.
+
+Do NOT change runtimeVersion.
+
+Do NOT bump versionCode merely for this JS fix.
+
+==================================================
+ACCEPTANCE CRITERIA
+==================================================
+
+PASS only if:
+
+1. Find an Interpreter makes a real API request
+2. Only real approved interpreters are displayed
+3. Interpreter IDs come from users.id
+4. User can choose between interpreters
+5. Audio Call invokes POST /api/calls with callType=audio
+6. Video Call invokes POST /api/calls with callType=video
+7. participantIds contains selected interpreter users.id
+8. Real callId returned by backend
+9. /call/room receives that exact callId
+10. No empty-callId navigation remains
+11. No fake 1800ms discovery remains
+12. Existing incoming_call FCM trigger remains intact
+13. Caller LiveKit token works for created call
+14. Interpreter membership is correctly created
+15. TypeScript = 0 errors
+16. Expo Doctor clean
+17. No mock interpreters introduced
+18. Booking flow unchanged
+19. Emergency flow unchanged
+20. No native dependencies added
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+## TANG FIX-026B-HOTFIX-003 RESULT
+
+### Status
+PASS / FAIL / BLOCKED
+
+### Backend Endpoint Added
+
+### Endpoint Security
+
+### Interpreter Query
+
+### Approved Interpreters Returned
+
+### Mobile Screen Added
+
+### Old Fake Flow Removed
+YES/NO
+
+### Audio Call Flow
+
+### Video Call Flow
+
+### createCall Payload Proof
+
+### users.id Proof
+
+### Real callId Proof
+
+### DB Call Proof
+
+### FCM Trigger
+PRESENT / MISSING
+
+### Interpreter Device Registration
+Report counts only.
+
+### Caller LiveKit Token Test
+
+### Interpreter LiveKit Token Test
+
+### Empty callId Protection
+
+### Duplicate Tap Protection
+
+### Booking Regression Test
+
+### Emergency Regression Test
+
+### TypeScript
+
+### Expo Doctor
+
+### Dependencies Added
+
+### Backend Changes
+
+### Database Changes
+
+### Backend Republish
+YES
+
+### EAS Update
+YES
+
+### NEW APK REQUIRED
+NO unless native configuration changed
+
+### Physical Device Test Still Required
+YES
+
+STOP.

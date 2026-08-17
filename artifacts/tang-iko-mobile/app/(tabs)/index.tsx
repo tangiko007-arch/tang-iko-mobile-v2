@@ -424,8 +424,6 @@ function PatientDashboard() {
   const router = useRouter();
   const { session } = useAuth();
   const [showModal, setShowModal] = useState(false);
-  const [searching, setSearching] = useState(false);
-  const [lastContext, setLastContext] = useState<PreCallContext | null>(null);
   const [recentContactTab, setRecentContactTab] = useState<RecentContactTab>('ALL');
   const [recentSubFilter,  setRecentSubFilter]  = useState<RecentSubFilter>('all');
 
@@ -442,20 +440,10 @@ function PatientDashboard() {
   const completedTotal = 0;
   const weekCalls = 0;
 
-  const handleFindInterpreter = (ctx: PreCallContext) => {
-    setLastContext(ctx);
-    setSearching(true);
-    // Brief "searching" UX, then navigate into the call room
-    setTimeout(() => {
-      setSearching(false);
-      router.push({
-        pathname: '/call/room',
-        params: {
-          category:        ctx.category ?? 'medical',
-          participantName: user?.fullName ?? user?.phone ?? 'User',
-        },
-      });
-    }, 1800);
+  // HOTFIX-003: navigate to the real interpreter selection screen.
+  // The dashboard MUST NOT navigate directly to /call/room without a valid callId.
+  const handleFindInterpreter = (_ctx: PreCallContext) => {
+    router.push('/find-interpreter' as any);
   };
 
   return (
@@ -510,36 +498,7 @@ function PatientDashboard() {
       </View>
 
       {/* Hero CTA */}
-      {searching ? (
-        <View
-          style={[
-            styles.searchingCard,
-            { backgroundColor: colors.primary + '11', borderColor: colors.primary },
-          ]}
-        >
-          <ActivityIndicator color={colors.primary} size="large" />
-          <Text style={[styles.searchingTitle, { color: colors.primary }]}>
-            Finding an interpreter…
-          </Text>
-          <Text style={[styles.searchingSubtitle, { color: colors.textMuted }]}>
-            {lastContext?.category
-              ? `Category: ${CALL_CATEGORIES.find((c) => c.id === lastContext.category)?.label}`
-              : 'Matching with the next available interpreter'}
-          </Text>
-          <Pressable
-            onPress={() => setSearching(false)}
-            style={({ pressed }) => [
-              styles.cancelSearchBtn,
-              { borderColor: colors.border, opacity: pressed ? 0.7 : 1 },
-            ]}
-          >
-            <Text style={[styles.cancelSearchText, { color: colors.textMuted }]}>
-              Cancel
-            </Text>
-          </Pressable>
-        </View>
-      ) : (
-        <Pressable
+      <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
             setShowModal(true);
@@ -566,7 +525,6 @@ function PatientDashboard() {
             <Feather name="chevron-right" size={22} color="rgba(255,255,255,0.7)" />
           </View>
         </Pressable>
-      )}
 
       {/* Book an Interpreter CTA */}
       <Pressable
@@ -871,26 +829,6 @@ const styles = StyleSheet.create({
   ctaText: { flex: 1 },
   ctaTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
   ctaSubtitle: { color: 'rgba(255,255,255,0.8)', fontSize: 12, marginTop: 2 },
-  // Searching state
-  searchingCard: {
-    marginHorizontal: 16,
-    borderRadius: 18,
-    borderWidth: 1.5,
-    padding: 24,
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 20,
-  },
-  searchingTitle: { fontSize: 16, fontWeight: '800' },
-  searchingSubtitle: { fontSize: 12, textAlign: 'center' },
-  cancelSearchBtn: {
-    marginTop: 4,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 20,
-    paddingVertical: 8,
-  },
-  cancelSearchText: { fontSize: 13, fontWeight: '600' },
   // Quick connect
   quickRow: {
     paddingHorizontal: 16,

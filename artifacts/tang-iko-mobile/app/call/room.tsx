@@ -535,6 +535,19 @@ export default function CallRoomScreen() {
 
   // ── Connect / mock connection ──
   useEffect(() => {
+    // ── HOTFIX-003: guard against empty callId ─────────────────────────────
+    // /call/room must never call getCall('') — that produces a 400/404 and
+    // leaves the screen in a stuck state. Any navigation to this screen without
+    // a real callId is a caller-side bug; surface it clearly and go back.
+    if (!callId) {
+      Alert.alert(
+        'Unable to start call.',
+        'No call ID was provided. Please go back and try again.',
+        [{ text: 'Go Back', onPress: () => router.back() }],
+      );
+      return;
+    }
+
     // ── FIX-014: duplicate-connection guard ────────────────────────────────
     // Prevents re-renders or navigation quirks from calling room.connect() twice.
     if (isConnectingRef.current || roomRef.current) return;

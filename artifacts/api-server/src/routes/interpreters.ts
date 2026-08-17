@@ -266,4 +266,43 @@ router.get('/available', requireAuth, async (req, res) => {
   }
 });
 
+// ─── GET /api/interpreters/immediate ─────────────────────────────────────────
+// Returns approved interpreters who are currently available for immediate calling.
+// No date/time params — this is for the "Find an Interpreter right now" flow,
+// NOT for scheduled booking (which uses GET /available with date/startTime/duration).
+
+router.get('/immediate', requireAuth, async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT
+         u.id,
+         u.full_name   AS full_name,
+         u.avatar_url,
+         u.lga,
+         u.state,
+         u.availability
+       FROM users u
+       WHERE u.role            = 'interpreter'
+         AND u.approval_status = 'approved'
+         AND u.availability    = 'available'
+       ORDER BY u.full_name ASC`
+    );
+
+    const interpreters = rows.map((r) => ({
+      id:           r.id           as string,
+      fullName:     r.full_name    as string,
+      avatarUrl:    r.avatar_url   as string | null,
+      lga:          r.lga          as string | null,
+      state:        r.state        as string | null,
+      availability: r.availability as string,
+    }));
+
+    console.log(`[interpreters/immediate] → ${interpreters.length} result(s)`);
+    res.json({ interpreters });
+  } catch (err) {
+    console.error('[interpreters/immediate] error:', err);
+    res.status(500).json({ error: 'Failed to fetch interpreters' });
+  }
+});
+
 export default router;
