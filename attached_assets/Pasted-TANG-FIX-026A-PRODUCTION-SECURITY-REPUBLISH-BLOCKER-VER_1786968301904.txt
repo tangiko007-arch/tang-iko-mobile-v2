@@ -1,0 +1,702 @@
+TANG FIX-026A — PRODUCTION SECURITY REPUBLISH + BLOCKER VERIFICATION
+
+OBJECTIVE
+
+Close the production blockers discovered during FIX-026.
+
+IMPORTANT:
+
+This is NOT FIX-027.
+
+Do not add features.
+Do not redesign anything.
+Do not make broad code changes unless production verification proves the current source itself is defective.
+
+The current diagnosis is:
+
+Production at:
+https://mobiles.tangiko.com
+
+is running a stale backend build that predates FIX-022 Security Hardening.
+
+Known production failures found during FIX-026:
+
+P0
+- universal OTP bypass 123456 works in production
+- OTP value is logged in production
+
+P1
+- OTP rate limiting inactive
+- POST /api/auth/logout returns 404
+- POST /api/user/avatar returns 404
+- 1.1 MB JSON body is accepted instead of 413
+- FCM device registration remains physically unverified
+
+The current source reportedly already fixes these issues.
+
+PRIMARY TASK:
+
+REPUBLISH THE CURRENT BACKEND SOURCE, THEN PROVE THE PRODUCTION DEPLOYMENT NOW RUNS THE FIX-022/FIX-023+ CODE.
+
+--------------------------------------------------
+PART 1 — NO CODE CHANGES FIRST
+--------------------------------------------------
+
+Before editing anything:
+
+Verify current source contains:
+
+1. production OTP bypass guard
+2. OTP logging suppression
+3. OTP rate limiters
+4. POST /api/auth/logout
+5. POST /api/user/avatar
+6. global/body size limit
+7. refresh-session rotation
+8. CORS/security middleware
+9. helmet
+10. environment validation
+
+If all are present and TypeScript passes:
+
+DO NOT MODIFY CODE.
+
+The first action is deployment.
+
+--------------------------------------------------
+PART 2 — REPUBLISH CURRENT API SERVER
+--------------------------------------------------
+
+Publish the current:
+
+artifacts/api-server
+
+to the existing production deployment serving:
+
+https://mobiles.tangiko.com
+
+Do not create a new domain.
+
+Do not deploy the Expo/mobile artifact instead of the API server.
+
+After deployment completes, record:
+
+deployment timestamp
+deployment/build identifier if available
+
+--------------------------------------------------
+PART 3 — HEALTH CHECK
+--------------------------------------------------
+
+Verify:
+
+GET /api/healthz
+
+Expected:
+
+200
+
+--------------------------------------------------
+PART 4 — ROUTE PRESENCE
+--------------------------------------------------
+
+Verify production now exposes:
+
+POST /api/auth/logout
+POST /api/auth/refresh
+POST /api/user/avatar
+POST /api/calls
+GET  /api/calls/history
+GET  /api/emergency/my-offers
+GET  /api/emergency/my-active
+GET  /api/bookings/interpreter
+POST /api/bookings/:id/accept
+POST /api/bookings/:id/reject
+GET  /api/admin/dashboard
+
+Protected endpoints without authentication should return:
+
+401
+
+not:
+
+404
+
+CRITICAL:
+
+No route added in FIX-006 through FIX-023 should still be absent because of stale deployment.
+
+--------------------------------------------------
+PART 5 — PRODUCTION NODE_ENV
+--------------------------------------------------
+
+Confirm the production process runs with:
+
+NODE_ENV=production
+
+Do not infer from source.
+
+Verify actual deployed runtime/environment.
+
+Do not print secrets.
+
+--------------------------------------------------
+PART 6 — OTP 123456 PRODUCTION BYPASS TEST
+--------------------------------------------------
+
+This is P0.
+
+Use a controlled test phone/account.
+
+Attempt verification with:
+
+123456
+
+when no genuine matching OTP was issued.
+
+Expected:
+
+REJECTED
+
+No JWT issued.
+No authenticated session created.
+
+If 123456 succeeds:
+
+FIX-026A FAILS IMMEDIATELY.
+
+Do not continue toward release.
+
+--------------------------------------------------
+PART 7 — OTP LOGGING TEST
+--------------------------------------------------
+
+Perform one controlled OTP flow.
+
+Inspect production logs.
+
+Expected:
+
+NO plaintext OTP code
+NO "123456 accepted"
+NO verification code value
+
+Safe metadata such as masked phone/request ID is acceptable.
+
+PASS required.
+
+--------------------------------------------------
+PART 8 — OTP SEND RATE LIMIT
+--------------------------------------------------
+
+Use the minimum number of requests needed.
+
+Repeated:
+
+POST /api/auth/send-otp
+
+Expected eventually:
+
+429
+
+Do not generate unnecessary SMS cost.
+
+If phone-level and IP-level limits differ, report each tested behavior.
+
+--------------------------------------------------
+PART 9 — OTP VERIFY BRUTE-FORCE LIMIT
+--------------------------------------------------
+
+Repeated invalid OTP verification attempts.
+
+Expected eventually:
+
+429 / temporary rate-limit response
+
+No successful auth.
+
+Do not permanently lock the account.
+
+--------------------------------------------------
+PART 10 — BODY SIZE LIMIT
+--------------------------------------------------
+
+Send JSON slightly above the configured global body ceiling.
+
+FIX-022 reportedly set:
+
+1 MB
+
+Expected:
+
+413 Payload Too Large
+
+not:
+
+200
+500
+
+Do not use /auth registration in a way that creates another accidental production user if a harmless test route/body can prove the limit.
+
+--------------------------------------------------
+PART 11 — AVATAR ROUTE
+--------------------------------------------------
+
+Without JWT:
+
+POST /api/user/avatar
+
+Expected:
+
+401
+
+not 404.
+
+With controlled authenticated user and valid small image:
+
+verify endpoint is reachable.
+
+Do not unnecessarily replace a real user's production avatar.
+
+--------------------------------------------------
+PART 12 — LOGOUT ROUTE
+--------------------------------------------------
+
+Without authentication / required session data:
+
+POST /api/auth/logout
+
+must hit the real route.
+
+It must NOT return routing 404.
+
+Then with a controlled valid refresh session:
+
+logout
+
+Expected:
+
+session revoked.
+
+--------------------------------------------------
+PART 13 — REFRESH ROTATION
+--------------------------------------------------
+
+Run controlled test:
+
+Refresh token A
+→ POST /api/auth/refresh
+→ success, token B issued
+
+Reuse A
+→ 401
+
+Use B according to current rotation design
+→ success
+
+Then logout/revoke.
+
+Old/current revoked refresh token
+→ cannot refresh.
+
+PASS required.
+
+--------------------------------------------------
+PART 14 — CORS
+--------------------------------------------------
+
+Test application-level CORS as far as the Replit proxy permits.
+
+Known FIX-026 finding:
+
+Replit proxy may inject:
+
+Access-Control-Allow-Origin: *
+
+even when Express rejects unknown origins.
+
+Determine:
+
+A. Does request with unauthorized Origin actually reach/receive API response?
+B. Does Express return rejection correctly?
+C. Is wildcard header injected only at proxy layer?
+
+Do NOT claim app CORS is effective solely from response headers.
+
+If proxy behavior defeats application CORS enforcement, document as infrastructure limitation.
+
+Do not rewrite CORS blindly.
+
+--------------------------------------------------
+PART 15 — SECURITY HEADERS
+--------------------------------------------------
+
+Verify representative production API response includes expected Helmet security headers.
+
+Report key headers.
+
+--------------------------------------------------
+PART 16 — ERROR SANITIZATION
+--------------------------------------------------
+
+Trigger a safe validation/error scenario.
+
+Production response must contain no:
+
+stack trace
+SQL
+DATABASE_URL
+file path
+JWT secret
+Firebase secret
+LiveKit secret
+
+PASS required.
+
+--------------------------------------------------
+PART 17 — UUID VALIDATION
+--------------------------------------------------
+
+Using authenticated test user where needed:
+
+malformed UUID against representative:
+
+/api/calls/not-a-uuid
+/api/bookings/not-a-uuid/accept
+/api/emergency/not-a-uuid
+/api/transcripts/not-a-uuid
+
+Expected:
+
+400
+
+not PostgreSQL error / 500.
+
+--------------------------------------------------
+PART 18 — DUPLICATE EMERGENCY GUARD
+--------------------------------------------------
+
+Using controlled requester:
+
+create one active emergency request.
+
+Attempt second active request.
+
+Expected:
+
+409
+
+Do not leave production emergency request active after testing.
+
+Cancel/clean it through normal API afterward.
+
+--------------------------------------------------
+PART 19 — DUPLICATE ACTIVE CALL GUARD
+--------------------------------------------------
+
+Using controlled users A/B:
+
+create active unresolved call A→B.
+
+Attempt another equivalent active call before first terminates.
+
+Expected:
+
+409
+
+Then cancel/end the test call.
+
+Do not leave stale calling rows.
+
+--------------------------------------------------
+PART 20 — ACCIDENTAL TEST ACCOUNT CLEANUP
+--------------------------------------------------
+
+FIX-026 identified accidental production test account:
+
++2348000000000
+
+FIRST verify that this is definitely the test-created account and not a genuine user.
+
+If confirmed test-only:
+
+remove it safely.
+
+Before deleting:
+
+inspect FK references.
+
+If related rows exist:
+
+clean only test-owned rows using safe FK-aware order/transaction.
+
+Do not run a blind:
+
+DELETE FROM users ...
+
+if it would violate FKs or affect legitimate records.
+
+Return masked proof that the test account is gone.
+
+--------------------------------------------------
+PART 21 — TEST DATA CLEANUP
+--------------------------------------------------
+
+Remove/cancel any test artifacts generated in FIX-026A:
+
+test calls
+test emergencies
+test sessions where appropriate
+
+Do NOT remove legitimate production data.
+
+--------------------------------------------------
+PART 22 — FCM DEVICE TABLE
+--------------------------------------------------
+
+Inspect device table count after backend republish.
+
+If still:
+
+0
+
+do NOT classify FCM as failed.
+
+This requires native Android registration.
+
+Report:
+
+DEVICE TEST REQUIRED
+
+The endpoint itself should be tested for auth/security if possible.
+
+--------------------------------------------------
+PART 23 — DATABASE CONSISTENCY
+--------------------------------------------------
+
+After cleanup verify:
+
+orphan calls = 0
+orphan call participants = 0
+duplicate active emergency requests = 0
+overlapping accepted bookings = 0
+orphan transcript segments = 0
+unexpected test admin users = 0
+
+Use current schema reality.
+
+--------------------------------------------------
+PART 24 — PRODUCTION LOG REVIEW
+--------------------------------------------------
+
+Review logs from this test run.
+
+Search for:
+
+OTP values
+Authorization Bearer tokens
+accessToken
+refreshToken
+password
+Firebase private key
+LiveKit secret
+storage secret
+
+Expected:
+
+none
+
+Do not paste secrets into report even if found.
+
+Report only category/status.
+
+--------------------------------------------------
+PART 25 — TYPESCRIPT
+--------------------------------------------------
+
+Run backend:
+
+npx tsc -p tsconfig.json --noEmit
+
+Expected:
+
+0 errors
+
+If no code changes occurred, still report result.
+
+--------------------------------------------------
+PART 26 — DO NOT BUILD APK
+--------------------------------------------------
+
+FIX-026A is backend/deployment verification.
+
+Do NOT build a new APK.
+
+Do NOT perform EAS Update unless code unexpectedly had to change on mobile.
+
+--------------------------------------------------
+PART 27 — FAILURE RULE
+--------------------------------------------------
+
+If any of these remain after republish:
+
+123456 production bypass works
+OTP plaintext appears in logs
+/logout still 404
+/avatar still 404
+refresh token replay succeeds
+body > limit returns 200
+startup production security not active
+
+Status:
+
+FAIL
+
+Do not proceed to FIX-027.
+
+--------------------------------------------------
+PART 28 — PHYSICAL DEVICE GATE
+--------------------------------------------------
+
+Even if every programmatic test passes:
+
+FIX-026 is still not fully closed until physical Android verification occurs.
+
+After FIX-026A, report the exact remaining device tests:
+
+registration/OTP
+FCM device registration
+incoming audio/video call
+1:1 audio
+1:1 video
+group call
+captions
+transcript lifecycle
+emergency dispatch
+booking lifecycle
+TalkBack
+large text
+
+Do not mark them PASS from backend tests.
+
+--------------------------------------------------
+ACCEPTANCE CRITERIA
+--------------------------------------------------
+
+FIX-026A passes only if:
+
+1. Latest backend is actually deployed.
+2. Production NODE_ENV is production.
+3. 123456 bypass fails.
+4. OTP plaintext is absent from logs.
+5. OTP rate limiting works.
+6. Logout route exists.
+7. Avatar route exists.
+8. Body size limit returns 413.
+9. Refresh rotation works.
+10. Old refresh token replay fails.
+11. Logout revokes refresh session.
+12. Security headers are active.
+13. Errors are sanitized.
+14. UUID validation works.
+15. Emergency duplicate guard works.
+16. Active-call duplicate guard works.
+17. Accidental test user is safely removed.
+18. Test artifacts are cleaned.
+19. DB consistency remains healthy.
+20. No secrets appear in logs.
+21. Backend TypeScript = 0 errors.
+22. No unrelated code changes.
+
+--------------------------------------------------
+FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+## TANG FIX-026A RESULT
+
+### Status
+PASS / FAIL
+
+### Production Deployment
+Deployment time/build identifier.
+
+### Production NODE_ENV
+
+### Health Check
+
+### Route Presence
+List relevant routes and status.
+
+### OTP 123456 Test
+
+### OTP Logging
+
+### OTP Send Rate Limit
+
+### OTP Verify Rate Limit
+
+### Body Limit
+
+### Avatar Route
+
+### Logout Route
+
+### Refresh Rotation
+
+### Old Token Reuse
+
+### Logout Revocation
+
+### CORS / Replit Proxy Finding
+
+### Security Headers
+
+### Error Sanitization
+
+### UUID Validation
+
+### Emergency Duplicate Guard
+
+### Active Call Spam Guard
+
+### Test Account Cleanup
+
+### Test Artifact Cleanup
+
+### Database Consistency
+
+### Production Log Review
+
+### TypeScript
+
+### Code Changes
+Prefer None.
+
+### NEW APK REQUIRED
+NO
+
+### EAS Update Required
+NO unless unexpected mobile code change occurred.
+
+### Backend Republish
+DONE
+
+### Remaining Physical Device Tests
+
+### P0 Remaining
+Count.
+
+### P1 Remaining
+Count.
+
+### Can Physical FIX-026 Testing Continue?
+YES / NO
+
+### Can FIX-027 Begin?
+NO unless all physical-device gates from FIX-026 are subsequently completed.
+
+STOP.
+
+Do not begin FIX-027.
