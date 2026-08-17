@@ -186,7 +186,7 @@ router.get('/emergency-requests', requireAuth, requireAdmin, async (_req, res) =
          er.priority,
          er.lga,
          er.situation_description                  AS "situationDescription",
-         er.created_at                             AS "createdAt",
+         er.requested_at                           AS "createdAt",
          er.matched_at                             AS "matchedAt",
          er.accepted_at                            AS "acceptedAt",
          er.connected_at                           AS "connectedAt",
@@ -205,7 +205,7 @@ router.get('/emergency-requests', requireAuth, requireAdmin, async (_req, res) =
        ORDER BY
          -- open ones first
          CASE WHEN er.status IN ('searching','accepted','connected') THEN 0 ELSE 1 END ASC,
-         er.created_at DESC
+         er.requested_at DESC
        LIMIT 50`
     );
 
@@ -340,7 +340,7 @@ router.get('/users/:id', requireAuth, requireAdmin, validateUuidParam('id'), asy
 
     // Recent emergency requests (as requester)
     const emergencyResult = await pool.query(
-      `SELECT id, status, priority, lga, created_at, accepted_at, call_id
+      `SELECT id, status, priority, lga, requested_at AS created_at, accepted_at, call_id
        FROM emergency_requests
        WHERE user_id = $1
        ORDER BY created_at DESC
