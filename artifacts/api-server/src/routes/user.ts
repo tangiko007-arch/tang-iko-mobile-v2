@@ -44,8 +44,6 @@ router.get('/me', requireAuth, async (req, res) => {
     }
     const row = rows[0];
 
-    // is_admin is read directly from the database.
-    // No phone-number logic. No side-effects. No automatic elevation.
     res.json({
       id:             row.id,
       phone:          row.phone,
@@ -60,9 +58,8 @@ router.get('/me', requireAuth, async (req, res) => {
       availability:   row.availability ?? 'available',
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error('[user/me] error:', msg);
-    res.status(500).json({ error: 'Failed to fetch user', detail: msg });
+    console.error('[user/me] error:', err instanceof Error ? err.message : String(err));
+    res.status(500).json({ error: 'Failed to fetch user' });
   }
 });
 
@@ -126,9 +123,8 @@ router.post('/update-profile', requireAuth, async (req, res) => {
       },
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error('[user/update-profile] error:', msg);
-    res.status(500).json({ error: 'Failed to update profile', detail: msg });
+    console.error('[user/update-profile] error:', err instanceof Error ? err.message : String(err));
+    res.status(500).json({ error: 'Failed to update profile' });
   }
 });
 

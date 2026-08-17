@@ -1,0 +1,969 @@
+# TANG FIX-022 — SECURITY HARDENING
+
+## OBJECTIVE
+
+Harden Tang Ikô's production backend and mobile API interaction against common abuse and security failures without changing core product behavior.
+
+This fix should focus on:
+
+```text
+CORS
+rate limiting
+OTP abuse protection
+refresh-token security
+production environment validation
+sensitive logging
+input validation
+API abuse protection
+session revocation
+```
+
+Do NOT redesign authentication.
+
+Do NOT change the user-facing registration flow unless required for security.
+
+---
+
+# PART 1 — FULL SECURITY AUDIT
+
+Inspect:
+
+```text
+artifacts/api-server/src/index.ts
+artifacts/api-server/src/app.ts
+artifacts/api-server/src/routes/auth.ts
+artifacts/api-server/src/middleware/requireAuth.ts
+artifacts/api-server/src/routes/admin.ts
+artifacts/api-server/src/routes/calls.ts
+artifacts/api-server/src/routes/bookings.ts
+artifacts/api-server/src/routes/emergency.ts
+```
+
+Also inspect:
+
+```text
+package.json
+Replit env usage
+Pino logger configuration
+CORS configuration
+OTP send/verify routes
+refresh-token endpoint
+```
+
+Do not change anything until the current security controls are mapped.
+
+---
+
+# PART 2 — PRODUCTION NODE_ENV
+
+Verify production deployment runs with:
+
+```text
+NODE_ENV=production
+```
+
+If it does not, configure the backend deployment appropriately.
+
+Do not hardcode production mode in source.
+
+Report exact production behavior.
+
+---
+
+# PART 3 — REQUIRED ENV VALIDATION
+
+On server startup, validate presence of critical secrets/settings.
+
+Examples:
+
+```text
+JWT_SECRET
+DATABASE_URL
+TWILIO credentials if SMS auth uses them
+Firebase Admin credentials/config
+LiveKit server credentials
+```
+
+Only validate variables actually used by this project.
+
+If a required production variable is missing:
+
+```text
+fail startup clearly
+```
+
+Do not silently boot insecurely with weak/default secrets.
+
+Never print secret values.
+
+---
+
+# PART 4 — JWT SECRET SAFETY
+
+Inspect JWT secret handling.
+
+There must be no fallback such as:
+
+```text
+JWT_SECRET || 'secret'
+JWT_SECRET || 'development-secret'
+```
+
+in production.
+
+If a development fallback exists:
+
+allow only when:
+
+```text
+NODE_ENV !== 'production'
+```
+
+Production must fail startup without a configured secret.
+
+---
+
+# PART 5 — CORS ALLOW-LIST
+
+Inspect current CORS configuration.
+
+Do not leave production API on unrestricted:
+
+```text
+origin: '*'
+```
+
+if credentials/authenticated browser traffic could be exposed.
+
+Implement an explicit allow-list for known Tang Ikô web origins where relevant.
+
+Examples based on current deployment may include:
+
+```text
+https://tangiko.com
+https://www.tangiko.com
+```
+
+and any actual production Expo web origin if still used.
+
+Native Android requests do not depend on browser CORS.
+
+Development localhost/Replit origins may be permitted only outside production or through explicit environment config.
+
+Do not guess domains silently — inspect current configuration.
+
+---
+
+# PART 6 — CORS FAILURE
+
+Unknown browser origin:
+
+Expected:
+
+```text
+CORS rejected
+```
+
+Known approved origin:
+
+Expected:
+
+```text
+allowed
+```
+
+Do not block native mobile requests that do not send browser Origin headers.
+
+---
+
+# PART 7 — GLOBAL RATE LIMITING
+
+Add/reuse a lightweight API rate limiter.
+
+Do NOT rate-limit everything so aggressively that calls, captions, or polling break.
+
+Apply a reasonable global ceiling mainly for abuse protection.
+
+Example architecture:
+
+```text
+per-IP general API limit
+```
+
+with stricter limits for sensitive endpoints.
+
+Use a package already present if available.
+
+Do not add heavy infrastructure unless necessary.
+
+---
+
+# PART 8 — OTP SEND RATE LIMIT
+
+Apply strict rate limiting to:
+
+```text
+POST /api/auth/send-otp
+```
+
+or current equivalent.
+
+Protect by at least:
+
+```text
+IP
+phone number
+```
+
+Example behavior:
+
+```text
+too many requests
+→ 429
+```
+
+Do not allow rapid SMS OTP spam.
+
+Use existing product-friendly resend timing where available.
+
+---
+
+# PART 9 — OTP VERIFY RATE LIMIT
+
+Protect OTP verification against brute-force attempts.
+
+Rate limit:
+
+```text
+phone + IP
+```
+
+and/or track failed attempts.
+
+After repeated incorrect OTP entries:
+
+```text
+temporarily block further verification attempts
+```
+
+Do not permanently lock legitimate users.
+
+---
+
+# PART 10 — OTP RESPONSE PRIVACY
+
+Verify OTP endpoints do not reveal whether a phone number belongs to an account more than necessary.
+
+Avoid response differences such as:
+
+```text
+"This user exists"
+"This user does not exist"
+```
+
+if those differences enable account enumeration.
+
+Preserve product flow while minimizing enumeration risk.
+
+---
+
+# PART 11 — OTP LOGGING
+
+Ensure:
+
+```text
+OTP codes
+verification codes
+Twilio credentials
+```
+
+are never printed to production logs.
+
+Development logging of OTP values must also be removed unless strictly isolated and necessary.
+
+---
+
+# PART 12 — REFRESH TOKEN ROTATION
+
+Current FIX-006 issues a new refresh token on refresh but old refresh tokens remain valid until expiry.
+
+Repair this.
+
+Implement actual refresh-token rotation/revocation.
+
+Preferred architecture:
+
+```text
+refresh_sessions table
+```
+
+or reuse an existing auth-session table if one exists.
+
+Do NOT create duplicate session systems if a table already exists.
+
+Each refresh token/session should have a server-controlled identifier such as:
+
+```text
+sessionId
+jti
+token hash
+```
+
+---
+
+# PART 13 — DO NOT STORE RAW REFRESH TOKENS
+
+If storing refresh-token state server-side:
+
+do not store the full raw token.
+
+Prefer:
+
+```text
+token hash
+or
+jti/session id
+```
+
+Use a secure hash where appropriate.
+
+---
+
+# PART 14 — ROTATION FLOW
+
+Required flow:
+
+```text
+valid refresh token
+→ verify token
+→ verify server-side session active
+→ revoke/rotate old refresh session
+→ create new refresh session
+→ issue new access token
+→ issue new refresh token
+```
+
+After rotation:
+
+```text
+old refresh token
+→ rejected
+```
+
+PASS required.
+
+---
+
+# PART 15 — REFRESH TOKEN REUSE DETECTION
+
+If an already-rotated/revoked refresh token is reused:
+
+treat it as suspicious.
+
+At minimum:
+
+```text
+reject 401
+```
+
+Prefer revoking the related session chain/user sessions if safely implementable.
+
+Do not overengineer beyond current architecture.
+
+Document final behavior.
+
+---
+
+# PART 16 — LOGOUT REVOCATION
+
+Inspect current logout.
+
+Logout should invalidate the relevant refresh session.
+
+Required:
+
+```text
+logout
+→ refresh session revoked
+→ old refresh token cannot issue new tokens
+```
+
+Do not rely only on deleting AsyncStorage.
+
+---
+
+# PART 17 — PASSWORD/SESSION RESET REVOCATION
+
+If password reset or account security reset exists:
+
+revoke existing refresh sessions where appropriate.
+
+Use existing account/session architecture.
+
+Do not modify unrelated OTP onboarding.
+
+---
+
+# PART 18 — ADMIN REVOCATION
+
+FIX-020 already ensures admin access is checked from DB on each admin request.
+
+Preserve that.
+
+No JWT admin claim should bypass DB authorization.
+
+---
+
+# PART 19 — INPUT VALIDATION AUDIT
+
+Audit all mutating public/protected routes for Zod validation.
+
+At minimum:
+
+```text
+auth
+profile
+calls
+bookings
+emergency
+admin
+contacts
+devices
+transcripts
+```
+
+Do not rewrite routes that are already validated.
+
+Identify endpoints accepting raw `req.body` without validation and add the smallest safe schema.
+
+---
+
+# PART 20 — QUERY PARAM VALIDATION
+
+Audit query params such as:
+
+```text
+date
+startTime
+duration
+search
+pagination
+```
+
+Ensure invalid values return:
+
+```text
+400
+```
+
+not SQL/runtime errors.
+
+---
+
+# PART 21 — UUID VALIDATION
+
+Any route path using IDs should validate UUIDs before querying where appropriate.
+
+Examples:
+
+```text
+/calls/:id
+/bookings/:id
+/emergency/:id
+/admin/users/:id
+/transcripts/:id
+```
+
+Malformed UUID:
+
+```text
+400
+```
+
+rather than leaking raw PostgreSQL errors.
+
+---
+
+# PART 22 — SQL INJECTION REVIEW
+
+Search for raw SQL string interpolation.
+
+No user-controlled values should be concatenated into SQL.
+
+Expected:
+
+```text
+parameterized $1, $2, ...
+```
+
+Dynamic SQL identifiers, if any, must be strictly internal/whitelisted.
+
+Report any exceptions.
+
+---
+
+# PART 23 — BODY SIZE LIMIT
+
+Set a reasonable JSON body limit.
+
+This matters because avatar base64 currently exists.
+
+Do not set it lower than current valid avatar behavior until FIX-023 moves avatars to object storage.
+
+Use a temporary safe ceiling that supports current profile behavior without allowing extreme request bodies.
+
+Report exact limit.
+
+---
+
+# PART 24 — LOG REDACTION
+
+Verify Pino/redaction covers:
+
+```text
+Authorization header
+Cookie
+JWT
+refreshToken
+accessToken
+OTP
+password
+Firebase credentials
+LiveKit credentials
+```
+
+Do not log request bodies blindly on auth endpoints.
+
+If logging middleware currently prints bodies, redact sensitive keys.
+
+---
+
+# PART 25 — ERROR RESPONSE SANITIZATION
+
+Production responses must not expose:
+
+```text
+SQL statements
+stack traces
+database connection strings
+internal file paths
+JWT secret errors
+```
+
+Return safe user-facing errors.
+
+Keep detailed stack traces server-side only.
+
+---
+
+# PART 26 — SECURITY HEADERS
+
+If appropriate for the Express API, add/reuse:
+
+```text
+helmet
+```
+
+or equivalent secure headers.
+
+Do not break API/mobile behavior.
+
+If helmet is already installed/configured, verify it instead of duplicating.
+
+---
+
+# PART 27 — PROXY/IP CONFIGURATION
+
+Because production runs behind Replit/reverse proxy:
+
+verify Express `trust proxy` is configured correctly for rate limiting and secure request IP handling.
+
+Do not blindly use `trust proxy = true` without understanding current deployment.
+
+Use the minimum correct configuration.
+
+---
+
+# PART 28 — SENSITIVE ENDPOINT LIMITS
+
+Apply stricter rate limits to high-risk endpoints:
+
+```text
+/auth/send-otp
+/auth/verify-otp
+/auth/refresh
+/admin/*
+/emergency/request-interpreter
+```
+
+Do not rate-limit active call signaling so aggressively that legitimate calls fail.
+
+---
+
+# PART 29 — EMERGENCY ABUSE PROTECTION
+
+A single user should not be able to create unlimited simultaneous emergency requests.
+
+Check existing active request state before creating another.
+
+If user already has active emergency:
+
+return current request or:
+
+```text
+409
+```
+
+Do not spam multiple interpreters repeatedly for duplicate requests.
+
+---
+
+# PART 30 — CALL CREATION ABUSE
+
+Prevent obvious call spam.
+
+At minimum, inspect whether a caller can create many concurrent unresolved calls to the same user.
+
+Implement a minimal guard if missing.
+
+Example:
+
+```text
+same caller + same recipient + active call already exists
+→ 409
+```
+
+Do not build a complicated anti-spam system.
+
+---
+
+# PART 31 — BOOKING ABUSE
+
+Preserve FIX-018/FIX-022 transaction locks and overlap checks.
+
+Do not weaken them.
+
+Add lightweight rate limiting to booking creation if current system has no protection.
+
+---
+
+# PART 32 — ADMIN RATE LIMIT
+
+Admin endpoints should not be exempt from all rate limiting.
+
+Use a reasonable authenticated/admin ceiling.
+
+Do not make dashboard refresh unusable.
+
+---
+
+# PART 33 — DEVICE TOKEN SECURITY
+
+Audit device/FCM token registration endpoint.
+
+Verify:
+
+```text
+user ID comes from JWT
+```
+
+Client cannot register a push token for another user.
+
+Push tokens should not be exposed through normal read APIs.
+
+---
+
+# PART 34 — LIVEKIT TOKEN SECURITY
+
+Verify FIX-008 protections remain:
+
+```text
+requireAuth
+real callId
+participant membership
+eligible participant status
+server-derived identity
+server-derived room name
+```
+
+Do not loosen any of them.
+
+---
+
+# PART 35 — TRANSCRIPT SECURITY
+
+Verify:
+
+```text
+call participants only
+```
+
+may save/view transcript.
+
+Admin still does not automatically receive transcript text.
+
+Do not change transcript privacy rules.
+
+---
+
+# PART 36 — SECURITY TEST MATRIX
+
+Run these tests:
+
+### OTP Spam
+
+Repeated send-OTP requests:
+
+```text
+→ eventually 429
+```
+
+### OTP Brute Force
+
+Repeated invalid verification:
+
+```text
+→ eventually 429 / temporary block
+```
+
+### Refresh Rotation
+
+```text
+Refresh token A
+→ refresh succeeds
+→ new token B issued
+
+Reuse A
+→ 401
+```
+
+### Logout
+
+```text
+logout with token B
+→ B cannot refresh
+```
+
+### Invalid UUID
+
+Malformed route IDs:
+
+```text
+→ 400
+```
+
+not raw DB error.
+
+### CORS
+
+Unknown browser origin:
+
+```text
+rejected
+```
+
+approved origin:
+
+```text
+allowed
+```
+
+### Admin
+
+Normal user:
+
+```text
+/admin/* → 403
+```
+
+### Emergency Duplicate
+
+Same user creates second active emergency:
+
+```text
+blocked
+```
+
+### Duplicate Active Call
+
+Same caller repeatedly calls same recipient while unresolved:
+
+```text
+blocked
+```
+
+---
+
+# PART 37 — DEPENDENCIES
+
+Prefer existing dependencies.
+
+If adding:
+
+```text
+helmet
+express-rate-limit
+```
+
+or equivalent, use minimal current-compatible versions.
+
+Report exact versions.
+
+Do not upgrade unrelated packages.
+
+---
+
+# PART 38 — DO NOT TOUCH
+
+Do not modify:
+
+```text
+LiveKit media behavior
+caption architecture
+transcript storage behavior
+booking UX
+emergency matching logic
+admin provisioning semantics
+avatar storage architecture
+accessibility UI
+```
+
+except where security enforcement requires a small targeted change.
+
+---
+
+# VALIDATION
+
+Backend:
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+```
+
+Expected:
+
+```text
+0 errors
+```
+
+Run backend test suite if present.
+
+Mobile TypeScript only if mobile code changed.
+
+Run Expo Doctor only if mobile dependencies/configuration changed.
+
+---
+
+# ACCEPTANCE CRITERIA
+
+FIX-022 passes only if:
+
+1. Production environment validation is real.
+2. Weak/default production JWT secret is impossible.
+3. CORS is restricted appropriately.
+4. OTP send rate limit works.
+5. OTP verify abuse protection works.
+6. OTPs are not logged.
+7. Refresh tokens rotate.
+8. Old refresh token cannot be reused.
+9. Logout revokes refresh session.
+10. Sensitive logs are redacted.
+11. Raw internal errors are not exposed.
+12. Input/UUID validation is consistent.
+13. SQL remains parameterized.
+14. Emergency duplicate spam is blocked.
+15. Obvious active-call spam is blocked.
+16. LiveKit token security remains intact.
+17. Transcript privacy remains intact.
+18. Backend TypeScript = 0 errors.
+19. No unrelated functionality changes.
+
+---
+
+# FINAL REPORT
+
+Return:
+
+## TANG FIX-022 RESULT
+
+### Status
+
+PASS / FAIL
+
+### Files Changed
+
+### Production Environment Validation
+
+### CORS
+
+### Global Rate Limiting
+
+### OTP Send Protection
+
+### OTP Verify Protection
+
+### OTP Logging
+
+### Refresh Session Architecture
+
+### Refresh Rotation Test
+
+### Reuse Test
+
+### Logout Revocation Test
+
+### Input Validation
+
+### UUID Validation
+
+### SQL Injection Audit
+
+### Request Body Limit
+
+### Logging Redaction
+
+### Error Sanitization
+
+### Security Headers
+
+### Emergency Abuse Protection
+
+### Call Spam Protection
+
+### Booking Protection
+
+### Device Token Security
+
+### LiveKit Token Security
+
+### Transcript Privacy
+
+### Dependencies Added
+
+### TypeScript
+
+### Backend Tests
+
+### Mobile Changes
+
+None / exact list.
+
+### Database Changes
+
+### NEW APK REQUIRED
+
+YES/NO and exact reason.
+
+### EAS Update
+
+YES/NO.
+
+### Backend Republish
+
+YES/NO.
+
+### Remaining Issues
+
+STOP.
+
+Do not begin FIX-023.

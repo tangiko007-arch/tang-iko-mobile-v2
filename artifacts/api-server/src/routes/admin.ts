@@ -22,9 +22,13 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from 'express';
 import { pool } from '@workspace/db';
 import { requireAuth } from '../middleware/requireAuth.js';
+import { validateUuidParam, adminLimiter } from '../middleware/security.js';
 import { z } from 'zod/v4';
 
 const router: IRouter = Router();
+
+// Apply rate limiter to ALL admin routes — authenticated users still get a ceiling.
+router.use(adminLimiter);
 
 // ─── requireAdmin middleware ──────────────────────────────────────────────────
 
@@ -293,7 +297,7 @@ router.get('/bookings', requireAuth, requireAdmin, async (_req, res) => {
 
 // ─── GET /api/admin/users/:id ─────────────────────────────────────────────────
 
-router.get('/users/:id', requireAuth, requireAdmin, async (req, res) => {
+router.get('/users/:id', requireAuth, requireAdmin, validateUuidParam('id'), async (req, res) => {
   const { id } = req.params;
   try {
     // User profile
@@ -452,7 +456,7 @@ router.post('/approve-interpreter', requireAuth, requireAdmin, async (req, res) 
 });
 
 // POST /api/admin/interpreters/:id/approve
-router.post('/interpreters/:id/approve', requireAuth, requireAdmin, async (req, res) => {
+router.post('/interpreters/:id/approve', requireAuth, requireAdmin, validateUuidParam('id'), async (req, res) => {
   const { id } = req.params;
   try {
     const result = await pool.query(
@@ -475,7 +479,7 @@ router.post('/interpreters/:id/approve', requireAuth, requireAdmin, async (req, 
 });
 
 // POST /api/admin/interpreters/:id/reject
-router.post('/interpreters/:id/reject', requireAuth, requireAdmin, async (req, res) => {
+router.post('/interpreters/:id/reject', requireAuth, requireAdmin, validateUuidParam('id'), async (req, res) => {
   const { id } = req.params;
   try {
     const result = await pool.query(

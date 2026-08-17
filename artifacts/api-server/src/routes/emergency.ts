@@ -22,6 +22,7 @@ import { pool }                 from '@workspace/db';
 import { randomUUID }           from 'crypto';
 import { AccessToken, AgentDispatchClient } from 'livekit-server-sdk';
 import { requireAuth }          from '../middleware/requireAuth.js';
+import { validateUuidParam, emergencyCreateLimiter } from '../middleware/security.js';
 import {
   getDeviceTokensForUsers,
   sendEmergencyRequestNotification,
@@ -314,7 +315,7 @@ const EmergencyRequestSchema = z.object({
   priority:             z.enum(['normal', 'high', 'emergency']).default('normal'),
 });
 
-router.post('/request-interpreter', requireAuth, async (req, res) => {
+router.post('/request-interpreter', requireAuth, emergencyCreateLimiter, async (req, res) => {
   const parsed = EmergencyRequestSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid request', issues: parsed.error.issues });
@@ -333,7 +334,26 @@ router.post('/request-interpreter', requireAuth, async (req, res) => {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-    const user       = userRows[0] as { phone: string; full_name: string | null; lga: string | null };
+    const user = userRows[0] as { phone: string; full_name: string | null; lga: string | null };
+
+    // ── Duplicate active-request guard ────────────────────────────────────────
+    // A user may only have one active emergency request at a time.
+    // Prevents accidental double-taps from creating multiple unresolvable requests.
+    const { rows: activeRows } = await pool.query(
+      `SELECT id FROM emergency_requests
+       WHERE user_id = $1
+         AND status IN ('searching', 'accepted', 'connected')
+       LIMIT 1`,
+      [userId]
+    );
+    if (activeRows.length > 0) {
+      res.status(409).json({
+        error:     'You already have an active emergency request',
+        requestId: (activeRows[0] as { id: string }).id,
+      });
+      return;
+    }
+
     const requestId  = randomUUID();
 
     await pool.query(
@@ -532,7 +552,7 @@ function formatRequest(r: any) {
 // GET /api/emergency/:id  — request detail
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.get('/:id', requireAuth, async (req, res) => {
+router.get('/:id', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -575,7 +595,7 @@ router.get('/:id', requireAuth, async (req, res) => {
 // POST /api/emergency/:id/accept  — atomic interpreter accept (race-safe)
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/accept', requireAuth, async (req, res) => {
+router.post('/:id/accept', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: requestId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -710,7 +730,7 @@ router.post('/:id/accept', requireAuth, async (req, res) => {
 // POST /api/emergency/:id/decline  — interpreter declines; request stays searching
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/decline', requireAuth, async (req, res) => {
+router.post('/:id/decline', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: requestId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -751,7 +771,7 @@ router.post('/:id/decline', requireAuth, async (req, res) => {
 // POST /api/emergency/:id/cancel  — requester cancels
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/cancel', requireAuth, async (req, res) => {
+router.post('/:id/cancel', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: requestId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 

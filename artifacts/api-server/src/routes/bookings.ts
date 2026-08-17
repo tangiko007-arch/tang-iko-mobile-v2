@@ -29,6 +29,7 @@ import { Router, type IRouter } from 'express';
 import { pool } from '@workspace/db';
 import { z } from 'zod/v4';
 import { requireAuth } from '../middleware/requireAuth.js';
+import { validateUuidParam, bookingCreateLimiter } from '../middleware/security.js';
 import { ensureTablesAndSeed } from './interpreters.js';
 import {
   getDeviceTokensForUsers,
@@ -60,7 +61,7 @@ const BLOCKING_STATUSES = ['pending', 'confirmed', 'accepted'];
 
 // ─── POST /api/bookings/create ────────────────────────────────────────────────
 
-router.post('/create', requireAuth, async (req, res) => {
+router.post('/create', requireAuth, bookingCreateLimiter, async (req, res) => {
   const parsed = CreateBookingSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid booking data', issues: parsed.error.issues });
@@ -400,7 +401,7 @@ const RescheduleSchema = z.object({
 // Past bookings (scheduled_start <= NOW) cannot be cancelled.
 // Cancelled status is non-blocking so the interpreter's slot is released immediately.
 
-router.post('/:id/cancel', requireAuth, async (req, res) => {
+router.post('/:id/cancel', requireAuth, validateUuidParam('id'), async (req, res) => {
   const bookingId = req.params['id'];
   const { userId } = req.user!;
 
@@ -485,7 +486,7 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
 //   accepted / confirmed → reverts to pending  (interpreter must re-approve new slot)
 // The interpreter is notified via FCM after commit (non-fatal).
 
-router.post('/:id/reschedule', requireAuth, async (req, res) => {
+router.post('/:id/reschedule', requireAuth, validateUuidParam('id'), async (req, res) => {
   const bookingId = req.params['id'];
   const { userId } = req.user!;
 
@@ -668,7 +669,7 @@ router.post('/:id/reschedule', requireAuth, async (req, res) => {
 // Acceptance is atomic — a single UPDATE with all precondition guards in the
 // WHERE clause.  If 0 rows return, the booking was already handled or expired.
 
-router.post('/:id/accept', requireAuth, async (req, res) => {
+router.post('/:id/accept', requireAuth, validateUuidParam('id'), async (req, res) => {
   const bookingId = req.params['id'];
   const { userId } = req.user!;
 
@@ -754,7 +755,7 @@ router.post('/:id/accept', requireAuth, async (req, res) => {
 // and interpreter_id matches.  Rejected bookings release the interpreter's
 // availability slot (BLOCKING_STATUSES does not include 'rejected').
 
-router.post('/:id/reject', requireAuth, async (req, res) => {
+router.post('/:id/reject', requireAuth, validateUuidParam('id'), async (req, res) => {
   const bookingId = req.params['id'];
   const { userId } = req.user!;
 

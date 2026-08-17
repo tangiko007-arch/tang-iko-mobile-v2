@@ -11,6 +11,7 @@
 import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { requireAuth } from "../middleware/requireAuth.js";
+import { validateUuidParam } from "../middleware/security.js";
 import { initTranscriptTables } from "../transcriptDb.js";
 
 const router: IRouter = Router();
@@ -61,7 +62,7 @@ router.get("/", requireAuth, async (req, res) => {
 
 // ── DELETE /api/transcripts/:id ──────────────────────────────────────────────
 
-router.delete("/:id", requireAuth, async (req, res) => {
+router.delete("/:id", requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id } = req.params as Record<string, string>;
   const userId = req.user!.userId;
   await initTranscriptTables();

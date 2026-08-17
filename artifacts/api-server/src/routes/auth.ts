@@ -1,31 +1,48 @@
 /**
- * routes/auth.ts
+ * routes/auth.ts  (FIX-022 Security Hardening)
  *
  * POST /api/auth/send-otp
- *   Generates a 6-digit OTP, logs it to the console, stores it in the
- *   `otp_codes` table (10-min TTL), and attempts SMS delivery via Twilio.
+ *   Generates a 6-digit OTP, stores it in `otp_codes` (10-min TTL),
+ *   and optionally delivers it via Twilio Verify SMS.
+ *   OTP values are NEVER logged in production.
  *   Body: { phone }
  *
  * POST /api/auth/verify-otp
- *   Verifies the OTP entered by the user.
- *   Universal bypass: code "123456" always succeeds (dev / QA use).
- *   Primary check: DB otp_codes table.
- *   Fallback: Twilio Verify check (for codes delivered by Twilio's SMS).
+ *   Verifies the OTP. Universal bypass code "123456" is blocked in production.
+ *   Creates a server-tracked refresh_sessions row on success.
  *   Body: { phone, code }
  *   Returns: { valid, accessToken, refreshToken, userId, isNewUser, isOnboarded }
  *
  * POST /api/auth/refresh
- *   Issues a new access + refresh token pair from a valid refresh token.
+ *   Refresh-token rotation:
+ *     valid token → verify server-side session active → revoke old session
+ *     → create new session → issue new access + refresh tokens.
+ *   Reuse of a revoked token revokes ALL sessions for the user (suspicious).
+ *
+ * POST /api/auth/logout
+ *   Revokes the caller's refresh session so the old refresh token cannot
+ *   issue new access tokens.  Device token removal is handled separately
+ *   by DELETE /api/devices/token.
  */
 
 import { Router, type IRouter } from 'express';
 import twilio from 'twilio';
 import jwt from 'jsonwebtoken';
+import { createHash } from 'crypto';
 import { z } from 'zod/v4';
 import { pool } from '@workspace/db';
 import { randomUUID } from 'crypto';
+import {
+  otpSendIpLimiter,
+  otpSendPhoneLimiter,
+  otpVerifyLimiter,
+  refreshLimiter,
+  logoutLimiter,
+} from '../middleware/security.js';
 
 const router: IRouter = Router();
+
+const isProduction = process.env.NODE_ENV === 'production';
 
 // ── E.164 normaliser ──────────────────────────────────────────────────────────
 function normalisePhone(raw: string): string {
@@ -74,12 +91,56 @@ function ensureOtpTable(): Promise<void> {
     `).then(() => {
       console.log('[auth] otp_codes table ready');
     }).catch((err: unknown) => {
-      _otpTableReady = null;          // allow retry on next request
-      console.error('[auth] otp_codes table creation failed:', err);
+      _otpTableReady = null;
+      console.error('[auth] otp_codes table creation failed');
       throw err;
     });
   }
   return _otpTableReady;
+}
+
+// ── refresh_sessions table (lazy bootstrap) ───────────────────────────────────
+//
+// Stores a server-side record for every refresh token issued.
+// `token_hash` is SHA-256(rawRefreshToken) — we never store the raw token.
+// `jti` is the session UUID embedded in the JWT `jti` claim; used for fast
+// lookup without hashing on every request.
+//
+// Reuse detection: if a revoked session's jti appears again → revoke all
+// sessions for that user (theft signal) and return 401.
+
+let _sessionTableReady: Promise<void> | null = null;
+
+function ensureSessionTable(): Promise<void> {
+  if (!_sessionTableReady) {
+    _sessionTableReady = pool.query(`
+      CREATE TABLE IF NOT EXISTS refresh_sessions (
+        id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash  TEXT        NOT NULL UNIQUE,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at  TIMESTAMPTZ NOT NULL,
+        revoked     BOOLEAN     NOT NULL DEFAULT false,
+        revoked_at  TIMESTAMPTZ
+      )
+    `).then(async () => {
+      await pool.query(
+        `CREATE INDEX IF NOT EXISTS idx_refresh_sessions_user
+         ON refresh_sessions(user_id)`
+      );
+      console.log('[auth] refresh_sessions table ready');
+    }).catch((err: unknown) => {
+      _sessionTableReady = null;
+      console.error('[auth] refresh_sessions table creation failed');
+      throw err;
+    });
+  }
+  return _sessionTableReady;
+}
+
+/** SHA-256 of the raw token — stored in place of the token itself. */
+function hashToken(raw: string): string {
+  return createHash('sha256').update(raw).digest('hex');
 }
 
 // ── DB helpers ────────────────────────────────────────────────────────────────
@@ -103,7 +164,6 @@ async function upsertUser(phone: string): Promise<{
 
   if (existing.rows.length > 0) {
     const row = existing.rows[0];
-    // is_admin read exclusively from DB — no phone-based inference (FIX-020)
     return {
       userId:         row.id,
       isNewUser:      false,
@@ -117,9 +177,6 @@ async function upsertUser(phone: string): Promise<{
     };
   }
 
-  // New user registration — is_admin always false.
-  // Admin privilege is granted exclusively by POST /api/admin/toggle-role
-  // called by an existing admin via the backend.
   const id = randomUUID();
   await pool.query(
     `INSERT INTO users (id, phone, role, is_onboarded, is_admin)
@@ -139,8 +196,62 @@ async function upsertUser(phone: string): Promise<{
   };
 }
 
+// ── JWT helpers ───────────────────────────────────────────────────────────────
+
+/**
+ * Sign a JWT.
+ * Access tokens expire in 30 days; refresh tokens in 90 days.
+ * Refresh tokens carry a `jti` claim (session UUID) for server-side tracking.
+ */
+function signJwt(
+  userId: string,
+  phone: string,
+  tokenType: 'access' | 'refresh' = 'access',
+  jti?: string
+): string {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) throw new Error('JWT_SECRET not configured');
+  const expiresIn = tokenType === 'access' ? '30d' : '90d';
+  const payload: Record<string, unknown> = { sub: userId, userId, phone, tokenType };
+  if (jti) payload['jti'] = jti;
+  return jwt.sign(payload, secret, { expiresIn } as object);
+}
+
+/**
+ * Issue a full session: access token + refresh token + server-side refresh_sessions row.
+ * Called on successful OTP verification and after a rotation.
+ */
+async function issueSession(userId: string, phone: string): Promise<{
+  accessToken:  string;
+  refreshToken: string;
+}> {
+  await ensureSessionTable();
+
+  const sessionId   = randomUUID();
+  const refreshToken = signJwt(userId, phone, 'refresh', sessionId);
+  const tokenHash   = hashToken(refreshToken);
+
+  // 90-day expiry matching the JWT
+  await pool.query(
+    `INSERT INTO refresh_sessions (id, user_id, token_hash, expires_at)
+     VALUES ($1, $2, $3, NOW() + INTERVAL '90 days')`,
+    [sessionId, userId, tokenHash]
+  );
+
+  // Clean up old expired/revoked sessions for this user (non-fatal housekeeping)
+  pool.query(
+    `DELETE FROM refresh_sessions
+     WHERE user_id = $1 AND (revoked = true OR expires_at < NOW())`,
+    [userId]
+  ).catch(() => { /* ignore */ });
+
+  const accessToken = signJwt(userId, phone, 'access');
+  return { accessToken, refreshToken };
+}
+
 // ── POST /api/auth/send-otp ───────────────────────────────────────────────────
-router.post('/send-otp', async (req, res) => {
+
+router.post('/send-otp', otpSendIpLimiter, otpSendPhoneLimiter, async (req, res) => {
   const parsed = RawPhoneSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid request', issues: parsed.error.issues });
@@ -150,36 +261,34 @@ router.post('/send-otp', async (req, res) => {
   const rawPhone        = parsed.data.phone;
   const normalisedPhone = normalisePhone(rawPhone);
 
-  console.log('[send-otp] raw input    :', rawPhone);
-  console.log('[send-otp] normalised   :', normalisedPhone);
+  // Log the normalised number only — never log the OTP value itself.
+  console.log('[send-otp] normalised:', normalisedPhone);
 
   if (!E164_RE.test(normalisedPhone)) {
-    console.warn('[send-otp] REJECTED — not valid E.164 after normalisation:', normalisedPhone);
+    console.warn('[send-otp] REJECTED — invalid E.164 after normalisation');
     res.status(400).json({
       error:  'Invalid phone number',
-      detail: `Could not normalise "${rawPhone}" to E.164. Expected format: +2348012345678 or 08012345678.`,
+      detail: `Could not normalise to E.164. Expected format: +2348012345678 or 08012345678.`,
     });
     return;
   }
 
-  // ── 1. Generate OTP locally so we can log and store it ───────────────────
   const code = String(Math.floor(100000 + Math.random() * 900000));
 
-  // Always log the generated code — developers can read any number's OTP from
-  // the Replit Console even if SMS delivery fails.
-  console.log('');
-  console.log('  ┌──────────────────────────────────────────────┐');
-  console.log(`  │  generated OTP for ${normalisedPhone.padEnd(15)} is ${code}  │`);
-  console.log('  └──────────────────────────────────────────────┘');
-  console.log('');
+  // In development, print the OTP to console so developers can log in without SMS.
+  // In production, the OTP is NEVER logged.
+  if (!isProduction) {
+    console.log('');
+    console.log('  ┌──────────────────────────────────────────────┐');
+    console.log(`  │  [DEV] OTP for ${normalisedPhone.padEnd(15)} is ${code}  │`);
+    console.log('  └──────────────────────────────────────────────┘');
+    console.log('');
+  }
 
-  // ── 2. Persist OTP in DB (10-min TTL; invalidate older codes for phone) ──
   try {
     await ensureOtpTable();
-    // Expire any previous unused codes for this phone before inserting
     await pool.query(
-      `UPDATE otp_codes SET used = TRUE
-       WHERE phone = $1 AND used = FALSE`,
+      `UPDATE otp_codes SET used = TRUE WHERE phone = $1 AND used = FALSE`,
       [normalisedPhone]
     );
     await pool.query(
@@ -187,48 +296,39 @@ router.post('/send-otp', async (req, res) => {
        VALUES ($1, $2, NOW() + INTERVAL '10 minutes')`,
       [normalisedPhone, code]
     );
-    // Clean up old used / expired rows (housekeeping — non-fatal if it fails)
     pool.query(
       `DELETE FROM otp_codes WHERE expires_at < NOW() - INTERVAL '1 hour'`
     ).catch(() => { /* ignore */ });
   } catch (dbErr: unknown) {
-    console.error('[send-otp] DB error storing OTP:', dbErr);
-    res.status(500).json({ error: 'Failed to generate OTP — database error' });
+    console.error('[send-otp] DB error storing OTP');
+    res.status(500).json({ error: 'Failed to generate OTP — please try again' });
     return;
   }
 
-  // ── 3. Attempt SMS delivery via Twilio Verify (non-fatal) ────────────────
-  // Twilio Verify sends its own code; this gives real users an SMS even if
-  // they use the Twilio-delivered code rather than the DB code.
-  // The DB code and the 123456 bypass both work regardless of SMS outcome.
+  // Twilio Verify SMS (non-fatal)
   const tw = getTwilioClient();
-
   if (tw) {
-    // International format without leading +: e.g. 2348138269899
-    const intlPhone = normalisedPhone.replace(/^\+/, '');
-    console.log('[send-otp] Attempting SMS via Twilio Verify → recipient:', intlPhone);
     try {
       const verification = await tw.client.verify.v2
         .services(tw.service)
         .verifications.create({ to: normalisedPhone, channel: 'sms' });
-      console.log('[send-otp] Twilio response → status:', verification.status, '| sid:', verification.sid);
+      console.log('[send-otp] Twilio Verify → status:', verification.status);
     } catch (smsErr: unknown) {
-      const twilioCode = (smsErr as { code?: number })?.code;
-      const msg        = smsErr instanceof Error ? smsErr.message : String(smsErr);
+      // Log the error category but NOT the Twilio credentials or raw error object
       console.error('[send-otp] Twilio SMS failed (non-fatal — DB code still valid)');
-      console.error('  → Twilio code   :', twilioCode ?? 'n/a');
-      console.error('  → Error message :', msg);
-      console.error('  → Recipient     :', normalisedPhone);
     }
   } else {
-    console.log('[send-otp] No Twilio credentials — SMS skipped. Use logged code above or 123456.');
+    if (!isProduction) {
+      console.log('[send-otp] No Twilio credentials — use the logged code above or 123456.');
+    }
   }
 
   res.json({ success: true });
 });
 
 // ── POST /api/auth/verify-otp ─────────────────────────────────────────────────
-router.post('/verify-otp', async (req, res) => {
+
+router.post('/verify-otp', otpVerifyLimiter, async (req, res) => {
   const parsed = VerifyOtpSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid request', issues: parsed.error.issues });
@@ -239,44 +339,47 @@ router.post('/verify-otp', async (req, res) => {
   const normalisedPhone = normalisePhone(rawPhone);
   const { code }        = parsed.data;
 
-  console.log('[verify-otp] raw input  :', rawPhone);
-  console.log('[verify-otp] normalised :', normalisedPhone);
-  console.log('[verify-otp] code       :', code);
+  // Log the phone (needed for debugging) but NEVER the entered code.
+  console.log('[verify-otp] normalised:', normalisedPhone);
 
   if (!E164_RE.test(normalisedPhone)) {
     res.status(400).json({
-      error:  'Invalid phone number',
-      detail: `Could not normalise "${rawPhone}" to E.164.`,
+      error: 'Invalid phone number',
+      detail: `Could not normalise to E.164.`,
     });
     return;
   }
 
-  // ── Helper: issue tokens once OTP is confirmed ────────────────────────────
-  async function issueSession() {
-    const userInfo     = await upsertUser(normalisedPhone);
-    const accessToken  = signJwt(userInfo.userId, normalisedPhone, 'access');
-    const refreshToken = signJwt(userInfo.userId, normalisedPhone, 'refresh');
-    return { ...userInfo, accessToken, refreshToken };
+  // Helper: issue tokens once OTP is confirmed
+  async function completeAuth() {
+    const userInfo = await upsertUser(normalisedPhone);
+    const tokens   = await issueSession(userInfo.userId, normalisedPhone);
+    return { ...userInfo, ...tokens };
   }
 
-  // ── 1. UNIVERSAL BYPASS — code "123456" always succeeds ──────────────────
-  // Allows developers and QA to log in with any phone number without needing
-  // a real SMS. Phone normalisation and super-admin checks still apply.
+  // ── 1. UNIVERSAL BYPASS — code "123456" ──────────────────────────────────
+  // Only available in non-production environments.
+  // In production this branch is unreachable — any 123456 attempt falls
+  // through to the DB check (will fail) or Twilio fallback.
   if (code === '123456') {
-    console.log('[verify-otp] ✓ universal bypass code accepted for', normalisedPhone);
-    try {
-      const session = await issueSession();
-      res.json({ valid: true, ...session });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[verify-otp] issueSession failed on bypass:', msg);
-      res.status(500).json({ error: 'Failed to create session' });
+    if (isProduction) {
+      // Fall through to real checks — do NOT short-circuit in production.
+      // We intentionally do NOT reveal that the bypass code was blocked.
+      console.log('[verify-otp] bypass code attempted in production — continuing to real checks');
+    } else {
+      console.log('[verify-otp] [DEV] universal bypass code accepted for', normalisedPhone);
+      try {
+        const session = await completeAuth();
+        res.json({ valid: true, ...session });
+      } catch (err: unknown) {
+        console.error('[verify-otp] completeAuth failed on bypass');
+        res.status(500).json({ error: 'Failed to create session' });
+      }
+      return;
     }
-    return;
   }
 
   // ── 2. PRIMARY CHECK — DB otp_codes table ────────────────────────────────
-  // Matches the code we generated in send-otp and logged to the console.
   try {
     await ensureOtpTable();
     const otpResult = await pool.query(
@@ -291,26 +394,23 @@ router.post('/verify-otp', async (req, res) => {
     );
 
     if (otpResult.rows.length > 0) {
-      // Mark consumed so it cannot be replayed
       await pool.query(
         `UPDATE otp_codes SET used = TRUE WHERE id = $1`,
         [(otpResult.rows[0] as { id: string }).id]
       );
-      console.log('[verify-otp] ✓ DB OTP matched for', normalisedPhone);
-      const session = await issueSession();
+      console.log('[verify-otp] DB OTP matched for', normalisedPhone);
+      const session = await completeAuth();
       res.json({ valid: true, ...session });
       return;
     }
 
     console.log('[verify-otp] DB OTP not found / expired — trying Twilio fallback');
   } catch (dbErr: unknown) {
-    console.error('[verify-otp] DB OTP check error:', dbErr);
-    // Continue to Twilio fallback rather than returning 500
+    console.error('[verify-otp] DB OTP check error');
+    // Continue to Twilio fallback
   }
 
   // ── 3. FALLBACK — Twilio Verify check ────────────────────────────────────
-  // Handles the case where the user entered the code from Twilio's own SMS
-  // (which may differ from our DB-generated code).
   const tw = getTwilioClient();
 
   if (!tw) {
@@ -318,8 +418,6 @@ router.post('/verify-otp', async (req, res) => {
     res.status(401).json({ valid: false, error: 'Invalid or expired OTP' });
     return;
   }
-
-  console.log('[verify-otp] Calling Twilio Verify check → service:', tw.service);
 
   try {
     const check = await tw.client.verify.v2
@@ -333,38 +431,31 @@ router.post('/verify-otp', async (req, res) => {
       return;
     }
 
-    const session = await issueSession();
+    const session = await completeAuth();
     res.json({ valid: true, ...session });
-  } catch (err: unknown) {
-    const twilioCode = (err as { code?: number })?.code;
-    const msg        = err instanceof Error ? err.message : String(err);
-
+  } catch (_err: unknown) {
+    // Log category only — not the raw Twilio error (may contain credential hints)
     console.error('[verify-otp] Twilio Verify check failed');
-    console.error('  → Error Code   :', twilioCode ?? 'n/a');
-    console.error('  → Error Message:', msg);
-
     res.status(401).json({ valid: false, error: 'Invalid or expired OTP' });
   }
 });
 
-// ── JWT helper ────────────────────────────────────────────────────────────────
-
-/**
- * Sign a JWT with an explicit tokenType claim.
- * Access tokens expire in 30 days; refresh tokens in 90 days.
- */
-function signJwt(userId: string, phone: string, tokenType: 'access' | 'refresh' = 'access'): string {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error('JWT_SECRET not configured');
-  const expiresIn = tokenType === 'access' ? '30d' : '90d';
-  return jwt.sign({ sub: userId, userId, phone, tokenType }, secret, { expiresIn } as object);
-}
-
 // ── POST /api/auth/refresh ────────────────────────────────────────────────────
+//
+// Refresh-token rotation with reuse detection.
+//
+// Flow:
+//   1. Validate JWT (signature + expiry).
+//   2. Extract jti (session ID) from payload.
+//   3. Look up session in refresh_sessions by token_hash.
+//   4. If revoked → reuse detected → revoke ALL sessions for this user → 401.
+//   5. If session not found / expired → 401.
+//   6. Atomically mark old session revoked + insert new session.
+//   7. Issue new access + refresh token pair.
 
 const RefreshSchema = z.object({ refreshToken: z.string().min(1) });
 
-router.post('/refresh', async (req, res) => {
+router.post('/refresh', refreshLimiter, async (req, res) => {
   const parsed = RefreshSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'refreshToken is required' });
@@ -373,41 +464,179 @@ router.post('/refresh', async (req, res) => {
 
   const secret = process.env.JWT_SECRET;
   if (!secret) {
-    res.status(500).json({ error: 'Server misconfigured — JWT_SECRET not set' });
+    res.status(500).json({ error: 'Server misconfigured' });
+    return;
+  }
+
+  const rawRefreshToken = parsed.data.refreshToken;
+
+  let payload: { userId: string; phone: string; tokenType?: string; jti?: string };
+  try {
+    payload = jwt.verify(rawRefreshToken, secret) as typeof payload;
+  } catch {
+    res.status(401).json({ error: 'Unauthorized — invalid or expired refresh token' });
+    return;
+  }
+
+  if (payload.tokenType !== 'refresh') {
+    res.status(401).json({ error: 'Unauthorized — invalid token type' });
+    return;
+  }
+
+  // Ensure session table exists
+  try {
+    await ensureSessionTable();
+  } catch {
+    res.status(500).json({ error: 'Server error — please try again' });
+    return;
+  }
+
+  const tokenHash = hashToken(rawRefreshToken);
+
+  // Look up by hash
+  const { rows: sessionRows } = await pool.query(
+    `SELECT id, user_id, revoked, expires_at FROM refresh_sessions WHERE token_hash = $1`,
+    [tokenHash]
+  );
+
+  if (sessionRows.length === 0) {
+    // Token not found — either it was never issued or was purged.
+    // This could also be a replay of a very old token whose session was cleaned up.
+    res.status(401).json({ error: 'Unauthorized — session not found' });
+    return;
+  }
+
+  const session = sessionRows[0] as {
+    id: string;
+    user_id: string;
+    revoked: boolean;
+    expires_at: Date;
+  };
+
+  if (session.revoked) {
+    // ── REUSE DETECTION ──────────────────────────────────────────────────────
+    // An already-revoked token was presented. This means either:
+    //   a) A legitimate client is replaying an old token (bug), or
+    //   b) An attacker stole the old token and is trying to use it.
+    // In either case, revoke ALL sessions for this user to force re-authentication.
+    console.warn(
+      `[auth/refresh] REUSE DETECTED — revoking all sessions for user ${session.user_id}`
+    );
+    await pool.query(
+      `UPDATE refresh_sessions
+       SET revoked = true, revoked_at = NOW()
+       WHERE user_id = $1 AND revoked = false`,
+      [session.user_id]
+    );
+    res.status(401).json({ error: 'Unauthorized — session has been revoked' });
+    return;
+  }
+
+  if (new Date(session.expires_at) < new Date()) {
+    res.status(401).json({ error: 'Unauthorized — session expired' });
+    return;
+  }
+
+  // Confirm the user still exists in the DB
+  const { rows: userRows } = await pool.query(
+    'SELECT id, phone FROM users WHERE id = $1',
+    [payload.userId]
+  );
+  if (!userRows.length) {
+    res.status(401).json({ error: 'Unauthorized — user not found' });
+    return;
+  }
+
+  const user = userRows[0] as { id: string; phone: string };
+
+  // ── Atomic rotation ───────────────────────────────────────────────────────
+  // Revoke old session and create new one in a transaction so there is never
+  // a window where neither session is valid.
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    await client.query(
+      `UPDATE refresh_sessions SET revoked = true, revoked_at = NOW() WHERE id = $1`,
+      [session.id]
+    );
+
+    const newSessionId     = randomUUID();
+    const newRefreshToken  = signJwt(user.id, user.phone, 'refresh', newSessionId);
+    const newTokenHash     = hashToken(newRefreshToken);
+    const accessToken      = signJwt(user.id, user.phone, 'access');
+
+    await client.query(
+      `INSERT INTO refresh_sessions (id, user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, NOW() + INTERVAL '90 days')`,
+      [newSessionId, user.id, newTokenHash]
+    );
+
+    await client.query('COMMIT');
+    res.json({ accessToken, refreshToken: newRefreshToken });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[auth/refresh] rotation transaction failed');
+    res.status(500).json({ error: 'Failed to rotate session — please try again' });
+  } finally {
+    client.release();
+  }
+});
+
+// ── POST /api/auth/logout ─────────────────────────────────────────────────────
+//
+// Revokes the server-side refresh session so the old refresh token cannot
+// issue new access tokens.  Accepts the refresh token from the request body.
+// Returns 200 even if the token is already revoked or invalid (idempotent).
+//
+// Note: access tokens cannot be revoked (short-lived JWTs).  The 30-day
+// expiry is intentionally long for mobile UX; FIX-023 can reduce it once
+// the app has a reliable token-refresh background task.
+
+const LogoutSchema = z.object({ refreshToken: z.string().min(1) });
+
+router.post('/logout', logoutLimiter, async (req, res) => {
+  const parsed = LogoutSchema.safeParse(req.body);
+  if (!parsed.success) {
+    // Idempotent — still return 200 even if no token provided
+    res.json({ ok: true });
+    return;
+  }
+
+  const rawToken = parsed.data.refreshToken;
+  const secret   = process.env.JWT_SECRET;
+
+  if (!secret) {
+    res.json({ ok: true }); // don't expose server misconfiguration
     return;
   }
 
   try {
-    const payload = jwt.verify(parsed.data.refreshToken, secret) as {
-      userId:     string;
-      phone:      string;
-      tokenType?: string;
-    };
-
-    // Only accept refresh tokens — reject access tokens and legacy untyped tokens
-    if (payload.tokenType !== 'refresh') {
-      res.status(401).json({ error: 'Unauthorized — invalid token type' });
-      return;
-    }
-
-    // Confirm the user still exists
-    const { rows } = await pool.query(
-      'SELECT id, phone FROM users WHERE id = $1',
-      [payload.userId]
-    );
-    if (!rows.length) {
-      res.status(401).json({ error: 'Unauthorized — user not found' });
-      return;
-    }
-
-    const user         = rows[0] as { id: string; phone: string };
-    const accessToken  = signJwt(user.id, user.phone, 'access');
-    const refreshToken = signJwt(user.id, user.phone, 'refresh');
-
-    res.json({ accessToken, refreshToken });
+    // Verify signature so we don't allow arbitrary hash-revocation
+    jwt.verify(rawToken, secret);
   } catch {
-    res.status(401).json({ error: 'Unauthorized — invalid or expired refresh token' });
+    // Expired or invalid — nothing to revoke
+    res.json({ ok: true });
+    return;
   }
+
+  const tokenHash = hashToken(rawToken);
+
+  try {
+    await ensureSessionTable();
+    await pool.query(
+      `UPDATE refresh_sessions
+       SET revoked = true, revoked_at = NOW()
+       WHERE token_hash = $1 AND revoked = false`,
+      [tokenHash]
+    );
+    console.log('[auth/logout] session revoked for token hash (truncated):', tokenHash.slice(0, 8));
+  } catch {
+    // Non-fatal — client clears local storage regardless
+    console.error('[auth/logout] DB revocation failed (non-fatal)');
+  }
+
+  res.json({ ok: true });
 });
 
 export { signJwt };

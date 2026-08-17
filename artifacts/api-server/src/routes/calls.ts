@@ -24,6 +24,7 @@ import { z } from 'zod/v4';
 import { AccessToken, AgentDispatchClient, RoomServiceClient, type VideoGrant } from 'livekit-server-sdk';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { initTranscriptTables, verifyCallParticipant } from '../transcriptDb.js';
+import { validateUuidParam } from '../middleware/security.js';
 import {
   sendIncomingCallNotification,
   sendCallCancelledNotification,
@@ -198,6 +199,34 @@ router.post('/', requireAuth, async (req, res) => {
   if (uniqueInvitees.length === 0) {
     res.status(400).json({ error: 'At least one other participant is required' });
     return;
+  }
+
+  // ── Duplicate active-call guard ───────────────────────────────────────────
+  // Prevent a caller from creating multiple concurrent unresolved calls to the
+  // same participant set.  A 409 keeps the client in sync rather than silently
+  // creating duplicate call records.
+  try {
+    const { rows: dupeRows } = await pool.query(
+      `SELECT 1 FROM calls c
+       JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $1
+       WHERE c.status IN ('calling', 'ringing', 'connected')
+         AND EXISTS (
+           SELECT 1 FROM call_participants cp2
+           WHERE cp2.call_id = c.id
+             AND cp2.user_id = ANY($2::uuid[])
+         )
+       LIMIT 1`,
+      [callerId, uniqueInvitees]
+    );
+    if (dupeRows.length > 0) {
+      res.status(409).json({
+        error: 'An active call with one or more of these participants already exists',
+      });
+      return;
+    }
+  } catch (dupErr) {
+    // Non-fatal: if the check itself fails (e.g. table not yet created) just proceed
+    console.warn('[calls] Duplicate call guard failed (non-fatal):', dupErr);
   }
 
   // Verify all invited users exist
@@ -380,7 +409,7 @@ router.get('/history', requireAuth, async (req, res) => {
 // GET /api/calls/:id  —  call detail (participant-gated)
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.get('/:id', requireAuth, async (req, res) => {
+router.get('/:id', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -403,7 +432,7 @@ router.get('/:id', requireAuth, async (req, res) => {
 // POST /api/calls/:id/ringing  —  record that an invited participant is ringing
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/ringing', requireAuth, async (req, res) => {
+router.post('/:id/ringing', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -450,7 +479,7 @@ router.post('/:id/ringing', requireAuth, async (req, res) => {
 // POST /api/calls/:id/accept
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/accept', requireAuth, async (req, res) => {
+router.post('/:id/accept', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -503,7 +532,7 @@ router.post('/:id/accept', requireAuth, async (req, res) => {
 // Group calls: one decline does NOT kill the whole call unless everyone declines.
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/decline', requireAuth, async (req, res) => {
+router.post('/:id/decline', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -562,7 +591,7 @@ router.post('/:id/decline', requireAuth, async (req, res) => {
 // Only valid when the call has not yet reached a final state.
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/fail', requireAuth, async (req, res) => {
+router.post('/:id/fail', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -606,7 +635,7 @@ router.post('/:id/fail', requireAuth, async (req, res) => {
 // POST /api/calls/:id/cancel  —  creator cancels before first acceptance
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/cancel', requireAuth, async (req, res) => {
+router.post('/:id/cancel', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -656,7 +685,7 @@ router.post('/:id/cancel', requireAuth, async (req, res) => {
 // POST /api/calls/:id/end  —  end call (any active participant)
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/end', requireAuth, async (req, res) => {
+router.post('/:id/end', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -699,7 +728,7 @@ router.post('/:id/end', requireAuth, async (req, res) => {
 // POST /api/calls/:id/leave  —  leave a group call (others continue)
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/leave', requireAuth, async (req, res) => {
+router.post('/:id/leave', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -758,7 +787,7 @@ router.post('/:id/leave', requireAuth, async (req, res) => {
 // POST /api/calls/:id/participants  —  add participant during call (host only)
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.post('/:id/participants', requireAuth, async (req, res) => {
+router.post('/:id/participants', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -854,7 +883,7 @@ router.post('/:id/participants', requireAuth, async (req, res) => {
 // DELETE /api/calls/:id/participants/:targetId  —  remove participant (host only)
 // ─────────────────────────────────────────────────────────────────────────────
 
-router.delete('/:id/participants/:targetId', requireAuth, async (req, res) => {
+router.delete('/:id/participants/:targetId', requireAuth, validateUuidParam('id', 'targetId'), async (req, res) => {
   const { id: callId, targetId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -1068,7 +1097,7 @@ const SaveTranscriptBody = z.object({
   segments: z.array(SaveSegmentSchema).min(1),
 });
 
-router.post('/:id/transcript', requireAuth, async (req, res) => {
+router.post('/:id/transcript', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
@@ -1137,7 +1166,7 @@ router.post('/:id/transcript', requireAuth, async (req, res) => {
 
 // ── GET /api/calls/:id/transcript — fetch saved transcript for a call ────────
 
-router.get('/:id/transcript', requireAuth, async (req, res) => {
+router.get('/:id/transcript', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
 
