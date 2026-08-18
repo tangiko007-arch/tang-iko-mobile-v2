@@ -8,7 +8,7 @@
     "scheme": "tang-iko-mobile",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
-    "owner": "tangiko007s-team",
+    "owner": "tangiko007s-team2",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
@@ -40,7 +40,8 @@
         "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.READ_CONTACTS"
+        "android.permission.READ_CONTACTS",
+        "android.permission.WRITE_CONTACTS"
       ]
     },
     "web": {
@@ -96,16 +97,16 @@
       "typedRoutes": true,
       "reactCompiler": true
     },
-    "extra": {
-      "eas": {
-        "projectId": "31195a10-e3b3-4090-8a21-3e12743a53f1"
-      }
-    },
     "runtimeVersion": {
       "policy": "appVersion"
     },
     "updates": {
       "url": "https://u.expo.dev/31195a10-e3b3-4090-8a21-3e12743a53f1"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "9f62d0bf-16d3-4e49-b8c0-6d546d7f1c18"
+      }
     }
   }
 }
