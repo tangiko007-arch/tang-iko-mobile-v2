@@ -170,7 +170,10 @@ export default function IncomingCallScreen() {
 
     try {
       await acceptCall(callId);
-      router.replace({ pathname: '/call/room', params: { callId } });
+      router.replace({
+        pathname: '/call/room',
+        params: { callId, callType: call?.callType ?? 'audio' },
+      });
     } catch (err: unknown) {
       // FIX-015 (Part 10): /accept returns 409 when the call is already in a
       // terminal state (cancelled, declined, completed, failed).  In that case

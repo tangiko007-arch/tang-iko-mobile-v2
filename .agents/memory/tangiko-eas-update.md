@@ -1,6 +1,6 @@
 ---
 name: TangIKO EAS Update setup
-description: expo-updates and babel-preset-expo requirements for OTA updates; saveProfile onboarding auth fix
+description: expo-updates and babel-preset-expo requirements for OTA updates; saveProfile onboarding auth fix; account migration notes
 ---
 
 ## EAS Update prerequisites (learned during HOTFIX-001)
@@ -21,9 +21,21 @@ description: expo-updates and babel-preset-expo requirements for OTA updates; sa
 
 **Fix:** `saveProfile` uses a plain `fetch` with explicit `Authorization: Bearer <accessToken>` from the passed argument. All other post-onboarding functions (`updateProfile`, `uploadAvatar`, etc.) correctly continue using `authedFetch`.
 
-## EAS update channel
+## EAS account migration (Stage 2)
 
-- Preview channel update group: `33b39ad8-9915-4626-b29b-cc5d1c938ea3`
-- Runtime version policy: `appVersion` (updates tied to `1.2.2`)
-- EAS project: `tangiko007s-team/tang-iko-mobile`
-- Updates URL: `https://u.expo.dev/31195a10-e3b3-4090-8a21-3e12743a53f1`
+- Old account: `tangiko007s-team` / old projectId: `31195a10-e3b3-4090-8a21-3e12743a53f1`
+- **Current account: `tangiko007s-team2`** / **current projectId: `9f62d0bf-16d3-4e49-b8c0-6d546d7f1c18`**
+- updates.url must be: `https://u.expo.dev/9f62d0bf-16d3-4e49-b8c0-6d546d7f1c18`
+- Keystore: Build Credentials `-loqmWyU2s` (default, stored on EAS server)
+- Build profile: `preview` / channel: `preview` / distribution: `internal`
+
+**Why:** Team migrated EAS account mid-project; both account names look similar. Always confirm projectId matches `9f62d0bf` in app.json before triggering a build.
+
+## v1.2.6 build (versionCode 27)
+
+- EAS Build ID: `6fc58213-5fcc-495d-bbec-7ed5889f25b2`
+- Started: 2026-08-18 23:39:26 UTC
+- Changes in this build:
+  - App icon updated to Tang Ikô logo (two speech bubbles, white background)
+  - incoming-call.tsx now passes `callType` param when navigating to `/call/room`
+  - updates.url corrected to new projectId

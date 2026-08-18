@@ -1,0 +1,1164 @@
+TANG FINAL VIDEO CALL FIX
+END-TO-END WHATSAPP-STYLE VIDEO/AUDIO CALL + RINGTONE + NEW APP ICON
+
+THIS IS A RELEASE-BLOCKING CALL REPAIR.
+
+DO NOT IMPLEMENT ANOTHER PARTIAL PATCH.
+
+The calling system must work end-to-end on TWO REAL ANDROID DEVICES
+before this task is considered complete.
+
+==================================================
+CURRENT PHYSICAL-DEVICE BEHAVIOR
+==================================================
+
+REAL DEVICE FAILURE:
+
+PHONE A — CALLER
+
+1. Find an Interpreter works.
+2. Approved interpreter appears.
+3. Caller taps Video Call.
+4. Real call is created.
+5. Interpreter's phone receives the incoming call.
+6. BUT caller's screen becomes black/blank instead of showing the
+   active video call UI.
+
+PHONE B — RECEIVER
+
+1. Incoming call screen appears correctly.
+2. Receiver can see the incoming call.
+3. Receiver taps Accept.
+4. BUT after accepting, receiver's screen becomes white/blank.
+5. No usable two-way video interface appears.
+
+This proves:
+
+DISCOVERY works.
+CALL CREATION works.
+INCOMING SIGNALING works at least partially.
+
+The primary failure is now:
+
+CALL ROOM / LIVEKIT MEDIA RENDERING AFTER NAVIGATION/ACCEPT.
+
+We must fix this end-to-end.
+
+==================================================
+SECOND REQUIREMENT — RINGTONE
+==================================================
+
+Incoming calls must behave much more like WhatsApp.
+
+When Phone A calls Phone B:
+
+Phone B should:
+
+- ring loudly
+- vibrate
+- show incoming-call UI
+- display caller name
+- display Audio Call or Video Call
+- offer Accept
+- offer Decline
+
+Ringtone must continue until:
+
+- user accepts
+- user declines
+- caller cancels
+- call times out
+
+Do not use a tiny standard notification chirp as the primary call
+experience.
+
+==================================================
+THIRD REQUIREMENT — APP ICON
+==================================================
+
+The user supplied TWO images.
+
+IMAGE 1:
+current Tang Ikô app icon
+
+IMAGE 2:
+NEW desired Tang Ikô app icon
+
+CHANGE THE ANDROID APP ICON FROM IMAGE 1 TO IMAGE 2.
+
+Use uploaded IMAGE 2 as the visual source of truth.
+
+Do not redesign it.
+
+Generate/use the proper Android adaptive-icon assets from Image 2 while
+preserving its artwork.
+
+The new icon must appear:
+
+- Android launcher
+- app drawer
+- recent apps/task switcher where Android uses app icon
+- installed APK information where applicable
+
+==================================================
+IMPORTANT DELIVERY RULE
+==================================================
+
+A NEW APK IS REQUIRED FOR THIS TASK.
+
+Reasons:
+
+1. Android app icon is changing.
+2. Incoming-call/ringtone native configuration may change.
+3. We want one consolidated native + JS build after repeated OTA fixes.
+4. Both test phones must use exactly the same native binary.
+
+DO NOT publish this only as an OTA and call it finished.
+
+==================================================
+PHASE 1 — TRACE THE REAL CALL ROOM FAILURE
+==================================================
+
+Before rewriting code, inspect:
+
+artifacts/tang-iko-mobile/app/call/room.tsx
+artifacts/tang-iko-mobile/app/incoming-call.tsx
+artifacts/tang-iko-mobile/app/find-interpreter.tsx
+artifacts/tang-iko-mobile/app/_layout.tsx
+
+artifacts/tang-iko-mobile/services/callApi.ts
+artifacts/tang-iko-mobile/services/liveKitClient.ts
+artifacts/tang-iko-mobile/services/liveKitGlobals.native.ts
+artifacts/tang-iko-mobile/services/liveKitComponents.native.ts
+artifacts/tang-iko-mobile/services/notificationService.native.ts
+
+Backend:
+
+artifacts/api-server/src/routes/calls.ts
+artifacts/api-server/src/services/pushNotifications.ts
+
+Inspect the COMPLETE call lifecycle.
+
+Do not assume LiveKit works merely because token generation works.
+
+==================================================
+PHASE 2 — VERIFY CALLER FLOW
+==================================================
+
+Trace Phone A:
+
+Find Interpreter
+→ choose interpreter
+→ Video Call
+→ createCall('video', [interpreter.users.id])
+→ POST /api/calls
+→ real callId
+→ /call/room?callId=<UUID>
+→ room.tsx mount
+→ GET /api/calls/:callId
+→ permissions
+→ POST /api/calls/token
+→ LiveKit Room
+→ Room.connect()
+→ local microphone
+→ local camera
+→ local video preview
+
+At every stage record:
+
+PASS
+FAIL
+NOT REACHED
+
+==================================================
+PHASE 3 — VERIFY RECEIVER FLOW
+==================================================
+
+Trace Phone B:
+
+FCM incoming_call
+→ incoming-call.tsx
+→ same callId
+→ Accept
+→ POST /api/calls/:callId/accept
+→ call.status = connected
+→ participant status = joined
+→ navigate /call/room?callId=SAME_UUID
+→ GET call
+→ token
+→ LiveKit Room.connect()
+→ microphone
+→ camera
+→ remote tracks
+
+Both devices MUST use the exact same callId.
+
+==================================================
+PHASE 4 — ADD SAFE CALLROOM CHECKPOINTS
+==================================================
+
+Temporarily add safe diagnostics:
+
+CALLROOM_MOUNT
+CALLROOM_CALLID_OK
+CALLROOM_CALL_DETAIL_START
+CALLROOM_CALL_DETAIL_OK
+CALLROOM_PERMISSIONS_START
+CALLROOM_PERMISSIONS_OK
+CALLROOM_TOKEN_START
+CALLROOM_TOKEN_OK
+CALLROOM_AUDIOSESSION_START
+CALLROOM_AUDIOSESSION_OK
+CALLROOM_ROOM_CREATED
+CALLROOM_CONNECT_START
+CALLROOM_CONNECT_OK
+CALLROOM_MIC_START
+CALLROOM_MIC_OK
+CALLROOM_CAMERA_START
+CALLROOM_CAMERA_OK
+CALLROOM_LOCAL_TRACK_FOUND
+CALLROOM_REMOTE_TRACK_FOUND
+CALLROOM_RENDER_OK
+
+Never log:
+
+JWT
+LiveKit token
+refresh token
+FCM token
+OTP
+phone numbers
+secrets
+
+Use these checkpoints on actual Android runtime.
+
+==================================================
+PHASE 5 — CALL ROOM MUST NEVER BE BLANK
+==================================================
+
+This is mandatory.
+
+As soon as /call/room mounts, render a complete dark call shell.
+
+Background:
+
+#0B0F17
+
+Before LiveKit completes, show:
+
+Starting video call…
+or
+Calling…
+
+with:
+
+caller/interpreter name
+call type
+Cancel button
+basic call controls or disabled placeholders
+
+There must be ZERO valid code paths that return:
+
+null
+empty View
+transparent root
+white page
+blank black page
+
+==================================================
+PHASE 6 — ERROR BOUNDARY
+==================================================
+
+Keep/add an actual call-room error boundary.
+
+If React render throws:
+
+show:
+
+Unable to start call
+
+[Try Again]
+[Go Back]
+
+Do NOT allow a React exception to leave a white screen.
+
+Report the safe error phase.
+
+==================================================
+PHASE 7 — GET CALL CONTRACT
+==================================================
+
+Using a real fresh callId:
+
+GET /api/calls/:callId
+
+Verify the response against EVERY property used in room.tsx.
+
+Do not allow code such as:
+
+someField.property
+
+when someField can be undefined.
+
+Normalize the backend response or add safe optional handling.
+
+==================================================
+PHASE 8 — LIVEKIT TOKEN CONTRACT
+==================================================
+
+For same callId:
+
+Caller:
+POST /api/calls/token
+→ 200
+
+Interpreter:
+POST /api/calls/token
+→ 200
+
+Verify response contains exactly what mobile expects:
+
+token
+wsUrl
+roomName
+
+Do not print token.
+
+Verify:
+
+roomName = tangiko-call-<callId>
+
+==================================================
+PHASE 9 — LIVEKIT PACKAGE CONSISTENCY
+==================================================
+
+Inspect package.json + lockfile + EAS native build.
+
+Report EXACT versions:
+
+Expo
+React Native
+@livekit/react-native
+@livekit/react-native-webrtc
+livekit-client
+react-native-reanimated
+react-native-worklets
+
+Ensure there is ONE consistent set.
+
+Do not use one version in package.json and another stale native binary.
+
+==================================================
+PHASE 10 — NEW ARCHITECTURE
+==================================================
+
+Current build architecture uses:
+
+newArchEnabled = true
+
+Verify the exact LiveKit/WebRTC packages support the project's current
+Expo/React Native/New Architecture combination.
+
+Do NOT switch architecture randomly.
+
+If a compatibility change is required, justify it with the actual
+runtime/native error.
+
+==================================================
+PHASE 11 — LOCAL CAMERA PREVIEW
+==================================================
+
+On VIDEO CALL caller side:
+
+after camera publication succeeds, show the caller's own video.
+
+The caller MUST NOT stare at a blank background while ringing.
+
+Preferred WhatsApp-like behavior:
+
+Before receiver joins:
+
+- caller's local camera fills most of screen
+- small status overlay:
+  Calling…
+  Ringing…
+
+After receiver joins:
+
+- remote video becomes primary/full-screen
+- caller's local video becomes a small movable/fixed picture-in-picture
+
+For two-person call:
+
+REMOTE VIDEO:
+large/full call canvas
+
+LOCAL VIDEO:
+small picture-in-picture card
+
+Do not wait for the remote participant before rendering local camera.
+
+==================================================
+PHASE 12 — RECEIVER AFTER ACCEPT
+==================================================
+
+When Phone B taps Accept:
+
+do NOT navigate to a blank loading route.
+
+Immediately render:
+
+dark call shell
+local camera preview
+Connecting…
+
+Then when remote video arrives:
+
+show remote video large
+show local video PiP
+
+This must work symmetrically for A and B.
+
+==================================================
+PHASE 13 — REMOTE TRACK RENDERING
+==================================================
+
+Audit participant/track subscription.
+
+Use LiveKit events correctly:
+
+ParticipantConnected
+ParticipantDisconnected
+TrackSubscribed
+TrackUnsubscribed
+TrackMuted
+TrackUnmuted
+
+Ensure remote video tracks actually trigger React state updates.
+
+Do not mutate arrays/maps in refs only without causing render.
+
+==================================================
+PHASE 14 — VIDEO VIEW
+==================================================
+
+Audit every:
+
+<VideoView>
+
+Verify:
+
+- valid track/participant source
+- non-zero width/height
+- correct zIndex
+- not behind an opaque overlay
+- not rendered before required track exists
+- native VideoView available
+- Android SurfaceView/TextureView configuration appropriate
+
+If VideoView fails:
+
+show a visible placeholder, not white screen.
+
+==================================================
+PHASE 15 — LOCAL VIDEO LAYOUT
+==================================================
+
+Two-person WhatsApp-style layout:
+
+REMOTE:
+absoluteFill/full available area
+
+LOCAL:
+approximately 110×160 or responsive equivalent
+top/right or bottom/right
+rounded corners
+border
+above remote video using proper zIndex/elevation
+
+When only caller is present:
+
+local video may occupy the main area.
+
+==================================================
+PHASE 16 — GROUP LAYOUT
+==================================================
+
+Do not break existing group support.
+
+1 person:
+full local/caller view
+
+2:
+remote full + local PiP
+
+3–4:
+existing grid is acceptable
+
+5+:
+scrollable grid
+
+But prioritize 1:1 video stability first.
+
+==================================================
+PHASE 17 — AUDIO
+==================================================
+
+Both devices must publish microphone.
+
+Test:
+
+A speaks → B hears
+B speaks → A hears
+
+Mute/unmute must operate only on local microphone.
+
+==================================================
+PHASE 18 — CAMERA CONTROLS
+==================================================
+
+Test:
+
+camera off
+camera on
+front camera
+back camera
+front camera again
+
+Do not recreate duplicate camera publications.
+
+If camera switch fails:
+
+keep call alive.
+
+==================================================
+PHASE 19 — AUDIOSESSION
+==================================================
+
+Audit:
+
+AudioSession.configureAudio
+AudioSession.startAudioSession
+AudioSession.stopAudioSession
+getAudioOutputs
+selectAudioOutput
+
+against the EXACT installed LiveKit RN API.
+
+Optional audio routing failure must not make the entire video room blank.
+
+Use try/catch around non-critical routing enhancements.
+
+==================================================
+PHASE 20 — PERMISSIONS
+==================================================
+
+VIDEO:
+
+CAMERA
+RECORD_AUDIO
+
+AUDIO:
+
+RECORD_AUDIO
+
+If permission denied:
+
+show explicit permission UI.
+
+Do not navigate into a blank call.
+
+==================================================
+PHASE 21 — RINGTONE ARCHITECTURE
+==================================================
+
+Implement a proper incoming-call ringtone.
+
+Use the existing incoming-call notification architecture where possible.
+
+Required behavior:
+
+incoming_call received
+→ start ringtone
+→ start repeating call vibration pattern where permitted
+→ show incoming call UI
+
+Ringtone stops immediately on:
+
+Accept
+Decline
+Caller Cancel
+Timeout
+
+Use one bundled ringtone asset appropriate for Tang Ikô.
+
+Do NOT use copyrighted WhatsApp audio.
+
+Use an original/default call ringtone.
+
+Ringtone should be clearly audible and loop like a real call until the
+call is answered/ended.
+
+==================================================
+PHASE 22 — ANDROID NOTIFICATION CHANNEL
+==================================================
+
+Create/use a dedicated incoming call notification channel.
+
+Example:
+
+Tang Ikô Calls
+
+Configure with:
+
+high importance
+sound
+vibration
+call category where supported
+
+Do not reuse a silent/general notification channel.
+
+==================================================
+PHASE 23 — FOREGROUND INCOMING CALL
+==================================================
+
+When app is foregrounded:
+
+incoming call must still:
+
+ring
+vibrate
+navigate/show incoming-call UI
+
+Do not rely only on system notification shade.
+
+==================================================
+PHASE 24 — BACKGROUND INCOMING CALL
+==================================================
+
+When app is backgrounded:
+
+Phone B must receive incoming-call notification with sound/vibration.
+
+Tapping notification should open:
+
+incoming-call.tsx
+
+with correct callId.
+
+==================================================
+PHASE 25 — TERMINATED APP
+==================================================
+
+Test if supported by current Expo/FCM architecture.
+
+If Phone B app is terminated:
+
+incoming FCM should still create a system notification.
+
+If true full-screen WhatsApp-style incoming call requires additional
+native Android call/foreground-service integration, state exactly what
+is implemented.
+
+Do not falsely claim terminated-app fullscreen PASS if not physically
+tested.
+
+==================================================
+PHASE 26 — RINGING STATE
+==================================================
+
+When Phone B receives call:
+
+POST /api/calls/:callId/ringing
+
+or existing correct route.
+
+Caller Phone A should transition UI:
+
+Calling…
+→ Ringing…
+
+No fake timer.
+
+==================================================
+PHASE 27 — ACCEPT
+==================================================
+
+Phone B taps Accept.
+
+Stop ringtone BEFORE entering room.
+
+Backend:
+
+participant → joined
+call → connected
+
+Then both remain in same room.
+
+==================================================
+PHASE 28 — DECLINE
+==================================================
+
+Phone B taps Decline:
+
+stop ringtone
+POST decline
+dismiss incoming screen
+notify caller through existing state/poll/signaling
+caller displays:
+Call declined
+
+==================================================
+PHASE 29 — CALLER CANCEL
+==================================================
+
+Phone A cancels before answer:
+
+backend → cancelled
+Phone B ringtone stops
+incoming screen closes/dismisses
+notification dismissed
+
+==================================================
+PHASE 30 — TIMEOUT
+==================================================
+
+If call remains unanswered:
+
+after 90 seconds or current chosen timeout:
+
+call → failed/cancelled according to established state model
+ringtone stops
+caller sees No answer
+recipient sees missed call in history
+
+No eternal ringing.
+
+==================================================
+PHASE 31 — DUPLICATE CALL FINALITY
+==================================================
+
+Keep the stale-call fix.
+
+But also make duplicate creation transactionally safe:
+
+BEGIN
+advisory lock caller/interpreter
+stale cleanup
+active check
+create
+participants
+events
+COMMIT
+
+No race-created duplicate calls.
+
+==================================================
+PHASE 32 — NEW APP ICON
+==================================================
+
+Use the user's uploaded IMAGE 2 as the new Tang Ikô icon.
+
+Current:
+IMAGE 1
+
+Replace with:
+IMAGE 2
+
+Inspect current app.json icon/adaptiveIcon configuration.
+
+Generate proper icon assets from IMAGE 2.
+
+Requirements:
+
+- preserve the circular Tang Ikô logo
+- preserve green/orange artwork
+- center correctly
+- no accidental crop
+- adequate padding/safe zone
+- suitable launcher appearance
+
+Configure:
+
+expo.icon
+
+and Android:
+
+android.adaptiveIcon.foregroundImage
+
+with an appropriate background matching the new artwork.
+
+Do not use IMAGE 1 after this build.
+
+==================================================
+PHASE 33 — SPLASH SCREEN
+==================================================
+
+Do NOT automatically redesign splash.
+
+If the splash currently uses the old app logo and should represent the
+new branding, replace only the logo artwork with IMAGE 2 while
+preserving existing splash layout.
+
+Report whether splash changed.
+
+==================================================
+PHASE 34 — APP NAME
+==================================================
+
+Preserve:
+
+Tang Ikô
+
+Do not change package:
+
+mobiles.tangiko.com
+
+==================================================
+PHASE 35 — VERSION
+==================================================
+
+This task produces a NEW APK.
+
+Increment from the currently released/test version.
+
+If current:
+
+version 1.2.4
+versionCode 25
+
+then use at least:
+
+version 1.2.5
+versionCode 26
+
+unless the workspace has already been incremented beyond those values.
+
+Never decrement versionCode.
+
+==================================================
+PHASE 36 — OTA CONFIG
+==================================================
+
+Preserve:
+
+expo-updates
+updates.url
+runtimeVersion policy
+preview channel
+
+The new APK must remain eligible for future JS-only OTA updates.
+
+==================================================
+PHASE 37 — STATIC VALIDATION BEFORE BUILD
+==================================================
+
+Do not start EAS build until:
+
+Mobile TypeScript = 0
+Backend TypeScript = 0
+Transcription Agent TypeScript = 0
+Expo Doctor clean/current known baseline
+
+Backend call tests:
+
+new video call → success
+duplicate → 409
+cancel
+new call → success
+decline
+new call → success
+
+Token tests:
+
+caller → 200
+interpreter → 200
+
+FCM registration endpoint verified.
+
+==================================================
+PHASE 38 — BACKEND REPUBLISH
+==================================================
+
+If calls.ts / pushNotifications.ts / FCM/backend logic changes:
+
+republish backend BEFORE final APK device test.
+
+Verify production endpoints after publish.
+
+==================================================
+PHASE 39 — BUILD ONE CLEAN APK
+==================================================
+
+After ALL fixes are merged:
+
+eas build -p android --profile preview
+
+This APK must embed:
+
+- final call-room implementation
+- correct LiveKit native versions
+- ringtone native/config assets
+- notification configuration
+- new Image 2 app icon
+- expo-updates
+- New Architecture setting
+- Firebase google-services config
+- camera/microphone/Bluetooth permissions
+
+Return direct APK URL.
+
+==================================================
+PHASE 40 — TWO-PHONE INSTALLATION
+==================================================
+
+Install THE SAME fresh APK on:
+
+PHONE A
+PHONE B
+
+Do not test against an older APK.
+
+Phone A:
+normal user
+
+Phone B:
+approved interpreter
+
+Login both again.
+
+Verify both device FCM registrations exist.
+
+==================================================
+PHASE 41 — FINAL PHYSICAL AUDIO TEST
+==================================================
+
+A:
+Find Interpreter
+→ B
+→ Audio Call
+
+Verify:
+
+A shows Calling
+B rings loudly + vibrates
+B sees incoming UI
+B accepts
+both join
+A hears B
+B hears A
+
+Keep 60 seconds.
+
+End.
+
+Call again immediately.
+
+Must work again.
+
+==================================================
+PHASE 42 — FINAL PHYSICAL VIDEO TEST
+==================================================
+
+A:
+Find Interpreter
+→ B
+→ Video Call
+
+BEFORE B answers:
+
+A must see own camera + Calling/Ringing.
+
+B:
+phone rings
+incoming video-call UI
+Accept
+
+AFTER ACCEPT:
+
+A sees B large + A small PiP
+B sees A large + B small PiP
+
+A hears B
+B hears A
+
+NO:
+
+black screen
+white screen
+blank screen
+native crash
+
+Keep call at least 60 seconds.
+
+==================================================
+PHASE 43 — CONTROLS TEST
+==================================================
+
+During video call test:
+
+A mute/unmute
+B mute/unmute
+A camera off/on
+B camera off/on
+front/back camera
+speaker/earpiece
+captions toggle
+
+No crash.
+
+==================================================
+PHASE 44 — END / RECALL
+==================================================
+
+End call.
+
+Verify:
+
+both return safely
+camera released
+microphone released
+DB completed
+
+Immediately call again.
+
+Must succeed.
+
+No false:
+
+Call Already Active
+
+==================================================
+DO NOT REPORT PASS FROM BUILD
+==================================================
+
+A successful APK compilation is NOT a PASS.
+
+Required status before physical test:
+
+BUILD READY — PHYSICAL TEST REQUIRED
+
+Only mark PASS once:
+
+PHONE A
+and
+PHONE B
+
+actually complete the end-to-end video test.
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+## TANG FINAL CALL + BRANDING RESULT
+
+### Overall Status
+PASS / BUILD READY — PHYSICAL TEST REQUIRED / FAIL
+
+### Caller Black Screen Root Cause
+
+### Receiver White Screen Root Cause
+
+### Exact Runtime Errors Found
+
+### Files Changed
+
+### Call Room Rendering
+
+### Local Camera Before Answer
+
+### Remote Camera After Accept
+
+### PiP Layout
+
+### Audio Two-Way
+
+### Video Two-Way
+
+### Ringtone
+
+### Vibration
+
+### Incoming Call — Foreground
+
+### Incoming Call — Background
+
+### Incoming Call — Terminated App
+
+### Call Timeout
+
+### Cancel
+
+### Decline
+
+### Duplicate Call Protection
+
+### LiveKit Versions
+
+### WebRTC Version
+
+### Expo Version
+
+### React Native Version
+
+### New Architecture
+
+### FCM Device Registration
+
+### New App Icon
+IMAGE 2 USED: YES/NO
+
+### Old App Icon Removed
+YES/NO
+
+### Splash Changed
+YES/NO
+
+### App Version
+
+### versionCode
+
+### runtimeVersion
+
+### EAS Channel
+
+### Backend Republish
+YES/NO
+
+### Mobile TypeScript
+
+### Backend TypeScript
+
+### Agent TypeScript
+
+### Expo Doctor
+
+### EAS Build ID
+
+### APK URL
+
+### Phone A APK Version
+
+### Phone B APK Version
+
+### Physical Audio Test
+PASS / FAIL / NOT TESTED
+
+### Physical Video Test
+PASS / FAIL / NOT TESTED
+
+### 60-Second Video Stability
+PASS / FAIL / NOT TESTED
+
+### Immediate Recall Test
+PASS / FAIL / NOT TESTED
+
+### Remaining P0
+
+### Remaining P1
+
+STOP.
+
+DO NOT BEGIN ANOTHER FIX UNTIL THIS APK IS PHYSICALLY TESTED.
