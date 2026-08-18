@@ -237,5 +237,5 @@ export async function getDisplayTheme(): Promise<DisplayTheme> {
   } catch {
     // Fall through to default
   }
-  return 'dark';
+  return 'system'; // default: follow the device's appearance setting
 }

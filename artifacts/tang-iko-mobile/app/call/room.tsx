@@ -212,8 +212,11 @@ function ParticipantTile({
   // Attempt to render video if available (native only)
   const lkP   = participant.lkParticipant;
   const camPub = lkP?.getTrackPublication(Track.Source.Camera) ?? null;
+  // Use .track directly (not the .videoTrack getter) to avoid the instanceof
+  // check in the getter that can silently return undefined across Metro bundler
+  // module boundaries in React Native — direct cast is unconditional.
   const videoTrack = (camPub && !camPub.isMuted && camPub.track && isLiveKitAvailable())
-    ? (camPub.videoTrack as LKVideoTrack | undefined)
+    ? (camPub.track as LKVideoTrack)
     : undefined;
 
   return (
@@ -229,6 +232,7 @@ function ParticipantTile({
     >
       {videoTrack ? (
         <VideoView
+          key={camPub?.trackSid ?? 'no-track'}
           videoTrack={videoTrack}
           style={StyleSheet.absoluteFillObject}
           objectFit="cover"
@@ -255,11 +259,14 @@ function ParticipantTile({
 
 function PipSelfView({
   name,
-  localParticipant,
+  localVideoTrack,
   videoOff,
 }: {
   name:             string;
-  localParticipant: LocalParticipant | null;
+  /** Direct React state from CallRoomScreen — set via LocalTrackPublished event
+   *  and after enableCameraAndMicrophone() resolves. Never derived at render
+   *  time from the mutable LiveKit participant object. */
+  localVideoTrack:  LKVideoTrack | null | undefined;
   videoOff:         boolean;
 }) {
   const pan = useRef(new Animated.ValueXY({ x: SW - 110, y: 60 })).current;
@@ -276,9 +283,9 @@ function PipSelfView({
     })
   ).current;
 
-  const localCamPub   = localParticipant?.getTrackPublication(Track.Source.Camera) ?? null;
-  const localVideoTrack = (!videoOff && localCamPub && !localCamPub.isMuted && localCamPub.track && isLiveKitAvailable())
-    ? (localCamPub.videoTrack as LKVideoTrack | undefined)
+  // Render video only when the track is available and the user hasn't toggled off
+  const trackToRender = (!videoOff && localVideoTrack && isLiveKitAvailable())
+    ? localVideoTrack
     : undefined;
 
   return (
@@ -286,9 +293,9 @@ function PipSelfView({
       style={[styles.pip, { transform: [{ translateX: pan.x }, { translateY: pan.y }] }]}
       {...panResponder.panHandlers}
     >
-      {localVideoTrack ? (
+      {trackToRender ? (
         <VideoView
-          videoTrack={localVideoTrack}
+          videoTrack={trackToRender}
           style={styles.pipAvatar}
           objectFit="cover"
           mirror
@@ -438,6 +445,11 @@ function CallRoomScreen() {
   const [activeSpeakerIds,   setActiveSpeakerIds]   = useState<Set<string>>(new Set());
   // Bump to force re-render when local tracks change
   const [localTrackVersion,  setLocalTrackVersion]  = useState(0);
+  // Direct React state for the local camera track — updated via LocalTrackPublished /
+  // LocalTrackUnpublished events and explicitly after enableCameraAndMicrophone().
+  // More reliable than deriving from localParticipant.getTrackPublication() at render
+  // time because the LiveKit participant object mutates silently without React knowing.
+  const [localVideoTrack,    setLocalVideoTrack]    = useState<LKVideoTrack | null>(null);
 
   // ── FIX-014: connection state ─────────────────────────────────────────────
   const [connectionState, setConnectionState] = useState<
@@ -536,6 +548,19 @@ function CallRoomScreen() {
     const room = roomRef.current;
     if (!room) return;
     setRemoteParticipants(Array.from(room.remoteParticipants.values()));
+  }, []);
+
+  // ── Sync local camera track into React state ──────────────────────────────
+  // Reads the current camera publication from the LiveKit participant and
+  // stores the track in React state so PipSelfView always has the latest
+  // reference without polling a mutable object at render time.
+  const syncLocalVideoTrack = useCallback(() => {
+    const room = roomRef.current;
+    if (!room) return;
+    const camPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+    setLocalVideoTrack(
+      (camPub && !camPub.isMuted && camPub.track) ? (camPub.track as LKVideoTrack) : null
+    );
   }, []);
 
   // ── DB participant poll — every 8 s once LiveKit is connected ─────────────
@@ -741,10 +766,14 @@ function CallRoomScreen() {
           .on(RoomEvent.ParticipantDisconnected, syncRemoteParticipants)
           .on(RoomEvent.TrackSubscribed,         syncRemoteParticipants)
           .on(RoomEvent.TrackUnsubscribed,       syncRemoteParticipants)
+          // TrackPublished fires when a remote participant starts publishing —
+          // before autoSubscribe completes. Catch it so the grid updates even
+          // when TrackSubscribed fires during a re-render batch.
+          .on(RoomEvent.TrackPublished,          syncRemoteParticipants)
           .on(RoomEvent.TrackMuted,              syncRemoteParticipants)
           .on(RoomEvent.TrackUnmuted,            syncRemoteParticipants)
-          .on(RoomEvent.LocalTrackPublished,     () => { if (!cancelled) setLocalTrackVersion((v) => v + 1); })
-          .on(RoomEvent.LocalTrackUnpublished,   () => { if (!cancelled) setLocalTrackVersion((v) => v + 1); })
+          .on(RoomEvent.LocalTrackPublished,     () => { if (!cancelled) { setLocalTrackVersion((v) => v + 1); syncLocalVideoTrack(); } })
+          .on(RoomEvent.LocalTrackUnpublished,   () => { if (!cancelled) { setLocalTrackVersion((v) => v + 1); syncLocalVideoTrack(); } })
           .on(RoomEvent.ActiveSpeakersChanged,   (speakers) => {
             if (!cancelled) setActiveSpeakerIds(new Set(speakers.map((s) => s.identity)));
           })
@@ -842,6 +871,10 @@ function CallRoomScreen() {
         // 8. Publish local media tracks
         if (resolvedCallType === 'video' && !audioOnly) {
           await room.localParticipant.enableCameraAndMicrophone();
+          // Sync local camera track into React state. Belt-and-suspenders over
+          // the LocalTrackPublished event which may fire mid-batch before
+          // setLocalParticipant is called, leaving PipSelfView without a track.
+          if (!cancelled) syncLocalVideoTrack();
           console.log('[CALLROOM] CAMERA_OK');
         } else {
           await room.localParticipant.setMicrophoneEnabled(true);
@@ -1288,7 +1321,7 @@ function CallRoomScreen() {
       {/* Draggable PiP (self-view) */}
       <PipSelfView
         name={participantName}
-        localParticipant={localParticipant}
+        localVideoTrack={localVideoTrack}
         videoOff={videoOff}
       />
 

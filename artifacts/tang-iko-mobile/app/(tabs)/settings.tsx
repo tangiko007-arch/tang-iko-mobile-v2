@@ -4,9 +4,9 @@
  * Display & Accessibility settings screen.
  *
  * Lets users choose between four display modes:
- *   • Dark (default TangIKO brand)
- *   • Light
- *   • Follow System
+ *   • Follow System (default — matches device appearance setting)
+ *   • Dark Mode
+ *   • Light Mode
  *   • DeafBlind High-Contrast (#000 + FFFF00 + ≥ 56 pt targets)
  *
  * The chosen theme is persisted via services/authStorage and applied
@@ -47,11 +47,18 @@ interface ThemeOption {
 
 const THEME_OPTIONS: ThemeOption[] = [
   {
+    id:          'system',
+    label:       'Follow System',
+    description: "Automatically matches your device's appearance setting.",
+    icon:        'smartphone',
+    preview: { bg: '#1E293B', text: '#94A3B8', tag: 'Default' },
+  },
+  {
     id:          'dark',
     label:       'Dark Mode',
     description: 'Default TangIKO experience — deep navy background, white text.',
     icon:        'moon',
-    preview: { bg: '#0F172A', text: '#FFFFFF', tag: 'Default' },
+    preview: { bg: '#0F172A', text: '#FFFFFF', tag: '' },
   },
   {
     id:          'light',
@@ -59,13 +66,6 @@ const THEME_OPTIONS: ThemeOption[] = [
     description: '#F8FAFC background with #0F172A text for bright environments.',
     icon:        'sun',
     preview: { bg: '#F8FAFC', text: '#0F172A', tag: '' },
-  },
-  {
-    id:          'system',
-    label:       'Follow System',
-    description: "Automatically matches your device's appearance setting.",
-    icon:        'smartphone',
-    preview: { bg: '#1E293B', text: '#94A3B8', tag: 'Auto' },
   },
   {
     id:          'deafblind',

@@ -54,7 +54,7 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const systemScheme                = useColorScheme();   // 'light' | 'dark' | null
-  const [theme, setThemeState]      = useState<DisplayTheme>('dark');
+  const [theme, setThemeState]      = useState<DisplayTheme>('system');
   const [ready, setReady]           = useState(false);
 
   // Load persisted preference once on mount
