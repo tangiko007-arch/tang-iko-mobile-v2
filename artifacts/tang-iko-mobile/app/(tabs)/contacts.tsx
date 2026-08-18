@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as ExpoContacts from 'expo-contacts';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 
@@ -31,6 +32,15 @@ export interface Contact {
   avatarUrl: string | null;
   role:      string | null;
   addedAt:   string;
+}
+
+/** A Tang Ikô user found by bulk-matching the device's phone contacts. */
+interface PhoneMatch {
+  userId:    string;
+  name:      string;
+  phone:     string;
+  avatarUrl: string | null;
+  role:      string | null;
 }
 
 // Deterministic avatar colours keyed to first letter
@@ -71,6 +81,22 @@ async function deleteContact(contactId: string, _token: string): Promise<void> {
     method: 'DELETE',
   });
   if (!res.ok) throw new Error('Failed to delete contact');
+}
+
+/** Bulk-match device phone numbers against registered Tang Ikô users. */
+async function matchPhoneContacts(phones: string[]): Promise<PhoneMatch[]> {
+  try {
+    const res = await authedFetch(`${BASE_URL}/contacts/match`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ phones }),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.users ?? []) as PhoneMatch[];
+  } catch {
+    return [];
+  }
 }
 
 // ─── Add Contact Modal ────────────────────────────────────────────────────────
@@ -288,6 +314,10 @@ export default function ContactsScreen() {
   // Per-contact call loading: key = `${contactId}-audio` or `${contactId}-video`
   const [callingKey, setCallingKey] = useState<string | null>(null);
 
+  // ── Phone contact auto-sync ──────────────────────────────────────────────
+  const [phoneMatches,     setPhoneMatches]     = useState<PhoneMatch[]>([]);
+  const [phoneSyncLoading, setPhoneSyncLoading] = useState(false);
+
   const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
@@ -306,6 +336,40 @@ export default function ContactsScreen() {
   }, [session?.accessToken]);
 
   useEffect(() => { loadContacts(); }, [loadContacts]);
+
+  // ── Phone contact auto-sync (WhatsApp-style) ──────────────────────────────
+  // Requests contacts permission, reads device phone numbers, and bulk-matches
+  // them against Tang Ikô registered users via POST /api/contacts/match.
+  const syncPhoneContacts = useCallback(async () => {
+    if (!session?.accessToken) return;
+    setPhoneSyncLoading(true);
+    try {
+      const { status } = await ExpoContacts.requestPermissionsAsync();
+      if (status !== 'granted') return;
+
+      const result = await ExpoContacts.getContactsAsync({
+        fields: [ExpoContacts.Fields.PhoneNumbers],
+      });
+
+      const phones: string[] = [];
+      for (const c of result.data) {
+        for (const pn of c.phoneNumbers ?? []) {
+          if (pn.number) phones.push(pn.number);
+        }
+      }
+      if (phones.length === 0) return;
+
+      const matches = await matchPhoneContacts(phones.slice(0, 500));
+      setPhoneMatches(matches);
+    } catch (e) {
+      console.warn('[contacts] phone sync error:', e);
+    } finally {
+      setPhoneSyncLoading(false);
+    }
+  }, [session?.accessToken]);
+
+  // Run once on mount — alongside the manual contacts fetch
+  useEffect(() => { void syncPhoneContacts(); }, [syncPhoneContacts]);
 
   // ── Add contact ────────────────────────────────────────────────────────────
   const handleAdd = useCallback(async (phone: string) => {
@@ -401,6 +465,31 @@ export default function ContactsScreen() {
     [initiateCall]
   );
 
+  // ── Call a phone-matched user (not yet saved as a contact) ────────────────
+  const initiatePhoneMatch = useCallback(
+    async (match: PhoneMatch, callType: 'audio' | 'video') => {
+      const key = `${match.userId}-${callType}`;
+      if (callingKey !== null) return;
+      if (match.userId === session?.user.id) {
+        Alert.alert('Cannot call', 'You cannot call yourself.');
+        return;
+      }
+      setCallingKey(key);
+      try {
+        const call = await createCall(callType, [match.userId]);
+        router.push({
+          pathname: '/call/room',
+          params:   { callId: call.id, callType },
+        });
+      } catch {
+        Alert.alert('Call failed', 'Could not start the call. Check your connection.');
+      } finally {
+        setCallingKey(null);
+      }
+    },
+    [callingKey, session?.user.id, router]
+  );
+
   // ── Filter by search ───────────────────────────────────────────────────────
   const filtered = search.trim()
     ? contacts.filter(
@@ -409,6 +498,12 @@ export default function ContactsScreen() {
           c.phone.includes(search)
       )
     : contacts;
+
+  // Phone matches filtered to exclude contacts already saved manually
+  const existingUserIds = new Set(
+    contacts.map((c) => c.userId).filter((id): id is string => id !== null)
+  );
+  const visiblePhoneMatches = phoneMatches.filter((m) => !existingUserIds.has(m.userId));
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -471,6 +566,92 @@ export default function ContactsScreen() {
           showsVerticalScrollIndicator={false}
           onRefresh={loadContacts}
           refreshing={loading}
+          ListHeaderComponent={() => {
+            if (!phoneSyncLoading && visiblePhoneMatches.length === 0) return null;
+            return (
+              <View style={styles.phoneSection}>
+                {phoneSyncLoading ? (
+                  <View style={styles.phoneSync}>
+                    <ActivityIndicator color={colors.primary} size="small" />
+                    <Text style={[styles.phoneSyncText, { color: colors.textMuted }]}>
+                      Finding contacts on Tang Ikô…
+                    </Text>
+                  </View>
+                ) : (
+                  <>
+                    <View style={styles.phoneSectionHeader}>
+                      <Feather name="user-check" size={14} color={colors.primary} />
+                      <Text style={[styles.phoneSectionTitle, { color: colors.primary }]}>
+                        Registered on Tang Ikô ({visiblePhoneMatches.length})
+                      </Text>
+                    </View>
+                    {visiblePhoneMatches.map((match) => {
+                      const bg       = avatarColor(match.name);
+                      const initials = match.name
+                        .split(' ')
+                        .map((w) => w[0] ?? '')
+                        .join('')
+                        .toUpperCase()
+                        .slice(0, 2);
+                      const audioLoading = callingKey === `${match.userId}-audio`;
+                      const videoLoading = callingKey === `${match.userId}-video`;
+                      const anyLoading   = audioLoading || videoLoading;
+                      return (
+                        <View
+                          key={match.userId}
+                          style={[styles.phoneCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                        >
+                          <View style={[styles.avatar, { backgroundColor: bg }]}>
+                            <Text style={styles.avatarText}>{initials}</Text>
+                          </View>
+                          <View style={styles.cardInfo}>
+                            <Text style={[styles.cardName, { color: colors.text }]} numberOfLines={1}>
+                              {match.name}
+                            </Text>
+                            <Text style={[styles.cardPhone, { color: colors.textMuted }]}>{match.phone}</Text>
+                            {match.role ? (
+                              <Text style={[styles.cardRole, { color: '#008A44' }]}>
+                                {ROLE_LABELS[match.role] ?? match.role}
+                              </Text>
+                            ) : null}
+                            <View style={styles.callBtns}>
+                              <Pressable
+                                onPress={() => { if (!anyLoading) void initiatePhoneMatch(match, 'audio'); }}
+                                disabled={anyLoading}
+                                style={({ pressed }) => [
+                                  styles.callBtn, styles.audioBtn,
+                                  { opacity: anyLoading ? 0.55 : pressed ? 0.75 : 1 },
+                                ]}
+                              >
+                                {audioLoading
+                                  ? <ActivityIndicator size="small" color="#FFFFFF" style={{ width: 13, height: 13 }} />
+                                  : <Feather name="phone" size={13} color="#FFFFFF" />}
+                                <Text style={styles.callBtnText}>{audioLoading ? 'Starting…' : 'Audio'}</Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() => { if (!anyLoading) void initiatePhoneMatch(match, 'video'); }}
+                                disabled={anyLoading}
+                                style={({ pressed }) => [
+                                  styles.callBtn, styles.videoBtn,
+                                  { opacity: anyLoading ? 0.55 : pressed ? 0.75 : 1 },
+                                ]}
+                              >
+                                {videoLoading
+                                  ? <ActivityIndicator size="small" color="#FFFFFF" style={{ width: 13, height: 13 }} />
+                                  : <Feather name="video" size={13} color="#FFFFFF" />}
+                                <Text style={styles.callBtnText}>{videoLoading ? 'Starting…' : 'Video'}</Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        </View>
+                      );
+                    })}
+                    <View style={[styles.phoneDivider, { backgroundColor: colors.border }]} />
+                  </>
+                )}
+              </View>
+            );
+          }}
           contentContainerStyle={[
             styles.list,
             { paddingBottom: bottomPad + (Platform.OS === 'web' ? 34 : 90) },
@@ -552,6 +733,36 @@ const styles = StyleSheet.create({
 
   countRow: { paddingHorizontal: 16, marginBottom: 6 },
   countText: { fontSize: 11, fontWeight: '500' },
+
+  // Phone match section
+  phoneSection:      { marginBottom: 4 },
+  phoneSync: {
+    flexDirection: 'row',
+    alignItems:    'center',
+    gap:           8,
+    paddingVertical:   10,
+    paddingHorizontal: 4,
+  },
+  phoneSyncText:     { fontSize: 12, fontWeight: '500' },
+  phoneSectionHeader: {
+    flexDirection: 'row',
+    alignItems:    'center',
+    gap:           6,
+    paddingVertical: 8,
+    marginBottom:    2,
+  },
+  phoneSectionTitle: { fontSize: 12, fontWeight: '700', letterSpacing: 0.3 },
+  phoneCard: {
+    flexDirection:     'row',
+    alignItems:        'flex-start',
+    gap:               12,
+    paddingVertical:   12,
+    paddingHorizontal: 14,
+    borderRadius:      12,
+    borderWidth:       1,
+    marginBottom:      6,
+  },
+  phoneDivider: { height: 1, marginTop: 8, marginBottom: 12 },
 
   // List
   list:      { paddingHorizontal: 16 },

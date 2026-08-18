@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tang Ikô",
     "slug": "tang-iko-mobile",
-    "version": "1.2.4",
+    "version": "1.2.5",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "tang-iko-mobile",
@@ -21,11 +21,11 @@
     "android": {
       "package": "mobiles.tangiko.com",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 25,
+      "versionCode": 26,
       "newArchEnabled": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0F172A"
+        "backgroundColor": "#FFFFFF"
       },
       "permissions": [
         "android.permission.CAMERA",
@@ -40,18 +40,7 @@
         "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.INTERNET",
-        "android.permission.BLUETOOTH",
-        "android.permission.BLUETOOTH_CONNECT",
-        "android.permission.BLUETOOTH_SCAN",
-        "android.permission.VIBRATE",
-        "android.permission.USE_FULL_SCREEN_INTENT",
-        "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.READ_CONTACTS"
       ]
     },
     "web": {
@@ -76,6 +65,8 @@
       "expo-web-browser",
       "expo-splash-screen",
       "expo-secure-store",
+      "expo-contacts",
+      "expo-av",
       [
         "expo-notifications",
         {

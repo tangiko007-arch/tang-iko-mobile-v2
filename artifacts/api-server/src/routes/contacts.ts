@@ -156,6 +156,65 @@ router.post('/add', requireAuth, async (req, res) => {
   }
 });
 
+// ─── POST /api/contacts/match ─────────────────────────────────────────────────
+// Bulk phone-number lookup against registered Tang Ikô users.
+// Used by the mobile app to auto-match device contacts (WhatsApp-style).
+
+const MatchSchema = z.object({
+  phones: z.array(z.string().min(1)).min(1).max(500),
+});
+
+router.post('/match', requireAuth, async (req, res) => {
+  const parsed = MatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'phones array is required (max 500 entries)' });
+    return;
+  }
+
+  try {
+    const callerId = req.user!.userId;
+
+    // Normalise each phone: strip whitespace / dashes / parens,
+    // convert leading 00 → +, expand local 0XXXXXXXXX → +234XXXXXXXXX
+    const expanded: string[] = [];
+    for (const raw of parsed.data.phones) {
+      const s = raw.replace(/[\s\-().]/g, '');
+      const norm = s.startsWith('00') ? '+' + s.slice(2) : s;
+      expanded.push(norm);
+      // Nigerian local format: 0XXXXXXXXX (10 digits)
+      if (/^0\d{9}$/.test(norm)) expanded.push('+234' + norm.slice(1));
+    }
+
+    const { rows } = await pool.query<{
+      id:              string;
+      full_name:       string | null;
+      phone:           string;
+      avatar_url:      string | null;
+      occupation_role: string | null;
+    }>(
+      `SELECT id, full_name, phone, avatar_url, occupation_role
+       FROM users
+       WHERE phone = ANY($1)
+         AND is_approved = TRUE
+         AND id != $2`,
+      [[...new Set(expanded)], callerId]   // deduplicate before query
+    );
+
+    res.json({
+      users: rows.map((r) => ({
+        userId:    r.id,
+        name:      r.full_name ?? r.phone,
+        phone:     r.phone,
+        avatarUrl: r.avatar_url ?? null,
+        role:      r.occupation_role ?? null,
+      })),
+    });
+  } catch (err) {
+    console.error('[contacts/match] error:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
 // ─── DELETE /api/contacts/:id ─────────────────────────────────────────────────
 
 router.delete('/:id', requireAuth, async (req, res) => {

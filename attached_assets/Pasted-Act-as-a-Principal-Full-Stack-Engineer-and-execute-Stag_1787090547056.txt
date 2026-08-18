@@ -1,0 +1,24 @@
+Act as a Principal Full-Stack Engineer and execute Stage 2 updates for `artifacts/tang-iko-mobile` and `artifacts/api-server`, then compile a new Android APK.
+
+Execute:
+
+1. REPLACE APP LAUNCHER ICON:
+   - Save the user's uploaded `appIcon.png` file to `artifacts/tang-iko-mobile/assets/images/icon.png`, `adaptive-icon.png`, and `favicon.png`.
+   - Update `artifacts/tang-iko-mobile/app.json` to ensure `icon`, `android.adaptiveIcon.foregroundImage`, and splash graphics reference the updated app logo asset on a white background.
+
+2. CONTACT AUTO-SYNC FEATURE (WhatsApp Style):
+   - Install `expo-contacts` in `artifacts/tang-iko-mobile` and request `READ_CONTACTS` permissions in `app.json`.
+   - Backend Endpoint: Create `POST /api/contacts/match` in `artifacts/api-server/src/routes/contacts.ts` (and register in `routes.ts`) that takes an array of normalized phone numbers (E.164 standard), queries `users`, and returns matching registered Tang Ikô profiles.
+   - Mobile Directory Screen: On loading the Contacts/Directory view in `tang-iko-mobile`, automatically request contact permissions, extract local phone contacts, normalize phone numbers, call `POST /api/contacts/match`, and display a "Registered on Tang Ikô" section with direct Call/Video action buttons.
+
+3. IN-APP CALL RINGTONE & AUDIO CONTROLS:
+   - Add a clean ringtone audio file (or `expo-av` generated loop) for incoming and outgoing call states.
+   - Play the loud ringing sound in loop mode during call initialization (`calling` / `ringing` status) using `expo-av` Sound API configured to play through the main speaker (`shouldPlay: true`, `isLooping: true`).
+   - Stop ringing automatically as soon as the call connects or ends.
+   - Add a Ringtone Volume/Sound preference toggle in user settings.
+
+4. BUMP VERSION & COMPILE NEW APK:
+   - Update `app.json`: `version: "1.2.5"`, `android.versionCode: 26`.
+   - Rebuild and publish API server if backend code changed.
+   - Execute: `eas build -p android --profile preview --non-interactive`
+   - Poll build completion status and return the direct .apk download link.

@@ -13,7 +13,7 @@
  * immediately across the whole app through ThemeContext.
  */
 
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AccessibilityInfo,
   Platform,
@@ -22,6 +22,7 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native';
@@ -30,6 +31,10 @@ import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useTheme } from '@/context/ThemeContext';
 import type { DisplayTheme } from '@/constants/colors';
+import {
+  getRingtoneSoundEnabled,
+  setRingtoneSoundEnabled as saveRingtoneSoundEnabled,
+} from '@/services/authStorage';
 
 // ─── Theme option definitions ─────────────────────────────────────────────────
 
@@ -247,6 +252,19 @@ export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
+  // ── Ringtone sound preference ──────────────────────────────────────────────
+  const [ringtoneSoundEnabled, setRingtoneSoundEnabledState] = useState(true);
+
+  useEffect(() => {
+    getRingtoneSoundEnabled().then(setRingtoneSoundEnabledState);
+  }, []);
+
+  const handleRingtoneToggle = useCallback((val: boolean) => {
+    setRingtoneSoundEnabledState(val);
+    saveRingtoneSoundEnabled(val).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }, []);
+
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <StatusBar
@@ -313,6 +331,40 @@ export default function SettingsScreen() {
             </Text>
           </View>
         )}
+
+        {/* ── Sound section ────────────────────────────────────────────── */}
+        <Text style={[styles.sectionLabel, { color: colors.textMuted, marginTop: 28 }]}>
+          SOUND
+        </Text>
+        <View
+          style={[styles.soundRow, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          accessible
+          accessibilityRole="none"
+        >
+          <View style={styles.soundRowLeft}>
+            <Feather
+              name="volume-2"
+              size={isHighContrast ? 20 : 16}
+              color={ringtoneSoundEnabled ? colors.primary : colors.textMuted}
+            />
+            <View style={styles.soundRowText}>
+              <Text style={[styles.soundLabel, { color: colors.text, fontSize: isHighContrast ? 16 : 14 }]}>
+                Ringtone Sound
+              </Text>
+              <Text style={[styles.soundDesc, { color: colors.textMuted, fontSize: isHighContrast ? 13 : 11 }]}>
+                Play audio during incoming and outgoing calls.
+              </Text>
+            </View>
+          </View>
+          <Switch
+            value={ringtoneSoundEnabled}
+            onValueChange={handleRingtoneToggle}
+            trackColor={{ false: colors.border, true: colors.primary + '88' }}
+            thumbColor={ringtoneSoundEnabled ? colors.primary : colors.textMuted}
+            accessibilityLabel="Ringtone Sound toggle"
+            accessibilityRole="switch"
+          />
+        </View>
 
         {/* ── Accessibility section ──────────────────────────────────────── */}
         <Text style={[styles.sectionLabel, { color: colors.textMuted, marginTop: 28 }]}>
@@ -442,6 +494,22 @@ const styles = StyleSheet.create({
   infoCardText:  { flex: 1 },
   infoCardTitle: { fontWeight: '700', marginBottom: 3 },
   infoCardBody:  { lineHeight: 18 },
+
+  // Sound section
+  soundRow: {
+    flexDirection:     'row',
+    alignItems:        'center',
+    justifyContent:    'space-between',
+    borderRadius:      14,
+    borderWidth:       1.5,
+    paddingHorizontal: 14,
+    paddingVertical:   14,
+    marginBottom:      8,
+  },
+  soundRowLeft:  { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 },
+  soundRowText:  { flex: 1, gap: 2 },
+  soundLabel:    { fontWeight: '700' },
+  soundDesc:     { lineHeight: 16 },
 
   versionNote: {
     textAlign:  'center',

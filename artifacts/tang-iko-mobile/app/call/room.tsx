@@ -76,6 +76,7 @@ type LiveKitRoom = Room;
 // Android/iOS (real @livekit/react-native exports) and liveKitComponents.web.ts
 // on Expo Web (no-op stubs) — @livekit/react-native never enters the web bundle.
 import { VideoView, AudioSession } from '@/services/liveKitComponents';
+import { useRingtone } from '@/hooks/useRingtone';
 
 const { width: SW, height: SH } = Dimensions.get('window');
 
@@ -451,6 +452,11 @@ function CallRoomScreen() {
   // time because the LiveKit participant object mutates silently without React knowing.
   const [localVideoTrack,    setLocalVideoTrack]    = useState<LKVideoTrack | null>(null);
 
+  // ── In-app outgoing ringtone ──────────────────────────────────────────────
+  // Plays from when the caller connects to LiveKit until the remote participant
+  // (interpreter) joins — signals "ringing the other person".
+  const { play: playRingtone, stop: stopRingtone } = useRingtone();
+
   // ── FIX-014: connection state ─────────────────────────────────────────────
   const [connectionState, setConnectionState] = useState<
     'connecting' | 'connected' | 'reconnecting' | 'failed'
@@ -562,6 +568,17 @@ function CallRoomScreen() {
       (camPub && !camPub.isMuted && camPub.track) ? (camPub.track as LKVideoTrack) : null
     );
   }, []);
+
+  // ── Outgoing ringtone ─────────────────────────────────────────────────────
+  // Ring while connected to LiveKit and waiting for the remote participant
+  // (interpreter) to join. Stop the moment anyone joins or call ends.
+  useEffect(() => {
+    if (connected && remoteParticipants.length === 0) {
+      void playRingtone();
+    } else {
+      void stopRingtone();
+    }
+  }, [connected, remoteParticipants.length, playRingtone, stopRingtone]);
 
   // ── DB participant poll — every 8 s once LiveKit is connected ─────────────
   // Updates the participant list shown in ParticipantListSheet and detects

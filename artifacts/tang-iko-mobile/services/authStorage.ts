@@ -21,8 +21,9 @@ import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { DisplayTheme } from '@/constants/colors';
 
-const SESSION_KEY       = 'tangiko_auth_session_v1';
-const DISPLAY_THEME_KEY = 'tangiko_display_theme_v1';
+const SESSION_KEY          = 'tangiko_auth_session_v1';
+const DISPLAY_THEME_KEY    = 'tangiko_display_theme_v1';
+const RINGTONE_ENABLED_KEY = 'tangiko_ringtone_sound_v1';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -215,6 +216,30 @@ export async function clearAuthSession(): Promise<void> {
     await adapterDelete(SESSION_KEY);
   } catch {
     // Already cleared or never set — safe to ignore
+  }
+}
+
+// ─── Ringtone sound preference ───────────────────────────────────────────────
+
+/**
+ * Returns true (default) when the in-app ringtone is enabled.
+ * Callers should silence audio output when this returns false.
+ */
+export async function getRingtoneSoundEnabled(): Promise<boolean> {
+  try {
+    const raw = await adapterGet(RINGTONE_ENABLED_KEY);
+    // Any stored value of 'false' → disabled; everything else (incl. null) → enabled
+    return raw !== 'false';
+  } catch {
+    return true; // default: ringtone on
+  }
+}
+
+export async function setRingtoneSoundEnabled(enabled: boolean): Promise<void> {
+  try {
+    await adapterSet(RINGTONE_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Non-critical — silently ignore
   }
 }
 

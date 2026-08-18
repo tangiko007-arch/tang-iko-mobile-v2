@@ -36,6 +36,7 @@ import { useAuth } from '@/context/AuthContext';
 import { getCall, markRinging, acceptCall, declineCall } from '@/services/callApi';
 import type { CallRecord } from '@/services/callApi';
 import { dismissCallNotification } from '@/services/notificationService';
+import { useRingtone } from '@/hooks/useRingtone';
 
 // ─── Stale-status guard ───────────────────────────────────────────────────────
 
@@ -62,6 +63,9 @@ export default function IncomingCallScreen() {
   const callIdRef    = useRef(callId);
   const pollRef      = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // ── In-app ringtone (plays while screen is visible) ───────────────────────
+  const { play: playRingtone, stop: stopRingtone } = useRingtone();
+
   // ── Pulse animation for avatar ring ──────────────────────────────────────
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
@@ -81,6 +85,7 @@ export default function IncomingCallScreen() {
   // "Incoming call" banners don't linger in the notification shade.
   const dismiss = useCallback(() => {
     Vibration.cancel();
+    void stopRingtone();
     if (pollRef.current) clearInterval(pollRef.current);
     if (callId) dismissCallNotification(callId).catch(() => {});
     if (router.canGoBack()) {
@@ -121,7 +126,8 @@ export default function IncomingCallScreen() {
         // Record ringing state (non-fatal if it fails)
         markRinging(callId).catch(() => {});
 
-        // Start vibration
+        // Start ringtone and vibration
+        void playRingtone();
         if (Platform.OS === 'android') {
           Vibration.vibrate(RING_PATTERN, true);
         }
@@ -147,6 +153,7 @@ export default function IncomingCallScreen() {
     return () => {
       cancelled = true;
       Vibration.cancel();
+      void stopRingtone();
       if (pollRef.current) clearInterval(pollRef.current);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -158,6 +165,7 @@ export default function IncomingCallScreen() {
     actionedRef.current = true;
     setActioning(true);
     Vibration.cancel();
+    void stopRingtone();
     if (pollRef.current) clearInterval(pollRef.current);
 
     try {
@@ -193,6 +201,7 @@ export default function IncomingCallScreen() {
     actionedRef.current = true;
     setActioning(true);
     Vibration.cancel();
+    void stopRingtone();
     if (pollRef.current) clearInterval(pollRef.current);
 
     try {
