@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tang Ikô",
     "slug": "tang-iko-mobile",
-    "version": "1.2.3",
+    "version": "1.2.4",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "tang-iko-mobile",
@@ -21,7 +21,7 @@
     "android": {
       "package": "mobiles.tangiko.com",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 24,
+      "versionCode": 25,
       "newArchEnabled": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

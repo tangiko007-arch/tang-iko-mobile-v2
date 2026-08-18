@@ -181,8 +181,8 @@ class CallRoomErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <View style={{ flex: 1, backgroundColor: '#0F172A', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
-          <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+        <View style={{ flex: 1, backgroundColor: '#0B0F17', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+          <StatusBar barStyle="light-content" backgroundColor="#0B0F17" />
           <Feather name="alert-triangle" size={44} color="#E63946" />
           <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>
             Something went wrong
@@ -1107,8 +1107,8 @@ function CallRoomScreen() {
   // These render before the call UI so LiveKit never mounts without permission.
   if (permissionStatus === 'checking') {
     return (
-      <View style={[styles.root, { backgroundColor: '#0F172A' }]}>
-        <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+      <View style={[styles.root, { backgroundColor: '#0B0F17' }]}>
+        <StatusBar barStyle="light-content" backgroundColor="#0B0F17" />
         <View style={styles.permScreen}>
           <ActivityIndicator size="large" color="#008A44" />
           <Text style={styles.permText}>Requesting permissions…</Text>
@@ -1119,8 +1119,8 @@ function CallRoomScreen() {
 
   if (permissionStatus === 'denied') {
     return (
-      <View style={[styles.root, { backgroundColor: '#0F172A' }]}>
-        <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+      <View style={[styles.root, { backgroundColor: '#0B0F17' }]}>
+        <StatusBar barStyle="light-content" backgroundColor="#0B0F17" />
         <View style={styles.permScreen}>
           <Feather name="mic-off" size={44} color="#E63946" />
           <Text style={styles.permTitle}>Permissions Required</Text>
@@ -1157,8 +1157,8 @@ function CallRoomScreen() {
   // full call tree never mounts without a real callId.
   if (!callId) {
     return (
-      <View style={{ flex: 1, backgroundColor: '#0F172A', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
-        <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+      <View style={{ flex: 1, backgroundColor: '#0B0F17', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+        <StatusBar barStyle="light-content" backgroundColor="#0B0F17" />
         <Feather name="phone-missed" size={44} color="#E63946" />
         <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>
           No call ID provided
@@ -1181,8 +1181,8 @@ function CallRoomScreen() {
   return (
     // Belt-and-suspenders: explicit backgroundColor inline in case StyleSheet
     // registration is delayed or the sheet reference is stale on first paint.
-    <View style={[styles.root, { backgroundColor: '#0F172A' }]}>
-      <StatusBar barStyle="light-content" backgroundColor="#0F172A" />
+    <View style={[styles.root, { backgroundColor: '#0B0F17' }]}>
+      <StatusBar barStyle="light-content" backgroundColor="#0B0F17" />
 
       {/* Video grid */}
       <View style={StyleSheet.absoluteFill}>
@@ -1537,7 +1537,7 @@ function CallRoomScreen() {
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0F172A' },
+  root: { flex: 1, backgroundColor: '#0B0F17' },
 
   // Tiles
   tile:           { backgroundColor: '#1E293B', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
