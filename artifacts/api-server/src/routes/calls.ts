@@ -286,8 +286,10 @@ router.post('/', requireAuth, async (req, res) => {
     // caller and at least one of the same participants. Because we hold the
     // advisory lock for this (caller, participants) pair, a concurrent
     // identical request cannot pass this check until our INSERT commits.
-    const { rows: dupeRows } = await client.query(
-      `SELECT 1 FROM calls c
+    // Phase 5: return structured 409 so the mobile client can offer
+    // "Return to Call" / "Cancel Previous Call" instead of a dead-end OK alert.
+    const { rows: dupeRows } = await client.query<{ id: string; status: string }>(
+      `SELECT c.id, c.status FROM calls c
        JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $1
        WHERE c.status IN ('calling', 'ringing', 'connected')
          AND EXISTS (
@@ -301,7 +303,9 @@ router.post('/', requireAuth, async (req, res) => {
     if (dupeRows.length > 0) {
       await client.query('ROLLBACK');
       res.status(409).json({
-        error: 'An active call with one or more of these participants already exists',
+        error:  'CALL_ALREADY_ACTIVE',
+        callId: dupeRows[0].id,
+        status: dupeRows[0].status,
       });
       return;
     }

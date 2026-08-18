@@ -1,0 +1,570 @@
+TANG CALL RECOVERY — FINAL DIAGNOSIS AND REPAIR
+NO BUILD UNTIL PHYSICAL CALL PATH IS PROVEN
+
+IMPORTANT:
+
+We have already spent multiple fixes/builds on calling.
+
+DO NOT:
+- build another APK yet
+- publish another OTA yet
+- change LiveKit versions yet
+- redesign UI
+- add mocks
+- simulate device behavior
+- declare PASS from TypeScript/API tests
+
+The current physical APK still produces TWO real failures:
+
+FAILURE A:
+Find Interpreter works.
+Tap Audio/Video Call.
+Sometimes Android shows:
+
+"Call Already Active"
+"You already have an active call with this interpreter."
+
+There is no genuine active call.
+
+FAILURE B:
+Other times call creation succeeds.
+App opens the call route.
+Screen becomes completely blank/white.
+
+We need to solve BOTH before another APK is built.
+
+==================================================
+PHASE 1 — PROVE WHICH BACKEND IS ACTUALLY RUNNING
+==================================================
+
+First confirm https://mobiles.tangiko.com is running the source that
+contains HOTFIX-005.
+
+Do NOT infer from Replit's Publish card.
+
+Using production logs and current deployed behavior, prove:
+
+1. POST /api/calls executes the 90-second stale cleanup.
+2. stale calling/ringing calls are changed to failed.
+3. duplicate check runs AFTER stale cleanup.
+4. connected calls are not auto-expired.
+
+Find the exact backend log entry from my latest physical-device call
+attempt.
+
+Report:
+
+timestamp
+HTTP status
+safe error code
+whether stale cleanup ran
+number of rows cleaned
+whether duplicate guard found another call
+blocking callId if a 409 occurred
+
+Do not expose JWT.
+
+==================================================
+PHASE 2 — FIND THE EXACT CALL BLOCKING THE DEVICE
+==================================================
+
+For the SAME caller/interpreter pair from the physical device:
+
+query:
+
+calls
+call_participants
+
+Show all rows where status is:
+
+calling
+ringing
+connected
+
+Report:
+
+masked caller
+masked interpreter
+callId
+status
+created_at
+connected_at
+ended_at
+participant statuses
+
+If "Call Already Active" is returned, identify the EXACT row causing it.
+
+Do not give me a theoretical explanation.
+
+I want:
+
+THIS callId caused the 409.
+
+==================================================
+PHASE 3 — FIX DUPLICATE CALLING PROPERLY
+==================================================
+
+If an abandoned call is still blocking:
+
+fix the actual guard.
+
+A pre-connect call is stale when:
+
+status IN ('calling','ringing')
+AND connected_at IS NULL
+AND created_at < NOW() - INTERVAL '90 seconds'
+
+It must become:
+
+status = failed
+ended_at = NOW()
+
+invited/ringing participants:
+→ left
+left_at = NOW()
+
+Then it MUST NOT block a new call.
+
+Do not delete call history.
+
+==================================================
+PHASE 4 — REMOVE THE RACE CONDITION
+==================================================
+
+HOTFIX-005 admitted the duplicate check was not transactionally safe.
+
+Fix it now.
+
+POST /api/calls must use ONE transaction:
+
+BEGIN
+
+→ acquire advisory lock for deterministic
+  caller + recipient pair
+
+→ sweep stale pre-connect calls for pair
+
+→ check genuine active call
+
+→ if genuine active exists:
+     ROLLBACK
+     return structured 409
+
+→ create call
+
+→ create participants
+
+→ create events
+
+COMMIT
+
+Two simultaneous call taps must produce:
+
+one 201
+one 409
+
+Never two active calls.
+
+==================================================
+PHASE 5 — STRUCTURED 409
+==================================================
+
+If a genuine active call exists return:
+
+{
+  "error": "CALL_ALREADY_ACTIVE",
+  "callId": "<uuid>",
+  "status": "calling|ringing|connected"
+}
+
+Mobile must not receive only a generic English message.
+
+==================================================
+PHASE 6 — MOBILE REAL ACTIVE-CALL BEHAVIOR
+==================================================
+
+When mobile receives CALL_ALREADY_ACTIVE:
+
+If callId is valid:
+
+show:
+
+"Call already in progress"
+
+with:
+
+Return to Call
+Cancel Previous Call
+
+If status is calling/ringing and caller chooses Cancel:
+
+POST /api/calls/:callId/cancel
+
+Then allow a fresh call.
+
+Do not leave user permanently trapped behind OK.
+
+==================================================
+PHASE 7 — TRACE THE WHITE SCREEN WITH REAL LOGS
+==================================================
+
+Now reproduce FAILURE B on the physical Android device.
+
+Do NOT diagnose from source inspection.
+
+Capture Android runtime logs using adb/logcat or the available EAS/device
+logging path.
+
+Search for:
+
+FATAL EXCEPTION
+ReactNativeJS
+TypeError
+ReferenceError
+LiveKit
+WebRTC
+AudioSession
+VideoView
+Camera
+Permissions
+SIGABRT
+SIGSEGV
+NoSuchMethodError
+UnsatisfiedLinkError
+IllegalStateException
+
+Return the FIRST actual exception generated when the screen goes white.
+
+This exact runtime exception is mandatory.
+
+==================================================
+PHASE 8 — ADD CALL-ROOM CHECKPOINTS
+==================================================
+
+Temporarily instrument app/call/room.tsx with safe checkpoints:
+
+CALLROOM MOUNT
+CALLROOM CALL_ID_OK
+CALLROOM GET_CALL_START
+CALLROOM GET_CALL_OK
+CALLROOM PERMISSIONS_START
+CALLROOM PERMISSIONS_OK
+CALLROOM TOKEN_START
+CALLROOM TOKEN_OK
+CALLROOM AUDIO_START
+CALLROOM AUDIO_OK
+CALLROOM ROOM_CREATED
+CALLROOM CONNECT_START
+CALLROOM CONNECT_OK
+CALLROOM MIC_OK
+CALLROOM CAMERA_OK
+CALLROOM RENDER_OK
+
+Never log:
+
+JWT
+LiveKit token
+FCM token
+phone
+secrets
+
+During the physical test identify the LAST checkpoint reached.
+
+==================================================
+PHASE 9 — CALL ROOM MUST RENDER BEFORE LIVEKIT
+==================================================
+
+The moment /call/room mounts it must show a DARK screen.
+
+Before any network/native initialization finishes show:
+
+Starting video call…
+or
+Starting audio call…
+
+and:
+
+Cancel Call
+
+There must be NO code path that renders:
+
+null
+empty root
+white screen
+transparent container
+
+LiveKit success must NOT be required just to render the call UI.
+
+==================================================
+PHASE 10 — ERROR STATE
+==================================================
+
+If any initialization operation fails:
+
+getCall
+permission
+token
+AudioSession
+Room.connect
+microphone
+camera
+
+render:
+
+Unable to start call
+
+[Try Again]
+[Go Back]
+
+Never a blank screen.
+
+Also write the safe failing phase to logs.
+
+==================================================
+PHASE 11 — VERIFY CALL DETAIL
+==================================================
+
+Using the EXACT callId created by my physical-device test:
+
+GET /api/calls/:callId
+
+with caller auth.
+
+Expected 200.
+
+Compare the response shape field-by-field with what room.tsx reads.
+
+Do not merely say endpoint exists.
+
+==================================================
+PHASE 12 — VERIFY TOKEN USING SAME CALL
+==================================================
+
+For exact same callId:
+
+POST /api/calls/token
+
+Caller:
+200
+
+Return fields expected by JS:
+
+token
+wsUrl
+roomName
+
+Do not print token.
+
+Confirm:
+
+roomName = tangiko-call-<same-callId>
+
+==================================================
+PHASE 13 — VERIFY INSTALLED NATIVE API COMPATIBILITY
+==================================================
+
+APK under test:
+
+version 1.2.4
+versionCode 25
+
+Inspect the EAS build manifest/package lock used to produce THIS APK.
+
+Report exact native versions:
+
+@livekit/react-native
+@livekit/react-native-webrtc
+livekit-client
+react-native-reanimated
+react-native-worklets
+React Native
+Expo
+
+Then compare every native method called by room.tsx:
+
+AudioSession.configureAudio
+AudioSession.startAudioSession
+AudioSession.stopAudioSession
+getAudioOutputs
+selectAudioOutput
+VideoView
+
+Confirm each method exists in the actual native version baked into
+versionCode 25.
+
+TypeScript is NOT proof.
+
+==================================================
+PHASE 14 — AUDIO VS VIDEO ISOLATION
+==================================================
+
+Use a fresh pair after cleaning stale state.
+
+Test AUDIO first.
+
+If audio room renders:
+record exact last checkpoint.
+
+Then Video.
+
+If only video fails:
+investigate camera/VideoView.
+
+If both fail:
+investigate common call-room/LiveKit/audio code.
+
+==================================================
+PHASE 15 — DO NOT TOUCH FCM YET
+==================================================
+
+Do not expand this diagnosis to interpreter ringing until PHONE A can
+successfully:
+
+create call
+→ open call room
+→ render visibly
+→ connect to LiveKit
+
+FCM comes after caller-side stability.
+
+==================================================
+PHASE 16 — FIX ONLY WHAT LOGS PROVE
+==================================================
+
+Once the exact Android exception / render failure is identified:
+
+make the smallest correction.
+
+Do NOT broadly rewrite room.tsx unless the evidence proves it necessary.
+
+==================================================
+PHASE 17 — LOCAL/API VERIFICATION BEFORE DELIVERY
+==================================================
+
+Before publishing anything:
+
+Backend TypeScript:
+0 errors
+
+Mobile TypeScript:
+0 errors
+
+Agent TypeScript:
+0 errors
+
+Expo Doctor:
+report result
+
+Then run controlled API test:
+
+fresh A → B video call
+
+POST /api/calls
+→ 201
+
+immediate duplicate:
+→ 409
+
+cancel original
+
+new call:
+→ 201
+
+Wait >90 seconds on abandoned pre-connect test:
+
+new call afterward:
+→ 201
+
+==================================================
+PHASE 18 — DEPLOYMENT DECISION
+==================================================
+
+DO NOT BUILD AN APK AUTOMATICALLY.
+
+If final fix is backend only:
+→ backend republish
+
+If JS only:
+→ EAS OTA
+
+If native package/configuration changes:
+→ THEN and only then build new APK.
+
+We will not spend another build credit without proof that native code
+changed.
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+## TANG CALL RECOVERY RESULT
+
+### Status
+ROOT CAUSE FOUND / FIXED / BLOCKED
+
+### Physical Test Timestamp
+
+### Production POST /api/calls Result
+
+### Exact Blocking callId
+
+### Why It Was Considered Active
+
+### Stale Cleanup Actually Executed
+YES/NO
+
+### Transaction / Advisory Lock
+PASS/FAIL
+
+### Duplicate Race Test
+
+### Fresh Call After Cancel
+
+### Android White Screen Exception
+EXACT exception summary
+
+### Last CALLROOM Checkpoint
+
+### callId Received by room.tsx
+
+### GET Call Result
+
+### LiveKit Token Result
+
+### Native LiveKit Versions
+
+### Native API Mismatch Found
+YES/NO
+
+### Audio Failure Stage
+
+### Video Failure Stage
+
+### Exact Root Cause 1 — False Active Call
+
+### Exact Root Cause 2 — White Screen
+
+### Files Changed
+
+### Backend TypeScript
+
+### Mobile TypeScript
+
+### Agent TypeScript
+
+### Expo Doctor
+
+### Backend Republish Needed
+YES/NO
+
+### OTA Needed
+YES/NO
+
+### NEW APK Needed
+YES/NO
+
+DO NOT BUILD UNTIL THIS FIELD IS DETERMINED FROM THE ACTUAL ROOT CAUSE.
+
+STOP.

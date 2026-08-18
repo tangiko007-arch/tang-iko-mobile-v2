@@ -74,4 +74,38 @@ app.listen(port, (err) => {
     .catch((err) =>
       logger.warn({ err }, "[startup] is_admin DEFAULT migration skipped (non-fatal)")
     );
+
+  // ── Global stale pre-connect sweep ────────────────────────────────────────
+  // The per-caller sweep in POST /api/calls only runs when the SAME caller
+  // makes a new call attempt. Calls abandoned by users who never retry (crash,
+  // app kill, network drop) accumulate indefinitely and block future calls.
+  // This global sweep runs once at startup and every 5 minutes thereafter,
+  // clearing any pre-connect call older than 90 s regardless of who created it.
+  async function sweepStaleCalls() {
+    try {
+      const { rows: stale } = await pool.query<{ id: string }>(
+        `UPDATE calls SET status = 'failed', ended_at = NOW()
+         WHERE status IN ('calling', 'ringing')
+           AND connected_at IS NULL
+           AND created_at < NOW() - INTERVAL '90 seconds'
+         RETURNING id`
+      );
+      if (stale.length > 0) {
+        const ids = stale.map((r: { id: string }) => r.id);
+        await pool.query(
+          `UPDATE call_participants
+           SET participant_status = 'left', left_at = NOW()
+           WHERE call_id = ANY($1::uuid[])
+             AND participant_status NOT IN ('left', 'removed')`,
+          [ids]
+        );
+        logger.info({ count: stale.length, ids }, "[stale-sweep] Swept stale pre-connect calls → failed");
+      }
+    } catch (err) {
+      logger.warn({ err }, "[stale-sweep] Error (non-fatal)");
+    }
+  }
+
+  sweepStaleCalls(); // once at startup
+  setInterval(sweepStaleCalls, 5 * 60 * 1000); // then every 5 minutes
 });

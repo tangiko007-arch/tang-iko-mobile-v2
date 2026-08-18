@@ -83,6 +83,23 @@ export interface CallHistoryItem {
   participants:    CallParticipant[];
 }
 
+// ─── Structured 409 error ─────────────────────────────────────────────────────
+//
+// Thrown by createCall() when the backend returns CALL_ALREADY_ACTIVE.
+// Carries the blocking callId and its current status so the caller can offer
+// "Return to Call" / "Cancel Previous Call" instead of a dead-end OK alert.
+
+export class CallActiveError extends Error {
+  public readonly callId: string;
+  public readonly callStatus: string;
+  constructor(callId: string, callStatus: string) {
+    super('CALL_ALREADY_ACTIVE');
+    this.name      = 'CallActiveError';
+    this.callId    = callId;
+    this.callStatus = callStatus;
+  }
+}
+
 // ─── Internal helper ──────────────────────────────────────────────────────────
 
 async function throwOnError(res: Response, context: string): Promise<void> {
@@ -108,6 +125,20 @@ export async function createCall(
     headers: { 'Content-Type': 'application/json' },
     body:    JSON.stringify({ callType, participantIds }),
   });
+
+  // Phase 5/6: structured 409 — surface blocking call so the UI can offer
+  // "Return to Call" or "Cancel Previous Call" instead of a generic message.
+  if (res.status === 409) {
+    const body = await res.json().catch(() => ({})) as {
+      error?: string; callId?: string; status?: string;
+    };
+    if (body.error === 'CALL_ALREADY_ACTIVE' && body.callId) {
+      throw new CallActiveError(body.callId, body.status ?? 'calling');
+    }
+    // Legacy / unexpected 409 shape — fall through to generic error
+    throw new Error(body.error ?? 'createCall failed (HTTP 409)');
+  }
+
   await throwOnError(res, 'createCall');
   const data = await res.json() as { call: CallRecord };
   return data.call;

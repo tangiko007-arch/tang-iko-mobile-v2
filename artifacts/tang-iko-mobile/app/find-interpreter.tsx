@@ -28,11 +28,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 
 import { useColors } from '@/hooks/useColors';
 import { getImmediateInterpreters, ImmediateInterpreter } from '@/services/interpreterApi';
-import { createCall } from '@/services/callApi';
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-type CallType = 'audio' | 'video';
+import { createCall, cancelCall, CallActiveError, CallType } from '@/services/callApi';
 
 // ─── Avatar helper ────────────────────────────────────────────────────────────
 
@@ -230,22 +226,47 @@ export default function FindInterpreterScreen() {
 
     try {
       const call = await createCall(type, [interpreter.id]);
-      // Navigate to the call room using the REAL callId from the backend.
-      // Do NOT navigate before this succeeds.
+      // Navigate to the call room with the REAL callId from the backend.
+      // Pass callType so the room screen can show "Starting audio/video call…"
+      // immediately (Phase 9), before getCall() resolves from the server.
       router.push({
         pathname: '/call/room',
-        params:   { callId: call.id },
+        params:   { callId: call.id, callType: type },
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unknown error';
-
-      if (msg.toLowerCase().includes('409') || msg.toLowerCase().includes('active call')) {
+      if (err instanceof CallActiveError) {
+        // Phase 6: structured 409 — offer to return to the blocking call or cancel it.
+        const activeCallId = err.callId;
         Alert.alert(
-          'Call Already Active',
-          'You already have an active call with this interpreter. Please end it before starting a new one.',
-          [{ text: 'OK' }],
+          'Call already in progress',
+          'You have an active call. Would you like to return to it, or cancel it and start a new one?',
+          [
+            {
+              text: 'Return to Call',
+              onPress: () =>
+                router.push({
+                  pathname: '/call/room',
+                  params:   { callId: activeCallId, callType: type },
+                }),
+            },
+            {
+              text: 'Cancel Previous Call',
+              style: 'destructive',
+              onPress: async () => {
+                try {
+                  await cancelCall(activeCallId);
+                  // Retry — the blocking call is now cancelled
+                  await handleCall(interpreter, type);
+                } catch {
+                  Alert.alert('Error', 'Could not cancel the previous call. Please try again.');
+                }
+              },
+            },
+            { text: 'Dismiss', style: 'cancel' },
+          ],
         );
       } else {
+        const msg = err instanceof Error ? err.message : 'Unknown error';
         Alert.alert(
           'Could Not Start Call',
           msg || 'An error occurred starting the call. Please try again.',

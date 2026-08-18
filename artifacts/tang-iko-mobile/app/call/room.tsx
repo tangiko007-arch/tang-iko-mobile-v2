@@ -397,10 +397,15 @@ function CallRoomScreen() {
   const params = useLocalSearchParams<{
     callId:          string;
     participantName: string;
+    callType:        string;
   }>();
 
   const callId          = params.callId ?? '';
   const participantName = params.participantName ?? session?.user.fullName ?? 'You';
+  // callType from navigation params — set by find-interpreter.tsx at call creation.
+  // Used for the Phase 9 "Starting call…" overlay BEFORE getCall() resolves,
+  // so the screen is never blank/white during the init sequence.
+  const callTypeParam   = (params.callType === 'video' ? 'video' : 'audio') as 'audio' | 'video';
 
   const topPad    = Platform.OS === 'web' ? 24 : safeInsets.top;
   const bottomPad = Platform.OS === 'web' ? 16 : safeInsets.bottom;
@@ -471,6 +476,11 @@ function CallRoomScreen() {
   const [permissionStatus, setPermissionStatus] = useState<'checking' | 'granted' | 'denied'>(
     (Platform.OS !== 'android' || !isLiveKitAvailable()) ? 'granted' : 'checking'
   );
+
+  // ── Phase 10: per-step init error — persistent error screen ───────────────
+  // Replaces transient Alerts so a crash during the init sequence always leaves
+  // the screen in a renderable state with "Try Again" / "Go Back" options.
+  const [initError, setInitError] = useState<{ phase: string; message: string } | null>(null);
 
   // ── FIX-014 refs ──────────────────────────────────────────────────────────
   /** Prevents duplicate room.connect() if effect fires while connecting. */
@@ -620,6 +630,9 @@ function CallRoomScreen() {
 
   // ── Connect / mock connection ──
   useEffect(() => {
+    // ── Phase 8: CALLROOM MOUNT checkpoint ────────────────────────────────
+    console.log('[CALLROOM] MOUNT callId=' + (callId || '(none)') + ' perm=' + permissionStatus);
+
     // ── HOTFIX-005: wait for Android permission gate ───────────────────────
     // Do NOT create a Room or call AudioSession.configureAudio() until
     // permissions are confirmed. On non-Android this is pre-set to 'granted'.
@@ -637,6 +650,7 @@ function CallRoomScreen() {
       );
       return;
     }
+    console.log('[CALLROOM] CALL_ID_OK');
 
     // ── FIX-014: duplicate-connection guard ────────────────────────────────
     // Prevents re-renders or navigation quirks from calling room.connect() twice.
@@ -661,6 +675,7 @@ function CallRoomScreen() {
         // ── NATIVE BUILD: real LiveKit connection ────────────────────────────
 
         // 1. Fetch call detail from DB to get callType and host status
+        console.log('[CALLROOM] GET_CALL_START');
         const callData = await getCall(callId);
         if (cancelled) return;
 
@@ -671,25 +686,25 @@ function CallRoomScreen() {
         setIsHost(isCallHost);
         setHostUserId(callData.createdBy);
         setDbParticipants(callData.participants ?? []);
+        console.log('[CALLROOM] GET_CALL_OK callType=' + resolvedCallType + ' status=' + callData.status);
 
         // 2. Request device permissions
+        console.log('[CALLROOM] PERMISSIONS_START');
         let audioOnly = false;
         try {
           const permResult = await requestCallPermissions(resolvedCallType);
           audioOnly = permResult.audioOnly;
         } catch {
           if (!cancelled) {
-            Alert.alert(
-              'Microphone Required',
-              'Microphone access is required for calls. Please enable it in Settings.',
-              [{ text: 'Leave', onPress: () => router.back() }]
-            );
+            setInitError({ phase: 'permissions', message: 'Microphone access is required for calls. Please enable it in Settings and try again.' });
           }
           return;
         }
         if (cancelled) return;
+        console.log('[CALLROOM] PERMISSIONS_OK audioOnly=' + audioOnly);
 
         // 3. Fetch LiveKit token (authenticated, participant-verified)
+        console.log('[CALLROOM] TOKEN_START');
         const { token, wsUrl } = await fetchCallToken(callId);
         if (cancelled) return;
 
@@ -700,7 +715,7 @@ function CallRoomScreen() {
         }
         // HOTFIX-006: log prefix only (never log full token or wsUrl)
         console.log(
-          '[room] Token OK — wsUrl prefix:', wsUrl.slice(0, 40),
+          '[CALLROOM] TOKEN_OK — wsUrl prefix:', wsUrl.slice(0, 40),
           '| token length:', token.length
         );
 
@@ -718,6 +733,7 @@ function CallRoomScreen() {
           },
         });
         roomRef.current = room;
+        console.log('[CALLROOM] ROOM_CREATED');
 
         // 5. Attach room event listeners
         room
@@ -735,14 +751,14 @@ function CallRoomScreen() {
           // ── FIX-014: reconnection lifecycle ──────────────────────────────
           .on(RoomEvent.Reconnecting, () => {
             if (!cancelled) {
-              console.log('[room] LiveKit reconnecting…');
+              console.log('[CALLROOM] RECONNECTING');
               setConnectionState('reconnecting');
               // Do NOT setConnected(false) — keep DB poll and captions alive
             }
           })
           .on(RoomEvent.Reconnected, () => {
             if (!cancelled) {
-              console.log('[room] LiveKit reconnected');
+              console.log('[CALLROOM] RECONNECTED');
               setConnectionState('connected');
               syncRemoteParticipants();
             }
@@ -753,7 +769,7 @@ function CallRoomScreen() {
           // is driven by the other handlers (Reconnecting, Reconnected, Disconnected).
           .on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
             if (!cancelled) {
-              console.log('[room] ConnectionStateChanged →', state);
+              console.log('[CALLROOM] ConnectionStateChanged →', state);
             }
           })
           .on(RoomEvent.Disconnected, (_reason) => {
@@ -762,7 +778,7 @@ function CallRoomScreen() {
               return;
             }
             // Unexpected permanent disconnect (network totally lost beyond reconnect window)
-            console.warn('[room] LiveKit permanently disconnected. Reason:', _reason);
+            console.warn('[CALLROOM] DISCONNECTED_UNEXPECTED reason=' + _reason);
             setConnectionState('failed');
             // FIX-015: if we were never connected (pre-connect failure) → fail the call;
             // if we had a live session and then lost it → leave so others can continue.
@@ -784,6 +800,7 @@ function CallRoomScreen() {
         // 6. Configure audio session with call-type-aware defaults (FIX-014)
         //    Android: earpiece-first for audio calls; speaker-first for video
         //    iOS: respected via defaultOutput field
+        console.log('[CALLROOM] AUDIO_SESSION_START');
         await AudioSession.configureAudio({
           android: {
             preferredOutputList: resolvedCallType === 'audio'
@@ -801,6 +818,7 @@ function CallRoomScreen() {
           ios: { defaultOutput: resolvedCallType === 'audio' ? 'earpiece' : 'speaker' },
         });
         await AudioSession.startAudioSession();
+        console.log('[CALLROOM] AUDIO_SESSION_OK');
 
         // 7. Connect to LiveKit — 10 s hard timeout
         // room.connect() can hang indefinitely if the LiveKit server is
@@ -808,7 +826,7 @@ function CallRoomScreen() {
         // rejected silently. Racing against a 10 s timer surfaces the
         // failure as a clear user-facing error rather than a black screen.
         setConnectionState('connecting');
-        console.log('[room] Attempting room.connect()…');
+        console.log('[CALLROOM] CONNECT_START');
         await Promise.race<void>([
           room.connect(wsUrl, token, { autoSubscribe: true }),
           new Promise<never>((_, reject) =>
@@ -819,12 +837,15 @@ function CallRoomScreen() {
           ),
         ]);
         if (cancelled) { room.disconnect(); return; }
+        console.log('[CALLROOM] CONNECT_OK');
 
         // 8. Publish local media tracks
         if (resolvedCallType === 'video' && !audioOnly) {
           await room.localParticipant.enableCameraAndMicrophone();
+          console.log('[CALLROOM] CAMERA_OK');
         } else {
           await room.localParticipant.setMicrophoneEnabled(true);
+          console.log('[CALLROOM] MIC_OK');
         }
         if (cancelled) { room.disconnect(); return; }
 
@@ -835,6 +856,7 @@ function CallRoomScreen() {
         setConnected(true);
         everConnectedRef.current = true; // FIX-015: we reached LiveKit connected
         syncRemoteParticipants();
+        console.log('[CALLROOM] CONNECTED');
 
         // 10. Fetch available audio outputs and apply call-type default (FIX-014)
         try {
@@ -854,7 +876,9 @@ function CallRoomScreen() {
 
       } catch (err) {
         if (!cancelled) {
-          console.error('[room] Connection error:', err);
+          const errMsg = err instanceof Error ? err.message : String(err);
+          // Phase 8: INIT_FAILED checkpoint — exact message visible in Metro / logcat
+          console.error('[CALLROOM] INIT_FAILED phase=connect —', errMsg);
           setConnectionState('failed');
 
           // Mark the call as failed on the server so it doesn't stay stuck
@@ -865,15 +889,20 @@ function CallRoomScreen() {
             );
           }
 
-          const errMsg = err instanceof Error ? err.message : String(err);
-          const isTimeout = errMsg.toLowerCase().includes('timed out');
-          Alert.alert(
-            'Call Connection Failed',
-            isTimeout
-              ? 'The call connection timed out. Please check your network and try again.'
-              : 'Could not connect to the call. Please check your network or try again.',
-            [{ text: 'Go Back', onPress: () => router.back() }]
-          );
+          // Phase 10: persistent error screen for pre-connect failures.
+          // If we were already in an active call, fall back to Alert (less disruptive).
+          if (!everConnectedRef.current) {
+            setInitError({ phase: 'connect', message: errMsg });
+          } else {
+            const isTimeout = errMsg.toLowerCase().includes('timed out');
+            Alert.alert(
+              'Call Connection Failed',
+              isTimeout
+                ? 'The call connection timed out. Please check your network and try again.'
+                : 'Could not connect to the call. Please check your network or try again.',
+              [{ text: 'Go Back', onPress: () => router.back() }]
+            );
+          }
         }
       }
     })();
@@ -1178,6 +1207,46 @@ function CallRoomScreen() {
     );
   }
 
+  // ── Phase 10: persistent error screen ──────────────────────────────────────
+  // Replaces transient Alerts so a crash during init never leaves a blank screen.
+  if (initError) {
+    return (
+      <View style={{ flex: 1, backgroundColor: '#0B0F17', alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+        <StatusBar barStyle="light-content" backgroundColor="#0B0F17" />
+        <Feather name="alert-triangle" size={44} color="#E63946" />
+        <Text style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '700', marginTop: 16, textAlign: 'center' }}>
+          Unable to start call
+        </Text>
+        <Text style={{ color: '#94A3B8', fontSize: 14, marginTop: 8, textAlign: 'center', lineHeight: 21 }}>
+          {initError.message}
+        </Text>
+        <Pressable
+          onPress={() => {
+            // Reset init state so the connect effect can re-run
+            setInitError(null);
+            setConnectionState('connecting');
+            isConnectingRef.current = false;
+            roomRef.current = null;
+          }}
+          style={{ marginTop: 24, backgroundColor: '#008A44', borderRadius: 12, paddingHorizontal: 28, paddingVertical: 13, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Try again"
+        >
+          <Feather name="refresh-cw" size={16} color="#FFFFFF" />
+          <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '700' }}>Try Again</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => router.back()}
+          style={{ marginTop: 12, paddingVertical: 13 }}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <Text style={{ color: '#94A3B8', fontSize: 15 }}>Go Back</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
     // Belt-and-suspenders: explicit backgroundColor inline in case StyleSheet
     // registration is delayed or the sheet reference is stale on first paint.
@@ -1188,6 +1257,33 @@ function CallRoomScreen() {
       <View style={StyleSheet.absoluteFill}>
         <ParticipantGrid participants={displayParticipants} />
       </View>
+
+      {/* Phase 9: Pre-connect overlay ───────────────────────────────────────  */}
+      {/* Opaque dark screen during init (getCall → token → AudioSession →     */}
+      {/* room.connect). Never blank/white. Disappears on LiveKit 'connected'.  */}
+      {connectionState === 'connecting' && (
+        <View
+          style={{ ...StyleSheet.absoluteFillObject, backgroundColor: '#0B0F17', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}
+          accessibilityLiveRegion="polite"
+        >
+          <ActivityIndicator size="large" color="#008A44" />
+          <Text style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '700', marginTop: 20, textAlign: 'center' }}>
+            {callTypeParam === 'video' ? 'Starting video call…' : 'Starting audio call…'}
+          </Text>
+          <Text style={{ color: '#64748B', fontSize: 13, marginTop: 6 }}>
+            Connecting to call server…
+          </Text>
+          <Pressable
+            onPress={() => router.back()}
+            style={{ marginTop: 36, backgroundColor: '#1E293B', borderRadius: 12, paddingHorizontal: 28, paddingVertical: 13, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel call"
+          >
+            <Feather name="phone-off" size={18} color="#E63946" />
+            <Text style={{ color: '#E63946', fontSize: 15, fontWeight: '600' }}>Cancel Call</Text>
+          </Pressable>
+        </View>
+      )}
 
       {/* Draggable PiP (self-view) */}
       <PipSelfView
