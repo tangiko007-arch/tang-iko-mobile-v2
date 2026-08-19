@@ -1,0 +1,865 @@
+TANG IKÔ — PREPARE COMPLETE LOCAL ANDROID STUDIO EXPORT
+
+OBJECTIVE
+
+Prepare the current Tang Ikô React Native / Expo MOBILE project so I can
+download it from Replit, move it to my local computer, open it in Android
+Studio, use Gemini there, run it on physical Android devices, debug
+LiveKit/video calls with Logcat, and build APKs locally.
+
+IMPORTANT:
+
+DO NOT MOVE THE BACKEND.
+DO NOT MOVE THE DATABASE.
+DO NOT EXPORT BACKEND SECRETS.
+DO NOT CHANGE THE CURRENT MOBILE ARCHITECTURE.
+DO NOT UPGRADE OR DOWNGRADE PACKAGES.
+
+The backend must remain on Replit:
+
+https://mobiles.tangiko.com
+
+The Replit PostgreSQL database remains on Replit.
+
+The transcription agent remains on Replit.
+
+The mobile app must continue calling the existing production API.
+
+==================================================
+PART 1 — IDENTIFY THE MOBILE PROJECT
+==================================================
+
+The current mobile project is:
+
+artifacts/tang-iko-mobile
+
+Confirm this is the COMPLETE React Native / Expo Android project.
+
+Report the current:
+
+app version
+versionCode
+runtimeVersion
+Android package/applicationId
+Expo SDK version
+React Native version
+
+Do not modify them.
+
+==================================================
+PART 2 — FILES THAT MUST BE EXPORTED
+==================================================
+
+Prepare the entire mobile source project.
+
+Include all required source folders such as:
+
+app/
+components/
+services/
+context/
+hooks/
+types/
+data/
+assets/
+constants/
+utils/
+
+Include any other source folder actually referenced by the mobile app.
+
+Also include:
+
+package.json
+pnpm-lock.yaml or the relevant lockfile required to reproduce package versions
+pnpm-workspace.yaml if the mobile package depends on workspace resolution
+tsconfig.json
+babel.config.js / babel.config.ts if present
+metro.config.js / metro.config.ts if present
+app.json
+app.config.js / app.config.ts if present
+eas.json
+expo-env.d.ts if present
+eslint config if required
+prettier config if required
+
+Include all mobile asset files:
+
+icons
+splash images
+fonts
+ringtone/audio assets
+notification assets
+images
+adaptive icon assets
+
+Do NOT omit files referenced from app.json.
+
+==================================================
+PART 3 — FIREBASE AND ANDROID CONFIG
+==================================================
+
+Include the Android Firebase client configuration required by the mobile app:
+
+google-services.json
+
+Confirm this is the Android CLIENT configuration only.
+
+Do NOT include any Firebase Admin private key or backend service account key.
+
+Also preserve the existing Expo/Android configuration for:
+
+CAMERA
+RECORD_AUDIO
+INTERNET
+MODIFY_AUDIO_SETTINGS
+BLUETOOTH
+BLUETOOTH_CONNECT
+BLUETOOTH_SCAN
+notification permissions
+
+==================================================
+PART 4 — LIVEKIT FILES
+==================================================
+
+Make sure the export includes the COMPLETE current LiveKit implementation:
+
+services/liveKitClient.ts
+services/liveKitGlobals.ts
+services/liveKitGlobals.native.ts
+services/liveKitGlobals.web.ts
+services/liveKitComponents.ts
+services/liveKitComponents.native.ts
+services/liveKitComponents.web.ts
+
+and all call-related screens/components, including:
+
+app/call/room.tsx
+app/incoming-call.tsx
+app/find-interpreter.tsx
+
+and any:
+
+ParticipantGrid
+ParticipantListSheet
+ContactPickerModal
+LiveCaptionsOverlay
+
+components used by the call room.
+
+Do not omit platform-specific .native.ts or .web.ts files.
+
+==================================================
+PART 5 — EXPO UPDATES
+==================================================
+
+Include all current expo-updates configuration.
+
+Verify app.json contains the current:
+
+updates.url
+runtimeVersion
+
+Verify eas.json contains the current:
+
+preview channel
+
+Do NOT remove expo-updates.
+
+==================================================
+PART 6 — CURRENT NATIVE PACKAGE VERSIONS
+==================================================
+
+Report the EXACT currently installed versions from package.json + lockfile for:
+
+expo
+react
+react-native
+expo-router
+expo-updates
+expo-notifications
+expo-image-picker
+expo-image-manipulator
+expo-secure-store
+@livekit/react-native
+@livekit/react-native-webrtc
+livekit-client
+react-native-reanimated
+react-native-worklets
+react-native-gesture-handler
+react-native-screens
+react-native-safe-area-context
+
+Do NOT alter these versions.
+
+The local project must reproduce the same dependency set as Replit/EAS.
+
+==================================================
+PART 7 — CURRENT EXPO PLUGINS
+==================================================
+
+Inspect app.json/app.config.
+
+Report every configured Expo plugin.
+
+Make sure all required plugins remain in the exported project.
+
+Specifically verify LiveKit's Expo plugin if currently configured.
+
+Do not remove config plugins.
+
+==================================================
+PART 8 — MOBILE ENVIRONMENT VARIABLES
+==================================================
+
+Identify every environment variable used by tang-iko-mobile.
+
+Examples may include:
+
+EXPO_PUBLIC_DOMAIN
+
+Verify the production value currently resolves to:
+
+https://mobiles.tangiko.com
+
+Create:
+
+.env.example
+
+containing ONLY the names of mobile-safe variables.
+
+Example:
+
+EXPO_PUBLIC_DOMAIN=https://mobiles.tangiko.com
+
+Do NOT export backend secrets.
+
+==================================================
+PART 9 — SECRET AUDIT
+==================================================
+
+Search the entire mobile project for:
+
+JWT_SECRET
+DATABASE_URL
+TWILIO_AUTH_TOKEN
+LIVEKIT_API_SECRET
+LIVEKIT_SECRET
+Firebase Admin private key
+PRIVATE_KEY
+storage service credentials
+Replit database credentials
+OpenAI/Replit AI server keys
+
+These must NOT be included in the local mobile export.
+
+Do not delete public client configuration legitimately required by
+Firebase Android.
+
+Return a secret audit result:
+
+SAFE / UNSAFE
+
+If unsafe:
+
+remove the secret from mobile source before packaging and report exactly
+what was removed.
+
+Do NOT modify backend secrets.
+
+==================================================
+PART 10 — BACKEND URL
+==================================================
+
+Verify all mobile API calls ultimately use:
+
+https://mobiles.tangiko.com/api
+
+through the existing API client architecture.
+
+Do not change the app to localhost.
+
+Local Android Studio development must still use the Replit production
+backend unless I later choose a dev backend.
+
+==================================================
+PART 11 — DO NOT EXPORT BACKEND
+==================================================
+
+Do NOT include these inside the Android Studio mobile ZIP:
+
+artifacts/api-server
+Replit PostgreSQL files/backups
+transcription-agent
+backend .env
+Replit Secrets
+database credentials
+Firebase Admin credentials
+LiveKit API secret
+
+I only need the MOBILE project locally.
+
+However, create a short document listing the remote services used:
+
+Backend:
+https://mobiles.tangiko.com
+
+Database:
+Replit PostgreSQL — remote
+
+LiveKit:
+remote cloud configuration through backend tokens
+
+FCM:
+Firebase Android client + Replit backend notification service
+
+Object Storage:
+remote through backend
+
+==================================================
+PART 12 — NODE_MODULES / BUILD FILES
+==================================================
+
+DO NOT include:
+
+node_modules/
+.expo/
+.gradle/
+android/.gradle/
+android/app/build/
+build/
+dist/
+coverage/
+temporary caches
+old APKs
+old AABs
+
+I want clean reproducible source.
+
+==================================================
+PART 13 — ANDROID DIRECTORY DECISION
+==================================================
+
+Determine whether the current project already has a committed:
+
+android/
+
+directory.
+
+IF android/ already exists and contains intentional native changes not
+fully reproducible through Expo Prebuild:
+
+INCLUDE android/.
+
+Report why it must be preserved.
+
+IF android/ is generated and everything is reproducible from app.json +
+Expo config plugins:
+
+do not require it in the clean export.
+
+Document that locally I should generate it using:
+
+npx expo prebuild --platform android
+
+IMPORTANT:
+
+Do not delete an intentional native Android directory merely to make the
+ZIP smaller.
+
+First determine whether it contains custom/manual call, notification,
+ringtone, LiveKit or icon work.
+
+==================================================
+PART 14 — LOCAL SETUP DOCUMENT
+==================================================
+
+Create:
+
+LOCAL_ANDROID_SETUP.md
+
+This file must give exact instructions for THIS Tang Ikô project.
+
+Include:
+
+1. Install Node.js
+2. Install pnpm
+3. Install JDK
+4. Install Android Studio
+5. Install Android SDK
+6. Install required NDK
+7. Clone/unzip Tang Ikô mobile source
+8. Install dependencies
+9. Validate project
+10. Generate Android native project if needed
+11. Open Android project in Android Studio
+12. Connect physical device
+13. Run app
+14. View Logcat
+15. Build APK
+
+==================================================
+PART 15 — EXACT REQUIRED TOOL VERSIONS
+==================================================
+
+Determine and document the current requirements from the project/build.
+
+Report exact or recommended:
+
+Node version
+pnpm version
+JDK version
+Android compileSdk
+Android targetSdk
+Android minSdk
+Android buildTools
+NDK version
+Kotlin version if relevant
+
+Use the versions currently proven by the latest EAS build where possible.
+
+Do NOT guess.
+
+==================================================
+PART 16 — LOCAL INSTALL COMMAND
+==================================================
+
+Document the exact install command.
+
+Preferred:
+
+pnpm install --frozen-lockfile
+
+if current lockfile/workspace supports it.
+
+If the project requires install from monorepo root instead of the mobile
+folder, document that clearly.
+
+This is important.
+
+Determine whether:
+
+artifacts/tang-iko-mobile
+
+can be installed independently.
+
+If it cannot:
+
+include the minimum workspace files necessary to reproduce it locally.
+
+Do NOT leave me with a ZIP that cannot run `pnpm install`.
+
+==================================================
+PART 17 — VALIDATION COMMANDS
+==================================================
+
+Document:
+
+npx tsc --noEmit
+
+and:
+
+npx expo-doctor
+
+and current expected results.
+
+==================================================
+PART 18 — GENERATE ANDROID PROJECT
+==================================================
+
+If using Expo Prebuild, document:
+
+npx expo prebuild --platform android
+
+If a clean native regeneration is required:
+
+npx expo prebuild --clean --platform android
+
+but clearly warn that --clean regenerates native files.
+
+Do not tell me to run --clean if custom native modifications exist.
+
+==================================================
+PART 19 — RUN DIRECTLY ON ANDROID PHONE
+==================================================
+
+Document the preferred development command:
+
+npx expo run:android
+
+Explain:
+
+- connect Android phone by USB
+- enable Developer Options
+- enable USB Debugging
+- approve computer authorization
+- verify with adb devices
+
+This should compile and install the app locally.
+
+==================================================
+PART 20 — ANDROID STUDIO
+==================================================
+
+Explain exactly what folder I should open in Android Studio.
+
+If Prebuild generates:
+
+android/
+
+then open:
+
+tang-iko-mobile/android
+
+in Android Studio.
+
+Document how to let Gradle sync.
+
+==================================================
+PART 21 — GEMINI
+==================================================
+
+Document that once the Android project is open in Android Studio, I can
+use Gemini for code navigation/debugging.
+
+But make clear:
+
+React Native/Expo source is primarily edited in:
+
+app/
+components/
+services/
+context/
+
+not only generated Java/Kotlin files.
+
+Generated Android files should only be edited when a native issue
+actually requires it.
+
+==================================================
+PART 22 — LOGCAT
+==================================================
+
+Create a section in LOCAL_ANDROID_SETUP.md called:
+
+DEBUGGING VIDEO CALLS
+
+Explain how to open:
+
+Android Studio → Logcat
+
+Recommended filters:
+
+package:mobiles.tangiko.com
+
+and keywords:
+
+AndroidRuntime
+ReactNativeJS
+LiveKit
+WebRTC
+Camera
+AudioSession
+FATAL EXCEPTION
+SIGABRT
+SIGSEGV
+
+This is critical for fixing the current black/white video-call screen.
+
+==================================================
+PART 23 — LOCAL DEBUG APK
+==================================================
+
+Document how to create a debug APK.
+
+From Android Studio:
+Build → Build APK(s)
+
+and command line:
+
+cd android
+
+Linux/macOS:
+
+./gradlew assembleDebug
+
+Windows:
+
+gradlew.bat assembleDebug
+
+Document expected path:
+
+android/app/build/outputs/apk/debug/app-debug.apk
+
+==================================================
+PART 24 — LOCAL RELEASE APK
+==================================================
+
+Document the correct release-build process.
+
+Do NOT expose or invent signing passwords.
+
+Explain that a release keystore is required.
+
+If current EAS credentials are cloud-managed and not locally available:
+
+report:
+
+LOCAL RELEASE SIGNING CREDENTIALS REQUIRED
+
+Do not download/export private signing credentials without explicit
+authorization.
+
+For testing, debug APK is sufficient.
+
+==================================================
+PART 25 — OPTIONAL LOCAL EAS BUILD
+==================================================
+
+Document optional:
+
+eas build --platform android --profile preview --local
+
+if the current operating system supports it.
+
+Explain this runs EAS build locally rather than spending a normal EAS
+cloud build credit.
+
+Do not make this the only documented local build path.
+
+==================================================
+PART 26 — API TESTING
+==================================================
+
+Document that the locally built Android app continues communicating with:
+
+https://mobiles.tangiko.com
+
+Therefore:
+
+registration
+profiles
+contacts
+calls
+FCM backend signaling
+bookings
+emergency
+admin
+transcripts
+
+continue using the Replit backend/database.
+
+No local PostgreSQL setup is required.
+
+==================================================
+PART 27 — TWO-PHONE CALL TESTING
+==================================================
+
+Add a section:
+
+LOCAL VIDEO CALL TEST
+
+Phone A:
+normal user
+
+Phone B:
+approved interpreter
+
+Both devices should install the locally generated APK.
+
+Then:
+
+A → Find Interpreter → B → Video Call
+B → Accept
+
+Use Android Studio Logcat to watch the caller/device currently connected
+to the computer.
+
+Repeat with the second phone if necessary.
+
+==================================================
+PART 28 — GIT / SOURCE BACKUP
+==================================================
+
+Include the current:
+
+.gitignore
+
+if one exists.
+
+Create:
+
+LOCAL_DEVELOPMENT_NOTES.md
+
+with the current high-level architecture:
+
+Mobile:
+React Native / Expo
+
+Local development:
+Android Studio
+
+Production backend:
+Replit
+
+Production database:
+Replit PostgreSQL
+
+Media:
+LiveKit
+
+Push:
+Firebase Cloud Messaging
+
+Captions:
+LiveKit transcription agent
+
+Avatar:
+Object Storage
+
+==================================================
+PART 29 — CREATE CLEAN ZIP
+==================================================
+
+Create ONE ZIP file:
+
+tang-iko-mobile-local-android-studio.zip
+
+It must contain everything I need to reproduce the mobile app locally.
+
+Do not include node_modules/build caches.
+
+After creating the ZIP:
+
+list its top-level contents.
+
+==================================================
+PART 30 — VERIFY ZIP
+==================================================
+
+Before reporting success:
+
+extract the ZIP into a temporary clean folder.
+
+Attempt the documented dependency installation from that extracted copy.
+
+Run:
+
+TypeScript
+Expo Doctor
+
+This verifies the export is actually reproducible.
+
+Do not declare PASS merely because zip creation succeeded.
+
+==================================================
+PART 31 — CHECKSUM
+==================================================
+
+Calculate a SHA-256 checksum for:
+
+tang-iko-mobile-local-android-studio.zip
+
+Return it so I can verify the downloaded ZIP was not corrupted.
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+## TANG IKÔ LOCAL ANDROID EXPORT RESULT
+
+### Status
+PASS / FAIL
+
+### ZIP File
+Exact Replit download path/link.
+
+### SHA-256
+
+### Mobile Project Root
+
+### Top-Level Files Included
+
+### Android Directory
+INCLUDED / GENERATED LOCALLY
+
+Explain.
+
+### App Version
+
+### versionCode
+
+### Runtime Version
+
+### Android Package
+
+### Expo SDK
+
+### React Native
+
+### LiveKit Versions
+
+### Reanimated Version
+
+### Node Required
+
+### pnpm Required
+
+### JDK Required
+
+### compileSdk
+
+### targetSdk
+
+### minSdk
+
+### NDK
+
+### Backend URL
+https://mobiles.tangiko.com
+
+### Database
+REMOTE ON REPLIT
+
+### Secrets Audit
+SAFE / UNSAFE
+
+### google-services.json
+INCLUDED / NOT REQUIRED
+
+### LOCAL_ANDROID_SETUP.md
+CREATED YES/NO
+
+### LOCAL_DEVELOPMENT_NOTES.md
+CREATED YES/NO
+
+### Clean ZIP Extraction Test
+PASS / FAIL
+
+### pnpm Install Test
+PASS / FAIL
+
+### TypeScript
+Result.
+
+### Expo Doctor
+Result.
+
+### Can Open In Android Studio?
+YES/NO
+
+### Can Run With npx expo run:android?
+YES/NO
+
+### Can Build Debug APK Locally?
+YES/NO
+
+### What Remains On Replit
+List backend/database/services.
+
+STOP.
+
+Do not change application features.
+Do not attempt to fix video calling in this task.
+This task is EXPORT + LOCAL DEVELOPMENT PREPARATION ONLY.
