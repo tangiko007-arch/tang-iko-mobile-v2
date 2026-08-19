@@ -1,0 +1,564 @@
+# TANG-DIAG-004 — Physical Android Crash Recorder + Diagnostic APK
+
+## PURPOSE
+
+We have completed two audits of the Tang Ikô calling failure.
+
+**DO NOT attempt another broad video-call repair.**
+
+The latest audit could not determine the exact Android crash because the Replit environment has no physical Android device and no `adb/logcat`.
+
+We now need to instrument Tang Ikô so the installed Android APK itself tells us exactly how far it gets before failure.
+
+This is a **DIAGNOSTIC/STABILIZATION TASK**, not a redesign.
+
+---
+
+# STEP 1 — VERIFY BUILD PROVENANCE FIRST
+
+Before changing code, determine why:
+
+* EAS build metadata for APK 1.2.8 / versionCode 28 reports Git commit `ac8e0a8`
+
+while:
+
+* current recovery work is associated with `030f448`.
+
+Report whether:
+
+1. `ac8e0a8` actually contains the relevant recovery changes;
+2. the EAS build used uncommitted source;
+3. build metadata reflects an earlier commit;
+4. or the installed APK genuinely predates the latest recovery changes.
+
+Do not guess.
+
+Record:
+
+* current Git HEAD;
+* EAS build Git SHA;
+* app version;
+* versionCode;
+* runtimeVersion;
+* build profile.
+
+---
+
+# STEP 2 — ADD A PERSISTENT DIAGNOSTIC CHECKPOINT LOGGER
+
+Implement a very small internal diagnostic logger.
+
+It must survive:
+
+* navigation;
+* React rerenders;
+* app restart after an Android process crash.
+
+Use an existing persistent local-storage solution already present in the app if possible.
+
+Do NOT introduce a large crash-reporting platform.
+
+Do NOT add Firebase Crashlytics, Sentry, Bugsnag, etc. in this task.
+
+Store only the latest diagnostic session(s).
+
+Never store:
+
+* passwords;
+* OTPs;
+* JWTs;
+* LiveKit tokens;
+* API secrets;
+* FCM tokens;
+* private contact phone numbers.
+
+Each diagnostic record should contain:
+
+* timestamp;
+* checkpoint;
+* screen;
+* callId if appropriate;
+* call type;
+* safe status/error information.
+
+---
+
+# STEP 3 — CONTACTS CHECKPOINTS
+
+Instrument Contacts with checkpoints such as:
+
+`CONTACTS_ROUTE_IMPORT_OK`
+
+`CONTACTS_MOUNT`
+
+`CONTACTS_API_START`
+
+`CONTACTS_API_OK`
+
+`CONTACTS_PERMISSION_START`
+
+`CONTACTS_PERMISSION_RESULT`
+
+`CONTACTS_DEVICE_READ_START`
+
+`CONTACTS_DEVICE_READ_OK`
+
+`CONTACTS_MATCH_START`
+
+`CONTACTS_MATCH_OK`
+
+`CONTACTS_RENDER_READY`
+
+If an ordinary JavaScript error occurs:
+
+`CONTACTS_ERROR`
+
+Record the safe error name/message.
+
+Do not record people's phone numbers.
+
+---
+
+# STEP 4 — FIND INTERPRETER CHECKPOINTS
+
+Add:
+
+`INTERPRETER_MOUNT`
+
+`INTERPRETER_API_START`
+
+`INTERPRETER_API_OK`
+
+`INTERPRETER_DATA_VALID`
+
+`INTERPRETER_RENDER_READY`
+
+and:
+
+`INTERPRETER_ERROR`
+
+where appropriate.
+
+Also add runtime validation so diagnostics can distinguish:
+
+* expected array;
+* malformed response;
+* missing required fields.
+
+Do NOT redesign the API.
+
+Do NOT silently fabricate missing data.
+
+---
+
+# STEP 5 — CALL BUTTON CHECKPOINTS
+
+Immediately when the user presses Video Call:
+
+`VIDEO_CALL_PRESSED`
+
+Then record:
+
+`PREWARM_START`
+
+Before camera creation:
+
+`CAMERA_TRACK_CREATE_START`
+
+Immediately after success:
+
+`CAMERA_TRACK_CREATE_OK`
+
+Before microphone creation:
+
+`MIC_TRACK_CREATE_START`
+
+Immediately after success:
+
+`MIC_TRACK_CREATE_OK`
+
+After both:
+
+`PREWARM_OK`
+
+On caught failure:
+
+`PREWARM_ERROR`
+
+The crucial point:
+
+Persist the `*_START` checkpoint BEFORE invoking the native operation.
+
+If Android terminates inside that operation, after restart we can see that START exists but the corresponding OK does not.
+
+That gives us the failing boundary even without live adb.
+
+---
+
+# STEP 6 — CALL ROOM CHECKPOINTS
+
+Persist:
+
+`CALL_ROOM_MOUNT`
+
+`CALL_FETCH_START`
+
+`CALL_FETCH_OK`
+
+`TOKEN_START`
+
+`TOKEN_OK`
+
+`AUDIO_CONFIG_START`
+
+`AUDIO_CONFIG_OK`
+
+`AUDIO_SESSION_START`
+
+`AUDIO_SESSION_OK`
+
+`ROOM_CREATE_START`
+
+`ROOM_CREATE_OK`
+
+`ROOM_CONNECT_START`
+
+`ROOM_CONNECT_OK`
+
+`AUDIO_PUBLISH_START`
+
+`AUDIO_PUBLISH_OK`
+
+`VIDEO_PUBLISH_START`
+
+`VIDEO_PUBLISH_OK`
+
+`LOCAL_VIDEO_RENDER_START`
+
+`LOCAL_VIDEO_RENDER_OK`
+
+`REMOTE_PARTICIPANT_FOUND`
+
+`REMOTE_VIDEO_TRACK_FOUND`
+
+`REMOTE_VIDEO_RENDER_START`
+
+`REMOTE_VIDEO_RENDER_OK`
+
+`CALL_CONNECTED`
+
+and all corresponding safe error checkpoints.
+
+Again:
+
+**persist START before the native operation and OK immediately afterward.**
+
+---
+
+# STEP 7 — VIDEO VIEW BOUNDARY
+
+The original failure involves blank/dark video screens.
+
+Instrument the exact point where the native LiveKit `VideoView` receives:
+
+* local video track;
+* remote video track.
+
+Record only safe metadata:
+
+* local/remote;
+* track exists true/false;
+* muted true/false;
+* track source;
+* track ready state if safely accessible.
+
+Do not store media.
+
+Do not store video frames.
+
+Do not expose tokens.
+
+---
+
+# STEP 8 — PREWARM OWNERSHIP CHECKPOINTS
+
+Instrument:
+
+`MEDIA_OWNER_ENTRY_SCREEN`
+
+`MEDIA_OWNER_TRANSFER_START`
+
+`MEDIA_OWNER_TRANSFER_OK`
+
+`MEDIA_OWNER_CALL_ROOM`
+
+`MEDIA_RELEASE_REQUEST`
+
+`MEDIA_RELEASE_EXECUTED`
+
+`MEDIA_RELEASE_SKIPPED_OWNER_MISMATCH`
+
+`MEDIA_TRACK_INVALID`
+
+`MEDIA_RECREATE_START`
+
+`MEDIA_RECREATE_OK`
+
+This will allow us to prove whether the camera track is being destroyed during navigation.
+
+---
+
+# STEP 9 — APP START CRASH RECOVERY
+
+On application startup, inspect the previous diagnostic session.
+
+If the previous session did not end normally, mark:
+
+`PREVIOUS_SESSION_INTERRUPTED`
+
+Preserve its final checkpoint.
+
+Example:
+
+Last persisted checkpoint:
+
+`CAMERA_TRACK_CREATE_START`
+
+but no:
+
+`CAMERA_TRACK_CREATE_OK`
+
+Then the diagnostic report should clearly state:
+
+**Previous session terminated during or immediately after camera track creation.**
+
+Do not automatically claim native crash causation; label this as the last completed checkpoint boundary.
+
+---
+
+# STEP 10 — ADD INTERNAL DIAGNOSTICS SCREEN
+
+Add a small developer/internal diagnostics screen accessible from Settings.
+
+Name it:
+
+**Call Diagnostics**
+
+It should show:
+
+* App version
+* versionCode
+* runtimeVersion
+* build/profile identifier if available
+* last diagnostic session
+* current diagnostic session
+* chronological checkpoint list
+* last successful checkpoint
+* last recorded error
+
+Buttons:
+
+**Copy Diagnostic Report**
+
+and:
+
+**Clear Diagnostics**
+
+No secrets.
+
+No personal contact information.
+
+No LiveKit token.
+
+No authentication token.
+
+---
+
+# STEP 11 — DO NOT CHANGE THE CALL ARCHITECTURE
+
+During this diagnostic task DO NOT:
+
+* replace LiveKit;
+* upgrade LiveKit;
+* downgrade LiveKit;
+* change React Native;
+* disable New Architecture;
+* change Expo SDK;
+* redesign `room.tsx`;
+* remove prewarming;
+* rewrite Contacts;
+* rewrite Find Interpreter;
+* change database;
+* change backend call states;
+* change FCM;
+* change ringtone;
+* change app icon;
+* change accessibility;
+* change contact synchronization behavior;
+* change APIs.
+
+The purpose is to FIND the crash.
+
+---
+
+# STEP 12 — BASIC DEFENSIVE DATA VALIDATION
+
+You MAY add minimal defensive validation around:
+
+* Contacts API arrays;
+* interpreter API arrays.
+
+The purpose is only to prevent malformed server data from producing an unhelpful render crash and to record a diagnostic error.
+
+Do not change backend contracts.
+
+Do not redesign UI.
+
+---
+
+# STEP 13 — BUILD IDENTIFIABLE DIAGNOSTIC APK
+
+After implementation and successful checks, create a NEW Android diagnostic APK.
+
+Do NOT overwrite/confuse it with the previous build.
+
+Increment appropriately according to the project's existing versioning rules.
+
+The build must contain the diagnostic logger.
+
+Before building:
+
+* run TypeScript checks;
+* run Expo Doctor;
+* verify Expo configuration;
+* verify LiveKit native dependencies remain unchanged;
+* verify no secrets enter diagnostic storage.
+
+Build using the correct existing EAS preview/internal APK profile.
+
+---
+
+# STEP 14 — DO NOT CLAIM VIDEO IS FIXED
+
+This diagnostic APK is NOT proof that video calling has been repaired.
+
+The goal is to answer:
+
+**Where exactly does the physical Android application die?**
+
+---
+
+# REQUIRED REPORT
+
+Return:
+
+## A. APK 1.2.8 Provenance
+
+Explain the `ac8e0a8` vs `030f448` discrepancy.
+
+## B. Files Modified
+
+Exact files.
+
+## C. Diagnostic Storage
+
+Explain how checkpoints persist across process restart.
+
+## D. Contacts Instrumentation
+
+List checkpoints.
+
+## E. Find Interpreter Instrumentation
+
+List checkpoints.
+
+## F. Prewarm Instrumentation
+
+List checkpoints.
+
+## G. LiveKit Room Instrumentation
+
+List checkpoints.
+
+## H. VideoView Instrumentation
+
+Explain what is recorded.
+
+## I. Security Review
+
+Confirm no tokens/secrets/phone numbers/media are stored.
+
+## J. TypeScript Result
+
+PASS/FAIL.
+
+## K. Expo Doctor Result
+
+PASS/FAIL with warnings.
+
+## L. Native Dependency Changes
+
+This should ideally be:
+
+**NONE**
+
+If anything changed, explain exactly why.
+
+## M. Diagnostic APK
+
+Provide:
+
+* app version;
+* versionCode;
+* EAS build ID;
+* build status.
+
+## N. USER TEST INSTRUCTIONS
+
+Tell the tester to perform exactly:
+
+### Test 1
+
+Open Tang Ikô → Contacts.
+
+If crash occurs:
+
+Reopen Tang Ikô → Settings → Call Diagnostics → Copy Diagnostic Report.
+
+### Test 2
+
+Open Tang Ikô → Find Interpreter.
+
+If crash occurs:
+
+Reopen → Settings → Call Diagnostics → Copy Diagnostic Report.
+
+### Test 3
+
+Start AUDIO call.
+
+If crash occurs:
+
+Reopen → copy diagnostics.
+
+### Test 4
+
+Start VIDEO call.
+
+If crash/blank screen occurs:
+
+Reopen → copy diagnostics.
+
+### Test 5
+
+Receiver accepts VIDEO call.
+
+On BOTH phones:
+
+copy Call Diagnostics.
+
+## O. STOP
+
+Finish:
+
+**TANG-DIAG-004 COMPLETE — DIAGNOSTIC APK CREATED. NO VIDEO ARCHITECTURE REWRITE PERFORMED. WAITING FOR PHYSICAL-DEVICE DIAGNOSTIC REPORT.**
