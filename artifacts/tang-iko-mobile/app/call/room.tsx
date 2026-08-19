@@ -901,6 +901,12 @@ function CallRoomScreen() {
       callType: callTypeParam,
       status: permissionStatus,
     });
+    void recordDiagnosticCheckpoint('ROOM_MOUNT', {
+      screen: 'call/room',
+      callId: callId || undefined,
+      callType: callTypeParam,
+      status: permissionStatus,
+    });
     console.log('[CALLROOM] MOUNT callId=' + (callId || '(none)') + ' perm=' + permissionStatus);
 
     // ── HOTFIX-005: wait for Android permission gate ───────────────────────
