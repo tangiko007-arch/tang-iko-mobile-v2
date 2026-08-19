@@ -1,19 +1,15 @@
 /**
- * Tang Ikô – Minimal PWA Service Worker
+ * Tang Ikô – PWA Service Worker
  *
- * Responsibilities:
- *  1. Cache the app shell on install so the PWA loads offline.
- *  2. Serve cached assets first (cache-first for shell, network-first for API).
- *  3. Enable Chrome's "Add to Home Screen" install prompt.
- *
- * This file is intentionally kept small.  Expo Web already code-splits and
- * hashes every asset, so stale-while-revalidate strategies are safe here.
+ * Caches ONLY the public app shell (HTML, static JS/CSS bundles, fonts, icons).
+ * Authenticated API responses are NEVER cached — every /api/* request goes
+ * straight to the network so stale personal data cannot leak across accounts.
  */
 
-const CACHE_NAME = 'tang-iko-v1';
+const CACHE_NAME = 'tang-iko-shell-v1';
 
-// Files to pre-cache during the install step (app shell).
-const PRECACHE_URLS = ['/', '/index.html', '/favicon.ico'];
+// Files pre-cached at install time (the bare minimum needed to show the UI).
+const PRECACHE_URLS = ['/', '/index.html', '/favicon.ico', '/icon.png'];
 
 // ── Install ───────────────────────────────────────────────────────────────────
 self.addEventListener('install', (event) => {
@@ -26,7 +22,7 @@ self.addEventListener('install', (event) => {
 });
 
 // ── Activate ──────────────────────────────────────────────────────────────────
-// Remove caches from old versions so we don't serve stale bundles.
+// Delete caches from previous versions so stale bundles are never served.
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
@@ -47,39 +43,47 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Pass through non-GET requests and cross-origin API calls unchanged.
+  // Only intercept same-origin GET requests.
   if (request.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
 
-  // API requests: network-first, fall back to cache.
-  if (url.pathname.startsWith('/api/')) {
+  // API requests — always network-only; never cache authenticated responses.
+  if (url.pathname.startsWith('/api/')) return;
+
+  // Expo JS/CSS bundles (hashed filenames) — cache-first after first load.
+  const isStaticAsset =
+    url.pathname.startsWith('/_expo/static/') ||
+    url.pathname.startsWith('/assets/') ||
+    /\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf|otf|webmanifest)$/.test(
+      url.pathname,
+    );
+
+  if (isStaticAsset) {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          // Only cache successful responses.
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => caches.match(request)),
+      caches.match(request).then(
+        (cached) =>
+          cached ||
+          fetch(request).then((response) => {
+            if (response.ok) {
+              const clone = response.clone();
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(request, clone));
+            }
+            return response;
+          }),
+      ),
     );
     return;
   }
 
-  // Everything else (app shell, JS bundles, fonts, images): cache-first.
-  event.respondWith(
-    caches.match(request).then(
-      (cached) =>
-        cached ||
-        fetch(request).then((response) => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        }),
-    ),
-  );
+  // HTML navigation requests — network-first, fall back to cached /index.html
+  // (SPA fallback so deep links work offline after the first visit).
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request).catch(() =>
+        caches.match('/index.html').then((cached) => cached || fetch(request)),
+      ),
+    );
+  }
 });

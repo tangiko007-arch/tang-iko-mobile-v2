@@ -88,6 +88,7 @@ function prepareDirectories(timestamp) {
     path.join(staticBuild, timestamp, '_expo', 'static', 'js', 'android'),
     path.join(staticBuild, 'ios'),
     path.join(staticBuild, 'android'),
+    path.join(staticBuild, 'web'),
   ];
 
   for (const dir of dirs) {
@@ -95,6 +96,78 @@ function prepareDirectories(timestamp) {
   }
 
   console.log('Build:', timestamp);
+}
+
+/**
+ * Run `expo export --platform web` and copy the output plus the public/
+ * directory into static-build/web/ so serve.js can serve them.
+ */
+async function buildWebExport() {
+  console.log('Building web export (PWA)...');
+
+  const webOutputDir = path.join(projectRoot, 'static-build', 'web');
+  const publicDir = path.join(projectRoot, 'public');
+
+  // Run expo export for web.
+  await new Promise((resolve, reject) => {
+    const proc = spawn(
+      'pnpm',
+      ['exec', 'expo', 'export', '--platform', 'web', '--output-dir', webOutputDir],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: false,
+        cwd: projectRoot,
+        env: process.env,
+      },
+    );
+
+    if (proc.stdout) {
+      proc.stdout.on('data', (data) => {
+        const out = data.toString().trim();
+        if (out) console.log(`[expo export web] ${out}`);
+      });
+    }
+    if (proc.stderr) {
+      proc.stderr.on('data', (data) => {
+        const out = data.toString().trim();
+        if (out) console.error(`[expo export web error] ${out}`);
+      });
+    }
+
+    proc.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`expo export --platform web exited with code ${code}`));
+      }
+    });
+
+    proc.on('error', reject);
+  });
+
+  // Copy public/ static files (manifest, sw.js, icons) into the web output
+  // root so they are served at the correct paths.
+  if (fs.existsSync(publicDir)) {
+    const publicFiles = fs.readdirSync(publicDir);
+    for (const file of publicFiles) {
+      const src = path.join(publicDir, file);
+      const dest = path.join(webOutputDir, file);
+      if (fs.statSync(src).isFile()) {
+        fs.copyFileSync(src, dest);
+        console.log(`Copied public/${file} → static-build/web/${file}`);
+      }
+    }
+  }
+
+  // Verify expected PWA assets are present.
+  const required = ['index.html', 'sw.js', 'manifest.webmanifest'];
+  for (const f of required) {
+    if (!fs.existsSync(path.join(webOutputDir, f))) {
+      throw new Error(`Web export missing expected file: ${f}`);
+    }
+  }
+
+  console.log('Web export complete');
 }
 
 function clearMetroCache() {
@@ -571,6 +644,9 @@ async function main() {
 
   console.log('Updating manifests and creating landing page...');
   updateManifests(manifests, timestamp, baseUrl, assetsByHash);
+
+  // Build the Expo Web PWA export (runs independently of the native bundles).
+  await buildWebExport();
 
   console.log('Build complete! Deploy to:', baseUrl);
 

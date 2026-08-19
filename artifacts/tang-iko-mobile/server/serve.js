@@ -1,10 +1,12 @@
 /**
  * Standalone production server for Expo static builds.
  *
- * Serves the output of build.js (static-build/) with two special routes:
- * - GET / or /manifest with expo-platform header → platform manifest JSON
- * - GET / without expo-platform → landing page HTML
- * Everything else falls through to static file serving from ./static-build/.
+ * Routing rules:
+ *  - GET / or /manifest with expo-platform header → native platform manifest JSON
+ *  - GET  (any path, no expo-platform) and static-build/web/ exists
+ *      → serve from the Expo Web PWA export (SPA fallback to index.html)
+ *  - GET  (any path, no expo-platform) and static-build/web/ is absent
+ *      → landing page HTML (legacy fallback for builds without the web export)
  *
  * Zero external dependencies — uses only Node.js built-ins (http, fs, path).
  */
@@ -14,13 +16,16 @@ const fs = require('fs');
 const path = require('path');
 
 const STATIC_ROOT = path.resolve(__dirname, '..', 'static-build');
+const WEB_ROOT = path.join(STATIC_ROOT, 'web');
 const TEMPLATE_PATH = path.resolve(__dirname, 'templates', 'landing-page.html');
 const basePath = (process.env.BASE_PATH || '/').replace(/\/+$/, '');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -32,8 +37,17 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
+  '.wav': 'audio/wav',
   '.map': 'application/json',
 };
+
+// True when the web export has been built and is ready to serve.
+const webExportReady = fs.existsSync(path.join(WEB_ROOT, 'index.html'));
+if (webExportReady) {
+  console.log('Web PWA export detected — browser visitors will receive the web app.');
+} else {
+  console.log('No web export found — browser visitors will see the landing page.');
+}
 
 function getAppName() {
   try {
@@ -63,7 +77,7 @@ function toScriptString(value) {
     .replaceAll('&', '\\u0026');
 }
 
-function serveManifest(platform, res) {
+function serveNativeManifest(platform, res) {
   const manifestPath = path.join(STATIC_ROOT, platform, 'manifest.json');
 
   if (!fs.existsSync(manifestPath)) {
@@ -100,6 +114,46 @@ function serveLandingPage(req, res, landingPageTemplate, appName) {
   res.end(html);
 }
 
+/**
+ * Serve a file from the web export directory.
+ * Falls back to index.html for HTML navigation requests (SPA routing).
+ */
+function serveWebFile(urlPath, req, res) {
+  const safePath = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '');
+  let filePath = path.join(WEB_ROOT, safePath);
+
+  if (!filePath.startsWith(WEB_ROOT)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  // Directory → try index.html inside it.
+  if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(filePath, 'index.html');
+  }
+
+  // File not found → SPA fallback: return root index.html so client-side
+  // routing handles the path.
+  if (!fs.existsSync(filePath)) {
+    filePath = path.join(WEB_ROOT, 'index.html');
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+
+  // Service worker and manifest must not be cached by the browser so updates
+  // are picked up promptly.
+  const extraHeaders = {};
+  if (ext === '.webmanifest' || path.basename(filePath) === 'sw.js') {
+    extraHeaders['cache-control'] = 'no-cache';
+  }
+
+  const content = fs.readFileSync(filePath);
+  res.writeHead(200, { 'content-type': contentType, ...extraHeaders });
+  res.end(content);
+}
+
 function serveStaticFile(urlPath, res) {
   const safePath = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '');
   const filePath = path.join(STATIC_ROOT, safePath);
@@ -134,15 +188,25 @@ const server = http.createServer((req, res) => {
     pathname = pathname.slice(basePath.length) || '/';
   }
 
-  if (pathname === '/' || pathname === '/manifest') {
-    const platform = req.headers['expo-platform'];
-    if (platform === 'ios' || platform === 'android') {
-      return serveManifest(platform, res);
+  // Native Expo Go clients send an expo-platform header; route them to their
+  // platform manifest regardless of path.
+  const platform = req.headers['expo-platform'];
+  if (platform === 'ios' || platform === 'android') {
+    if (pathname === '/' || pathname === '/manifest') {
+      return serveNativeManifest(platform, res);
     }
+    // Other asset requests from native clients fall through to static serving.
+    return serveStaticFile(pathname, res);
+  }
 
-    if (pathname === '/') {
-      return serveLandingPage(req, res, landingPageTemplate, appName);
-    }
+  // Browser visitors — serve the web PWA when the export exists.
+  if (webExportReady) {
+    return serveWebFile(pathname, req, res);
+  }
+
+  // Legacy fallback when there is no web export yet.
+  if (pathname === '/') {
+    return serveLandingPage(req, res, landingPageTemplate, appName);
   }
 
   serveStaticFile(pathname, res);
@@ -151,4 +215,5 @@ const server = http.createServer((req, res) => {
 const port = parseInt(process.env.PORT || '3000', 10);
 server.listen(port, '0.0.0.0', () => {
   console.log(`Serving static Expo build on port ${port}`);
+  console.log(`Web PWA: ${webExportReady ? 'ready' : 'not built yet'}`);
 });
