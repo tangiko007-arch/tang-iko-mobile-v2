@@ -174,7 +174,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
       session.user.role === 'interpreter' &&
       session.user.approvalStatus === 'pending_approval'
     ) {
-      if (!(inAuth && segments[1] === 'pending-approval')) {
+      if (!(inAuth && (segments as readonly string[])[1] === 'pending-approval')) {
         router.replace('/auth/pending-approval');
       }
     } else {
