@@ -187,6 +187,11 @@ class CallRoomErrorBoundary extends React.Component<
 
   componentDidCatch(err: unknown, info: React.ErrorInfo) {
     console.error('[CallRoom] Render error caught by boundary:', err, info?.componentStack);
+    void recordDiagnosticCheckpoint('VIDEO_RENDER_ERROR', {
+      screen: 'call/room',
+      error: err,
+      metadata: { phase: 'call_room_error_boundary' },
+    });
   }
 
   render() {
@@ -206,6 +211,36 @@ class CallRoomErrorBoundary extends React.Component<
     }
     return this.props.children;
   }
+}
+
+function isRenderableVideoTrack(track: LKVideoTrack | null | undefined): track is LKVideoTrack {
+  if (!track) return false;
+  try {
+    // A LiveKit track may be replaced or stopped between the room event and
+    // React's commit. Never hand an ended native MediaStreamTrack to VideoView.
+    return track.mediaStreamTrack?.readyState !== 'ended';
+  } catch {
+    return false;
+  }
+}
+
+function VideoRenderFallback({ source }: { source: 'local' | 'remote' }) {
+  return (
+    <View
+      style={{
+        ...StyleSheet.absoluteFillObject,
+        backgroundColor: '#111827',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+      accessibilityLabel={`${source === 'local' ? 'Your' : 'Participant'} video unavailable`}
+    >
+      <Feather name="video-off" size={28} color="#64748B" />
+      <Text style={{ color: '#94A3B8', fontSize: 11, marginTop: 8 }}>
+        Video unavailable
+      </Text>
+    </View>
+  );
 }
 
 // ─── Gated VideoView wrappers (TANG-DIAG-004) ─────────────────────────────────
@@ -238,12 +273,22 @@ function LocalVideoViewGated({
 }) {
   const [preparedTrack, setPreparedTrack] = React.useState<LKVideoTrack | null>(null);
   const renderedOkRef = React.useRef(false);
-  const gated = preparedTrack === videoTrack;
+  const gated = preparedTrack === videoTrack && isRenderableVideoTrack(preparedTrack);
 
   React.useEffect(() => {
     let active = true;
     setPreparedTrack(null);
     renderedOkRef.current = false;
+
+    if (!isRenderableVideoTrack(videoTrack)) {
+      void recordDiagnosticCheckpoint('LOCAL_VIDEO_RENDER_INVALID', {
+        screen: 'call/room',
+        callId,
+        callType,
+        metadata: { source: 'local', reason: 'track_not_renderable' },
+      });
+      return () => { active = false; };
+    }
 
     recordDiagnosticCheckpoint('LOCAL_VIDEO_RENDER_START', {
       screen: 'call/room',
@@ -291,7 +336,7 @@ function LocalVideoViewGated({
           />
         </View>
       ) : (
-        <View style={StyleSheet.absoluteFillObject} />
+        <VideoRenderFallback source="local" />
       )}
     </View>
   );
@@ -314,12 +359,21 @@ function RemoteVideoViewGated({
 }) {
   const [preparedTrack, setPreparedTrack] = React.useState<LKVideoTrack | null>(null);
   const renderedOkRef = React.useRef(false);
-  const gated = preparedTrack === videoTrack;
+  const gated = preparedTrack === videoTrack && isRenderableVideoTrack(preparedTrack);
 
   React.useEffect(() => {
     let active = true;
     setPreparedTrack(null);
     renderedOkRef.current = false;
+    if (!isRenderableVideoTrack(videoTrack)) {
+      void recordDiagnosticCheckpoint('REMOTE_VIDEO_RENDER_INVALID', {
+        screen: 'call/room',
+        callId,
+        callType,
+        metadata: { source: 'remote', reason: 'track_not_renderable' },
+      });
+      return () => { active = false; };
+    }
     recordDiagnosticCheckpoint('REMOTE_VIDEO_RENDER_START', {
       screen: 'call/room',
       callId,
@@ -365,7 +419,7 @@ function RemoteVideoViewGated({
           />
         </View>
       ) : (
-        <View style={StyleSheet.absoluteFillObject} />
+        <VideoRenderFallback source="remote" />
       )}
     </View>
   );
