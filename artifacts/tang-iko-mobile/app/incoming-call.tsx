@@ -37,9 +37,9 @@ import { getCall, markRinging, acceptCall, declineCall, leaveCall } from '@/serv
 import type { CallRecord } from '@/services/callApi';
 import { dismissCallNotification } from '@/services/notificationService';
 import {
-  claimPrewarmedCallMedia,
   prepareCallMedia,
   releasePrewarmedCallMedia,
+  transferPrewarmedCallMediaToRoom,
 } from '@/services/prewarmedCallMedia';
 import { useRingtone } from '@/hooks/useRingtone';
 
@@ -198,7 +198,7 @@ export default function IncomingCallScreen() {
         });
         return;
       }
-      claimPrewarmedCallMedia(acceptedCall.id);
+      transferPrewarmedCallMediaToRoom(acceptedCall.id);
       mediaTransferredRef.current = true;
       router.replace({
         pathname: '/call/room',

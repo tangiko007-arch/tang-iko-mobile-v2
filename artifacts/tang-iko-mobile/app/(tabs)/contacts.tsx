@@ -438,18 +438,21 @@ export default function ContactsScreen() {
   // ── Call handlers ──────────────────────────────────────────────────────────
 
   const showCallError = useCallback(
-    (error: unknown, attemptedType: CallType) => {
+    (
+      error: unknown,
+      attemptedType: CallType,
+      retryCall: () => Promise<void>,
+    ) => {
       releasePrewarmedCallMedia();
 
       if (error instanceof CallActiveError) {
         const activeCallId = error.callId;
         Alert.alert(
-          'Call already in progress',
-          'You already have an active call. Rejoin it or end it before starting another.',
+          'Call Already Active',
+          'You have an active or un-ended call session. Would you like to Rejoin or Cancel the previous call?',
           [
-            { text: 'Not now', style: 'cancel' },
             {
-              text: 'Rejoin call',
+              text: 'Rejoin Call',
               onPress: async () => {
                 let activeType = attemptedType;
                 try {
@@ -467,6 +470,23 @@ export default function ContactsScreen() {
                 });
               },
             },
+            {
+              text: 'Cancel Previous Call',
+              style: 'destructive',
+              onPress: async () => {
+                try {
+                  await cancelCall(activeCallId);
+                  await retryCall();
+                } catch (cancelError) {
+                  console.warn('[contacts] Could not cancel active call:', cancelError);
+                  Alert.alert(
+                    'Could not cancel previous call',
+                    'Please try again before starting a new call.',
+                  );
+                }
+              },
+            },
+            { text: 'Dismiss', style: 'cancel' },
           ],
         );
         return;
@@ -482,8 +502,8 @@ export default function ContactsScreen() {
   );
 
   /** Shared initiator — creates the DB call then navigates with real callId. */
-  const initiateCall = useCallback(
-    async (contact: Contact, callType: CallType) => {
+  const initiateCall: (contact: Contact, callType: CallType) => Promise<void> = useCallback(
+    async (contact: Contact, callType: CallType): Promise<void> => {
       const key = `${contact.id}-${callType}`;
 
       // Prevent double-tap
@@ -530,7 +550,7 @@ export default function ContactsScreen() {
         });
       } catch (err: unknown) {
         if (activeCallAttemptRef.current?.id !== attempt.id) return;
-        showCallError(err, callType);
+        showCallError(err, callType, () => initiateCall(contact, callType));
       } finally {
         if (activeCallAttemptRef.current?.id === attempt.id) {
           activeCallAttemptRef.current = null;
@@ -552,8 +572,8 @@ export default function ContactsScreen() {
   );
 
   // ── Call a phone-matched user (not yet saved as a contact) ────────────────
-  const initiatePhoneMatch = useCallback(
-    async (match: PhoneMatch, callType: CallType) => {
+  const initiatePhoneMatch: (match: PhoneMatch, callType: CallType) => Promise<void> = useCallback(
+    async (match: PhoneMatch, callType: CallType): Promise<void> => {
       const key = `${match.userId}-${callType}`;
       if (callingKey !== null) return;
       if (match.userId === session?.user.id) {
@@ -585,7 +605,7 @@ export default function ContactsScreen() {
         });
       } catch (error: unknown) {
         if (activeCallAttemptRef.current?.id !== attempt.id) return;
-        showCallError(error, callType);
+        showCallError(error, callType, () => initiatePhoneMatch(match, callType));
       } finally {
         if (activeCallAttemptRef.current?.id === attempt.id) {
           activeCallAttemptRef.current = null;

@@ -10,10 +10,12 @@ import { isLiveKitAvailable, SL_VIDEO_CONFIG } from '@/services/liveKitClient';
 import type { CallType } from '@/services/callApi';
 
 export type PrewarmedMediaStatus = 'idle' | 'preparing' | 'ready' | 'error';
+export type PrewarmedMediaOwner = 'entry' | 'room' | null;
 
 export interface PrewarmedCallMedia {
   callId: string | null;
   callType: CallType | null;
+  owner: PrewarmedMediaOwner;
   status: PrewarmedMediaStatus;
   audioTrack: LocalAudioTrack | null;
   videoTrack: LocalVideoTrack | null;
@@ -26,6 +28,7 @@ type MediaListener = (snapshot: PrewarmedCallMedia) => void;
 const EMPTY_MEDIA: PrewarmedCallMedia = {
   callId: null,
   callType: null,
+  owner: null,
   status: 'idle',
   audioTrack: null,
   videoTrack: null,
@@ -54,6 +57,20 @@ function stopTracks(media: PrewarmedCallMedia): void {
   } catch (error) {
     console.warn('[CallMedia] Failed to stop audio track:', error);
   }
+}
+
+function isTrackUsable(
+  track: LocalAudioTrack | LocalVideoTrack | null,
+): track is LocalAudioTrack | LocalVideoTrack {
+  return Boolean(track && track.mediaStreamTrack?.readyState !== 'ended');
+}
+
+export function isPrewarmedMediaUsable(
+  media: PrewarmedCallMedia,
+  callType: CallType,
+): boolean {
+  if (media.status !== 'ready' || !isTrackUsable(media.audioTrack)) return false;
+  return callType !== 'video' || media.audioOnly || isTrackUsable(media.videoTrack);
 }
 
 async function requestMediaPermissions(callType: CallType): Promise<{ audioOnly: boolean }> {
@@ -85,8 +102,14 @@ async function requestMediaPermissions(callType: CallType): Promise<{ audioOnly:
 
 function canReuse(callType: CallType, callId?: string): boolean {
   if (snapshot.callType !== callType) return false;
-  if (callId) return snapshot.callId === null || snapshot.callId === callId;
-  return snapshot.callId === null;
+  const callMatches = callId
+    ? snapshot.callId === null || snapshot.callId === callId
+    : snapshot.callId === null;
+  if (!callMatches) return false;
+  if (snapshot.status === 'ready') {
+    return isPrewarmedMediaUsable(snapshot, callType);
+  }
+  return snapshot.status === 'preparing' && preparationPromise !== null;
 }
 
 export function getPrewarmedCallMedia(): PrewarmedCallMedia {
@@ -109,6 +132,15 @@ export function claimPrewarmedCallMedia(callId: string): void {
   notify();
 }
 
+export function transferPrewarmedCallMediaToRoom(callId: string): void {
+  if (!callId) return;
+  if (snapshot.callId && snapshot.callId !== callId) {
+    releasePrewarmedCallMedia();
+  }
+  snapshot = { ...snapshot, callId, owner: 'room' };
+  notify();
+}
+
 export function releasePrewarmedCallMedia(callId?: string): void {
   if (callId && snapshot.callId && snapshot.callId !== callId) return;
   generation += 1;
@@ -122,11 +154,15 @@ export function prepareCallMedia(
   callType: CallType,
   callId?: string,
 ): Promise<PrewarmedCallMedia> {
+  const requestedOwner: PrewarmedMediaOwner =
+    snapshot.owner === 'room' && callId ? 'room' : 'entry';
+
   if (!isLiveKitAvailable()) {
     snapshot = {
       ...EMPTY_MEDIA,
       callId: callId ?? null,
       callType,
+      owner: requestedOwner,
       status: 'ready',
     };
     notify();
@@ -148,6 +184,7 @@ export function prepareCallMedia(
     ...EMPTY_MEDIA,
     callId: callId ?? null,
     callType,
+    owner: requestedOwner,
     status: 'preparing',
   };
   notify();

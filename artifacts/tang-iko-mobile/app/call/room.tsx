@@ -62,11 +62,13 @@ import {
 } from '@/services/callApi';
 import type { CallParticipant } from '@/services/callApi';
 import {
-  claimPrewarmedCallMedia,
+  isPrewarmedMediaUsable,
   prepareCallMedia,
   releasePrewarmedCallMedia,
   subscribeToPrewarmedCallMedia,
+  transferPrewarmedCallMediaToRoom,
 } from '@/services/prewarmedCallMedia';
+import type { PrewarmedCallMedia } from '@/services/prewarmedCallMedia';
 import { saveTranscript } from '@/services/transcriptApi';
 import type { TranscriptSegmentInput } from '@/services/transcriptApi';
 import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
@@ -529,7 +531,7 @@ function CallRoomScreen() {
   useEffect(() => {
     if (!callId) return;
 
-    claimPrewarmedCallMedia(callId);
+    transferPrewarmedCallMediaToRoom(callId);
     const unsubscribe = subscribeToPrewarmedCallMedia((media) => {
       if (media.callId !== callId) return;
       setLocalVideoTrack(media.videoTrack);
@@ -784,8 +786,25 @@ function CallRoomScreen() {
         // opening the LiveKit WebSocket. Entry screens start this work earlier,
         // so this normally resolves immediately.
         console.log('[CALLROOM] MEDIA_PREPARE_START');
-        const preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+        let preparedMedia: PrewarmedCallMedia;
+        try {
+          preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!message.includes('superseded')) throw error;
+          console.warn('[CALLROOM] Pre-warmed media invalidated; creating replacement tracks.');
+          preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+        }
         if (cancelled) return;
+        if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
+          console.warn('[CALLROOM] Prepared tracks are no longer usable; recreating media.');
+          releasePrewarmedCallMedia(callId);
+          transferPrewarmedCallMediaToRoom(callId);
+          preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+        }
+        if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
+          throw new Error('Local media tracks could not be prepared. Please try again.');
+        }
         audioOnly = preparedMedia.audioOnly;
         if (!preparedMedia.audioTrack) {
           throw new Error('Microphone track could not be prepared.');
@@ -939,11 +958,33 @@ function CallRoomScreen() {
         if (cancelled) { room.disconnect(); return; }
         console.log('[CALLROOM] CONNECT_OK');
 
+        // Tracks can be invalidated while token retrieval or room.connect is in
+        // flight. Revalidate at the publication boundary and recapture once.
+        if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
+          console.warn('[CALLROOM] Tracks invalidated before publish; recreating media.');
+          releasePrewarmedCallMedia(callId);
+          transferPrewarmedCallMediaToRoom(callId);
+          preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+          if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
+            throw new Error('Local media tracks became unavailable before publishing.');
+          }
+          audioOnly = preparedMedia.audioOnly;
+          setLocalVideoTrack(preparedMedia.videoTrack);
+          setMuted(false);
+          setVideoOff(resolvedCallType === 'audio' || !preparedMedia.videoTrack);
+          console.log('[CALLROOM] MEDIA_RECREATED_BEFORE_PUBLISH');
+        }
+
         // 9. Publish each prepared track exactly once after connection.
-        await room.localParticipant.publishTrack(preparedMedia.audioTrack);
+        const audioTrackToPublish = preparedMedia.audioTrack;
+        if (!audioTrackToPublish) {
+          throw new Error('Microphone track became unavailable before publishing.');
+        }
+        await room.localParticipant.publishTrack(audioTrackToPublish);
         console.log('[CALLROOM] MIC_OK');
-        if (resolvedCallType === 'video' && !audioOnly && preparedMedia.videoTrack) {
-          await room.localParticipant.publishTrack(preparedMedia.videoTrack);
+        const videoTrackToPublish = preparedMedia.videoTrack;
+        if (resolvedCallType === 'video' && !audioOnly && videoTrackToPublish) {
+          await room.localParticipant.publishTrack(videoTrackToPublish);
           console.log('[CALLROOM] CAMERA_OK');
         }
         if (cancelled) { room.disconnect(); return; }

@@ -1,6 +1,6 @@
 ---
-name: TangIKO call recovery — Phase 5–10 implementation
-description: Structured 409, global stale sweep, CallActiveError, Phase 6 UX, Phase 8 checkpoints, Phase 9 pre-connect overlay, Phase 10 persistent error screen
+name: TangIKO call recovery
+description: Structured conflicts, stale-call transitions, connection diagnostics, retry UI, and pre-warmed media ownership
 ---
 
 ## Structured 409 (Phase 5)
@@ -62,15 +62,16 @@ Capture audio/video before waiting for call creation, acceptance, a token, or th
 
 **Why:** Creating tracks only after connection makes the caller's local video appear late and can leave capture active if the user abandons an initiation or a connection attempt times out.
 
-**How to apply:** Entry flows must transfer media ownership only after a successful route handoff, clean up abandoned async results, and the room must disconnect a failed attempt before retrying. Keep initialization failures retryable until the user exits the error screen; then finalize the unfinished backend call.
+**How to apply:** Entry flows own prepared media until they transfer it to the room immediately before route replacement. Cleanup must not release room-owned tracks. Reject native tracks whose ready state is ended, and recapture if media was superseded or becomes unusable before publication. Keep initialization failures retryable until the user exits the error screen; then finalize the unfinished backend call.
+
+## Stale-call transition safety
+The caller-side pre-create sweep may fail setup calls older than 90 seconds and connected calls only when no participant remains actively joined. Lifecycle transitions that can revive a call must serialize on the call row or use conditional updates that cannot overwrite a final state.
+
+**Why:** A stale sweep interleaved with accept or ringing can otherwise create contradictory records such as `connected` with an end timestamp, or resurrect `failed` back to `ringing`, causing repeated active-call conflicts.
+
+**How to apply:** Lock the call row before multi-step acceptance changes, keep participant/event changes in the same transaction, and require late ringing updates to still match active call and participant states. Never select stale candidates in a separate unlocked step before updating them.
 
 ## Phase 13 — Native API verification
 All `AudioSession` methods used in room.tsx confirmed present in `@livekit/react-native@2.12.0`:
 - `configureAudio`, `startAudioSession`, `stopAudioSession`, `getAudioOutputs`, `selectAudioOutput` ✅
 No mismatch found.
-
-## Publishing sequence required
-1. **Publish backend** — startup sweep clears stuck production records (`fc377bf8`, `88da4f2e`) on first cold start.
-2. **Publish OTA** — deploys Phase 8 checkpoints + Phase 9/10 screens to existing APK (versionCode 25).
-3. **No new APK needed** — all changes are JS-only.
-4. **Phase 7** — after OTA is live, the next failing physical call will emit `[CALLROOM] INIT_FAILED` to logcat with the exact exception.

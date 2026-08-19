@@ -201,21 +201,20 @@ router.post('/', requireAuth, async (req, res) => {
     return;
   }
 
-  // ── Stale pre-connect timeout (90 s, this caller only) ───────────────────
+  // ── Stale call timeout (90 s, this caller only) ───────────────────────────
   //
-  // A call stuck in 'calling' or 'ringing' with connected_at IS NULL for more
-  // than 90 seconds represents an abandoned setup (crash, network drop, app
-  // kill, or ring timeout). The mobile client never called /cancel or /end.
+  // A call stuck in setup, or a connected call with no active participants,
+  // represents an abandoned session (crash, network drop, app kill, or ring
+  // timeout). The mobile client never called /cancel, /leave, or /end.
   //
   // Transition these to 'failed' (not 'ended' or 'cancelled' — it was an
   // unsuccessful call attempt). Preserve the record in call history.
   //
   // Rules:
-  //   • Only pre-connect states: calling, ringing
-  //   • Only when connected_at IS NULL (never reached a real session)
+  //   • Calling/ringing calls with no connected_at are stale setup attempts.
+  //   • Connected calls are only stale when every participant has left.
   //   • Only calls created more than 90 seconds ago
   //   • Only for the current caller (targeted, not a global sweep)
-  //   • 'connected' calls are never touched — only explicit /end or /leave
   //
   // Verify all invited users exist (read-only, safe outside the lock)
   const { rows: foundUsers } = await pool.query(
@@ -249,33 +248,45 @@ router.post('/', requireAuth, async (req, res) => {
       [lockKey]
     );
 
-    // ── Stale pre-connect timeout sweep (90 s, this caller only) ──────────
+    // ── Stale call timeout sweep (90 s, this caller only) ─────────────────
     // Runs BEFORE the duplicate guard so stale records cannot block new calls.
     const { rows: staleCalls } = await client.query(
-      `UPDATE calls SET status = 'failed', ended_at = NOW()
-       WHERE created_by = $1
-         AND status IN ('calling', 'ringing')
-         AND connected_at IS NULL
-         AND created_at < NOW() - INTERVAL '90 seconds'
-       RETURNING id`,
+      `UPDATE calls c
+       SET status = 'failed', ended_at = NOW()
+       WHERE c.created_by = $1
+         AND c.status IN ('calling', 'ringing', 'connected')
+         AND c.created_at < NOW() - INTERVAL '90 seconds'
+         AND (
+           c.connected_at IS NULL
+           OR NOT EXISTS (
+             SELECT 1
+             FROM call_participants active_participant
+             WHERE active_participant.call_id = c.id
+               AND active_participant.participant_status = 'joined'
+               AND active_participant.left_at IS NULL
+           )
+         )
+       RETURNING c.id`,
       [callerId]
     );
 
     if (staleCalls.length > 0) {
       const staleIds = staleCalls.map((r: { id: string }) => r.id);
-      console.info(`[calls] Stale timeout: ${staleIds.length} call(s) → failed`, staleIds);
+      console.info(`[calls] Stale cleanup: ${staleIds.length} call(s) → failed`, staleIds);
 
-      // Move pending participants to 'left' (consistent with how /end and /fail work)
+      // No stale call retains an active participant after it is failed.
       await client.query(
         `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
          WHERE call_id = ANY($1::uuid[])
-           AND participant_status IN ('invited', 'ringing')`,
+           AND participant_status IN ('invited', 'ringing', 'accepted', 'joined')`,
         [staleIds]
       );
 
       // Record a call_failed event for each stale call (audit trail)
       for (const staleCall of staleCalls) {
-        await insertEvent(client, staleCall.id, null, 'call_failed', { reason: 'stale_timeout' });
+        await insertEvent(client, staleCall.id, null, 'call_failed', {
+          reason: 'stale_timeout',
+        });
       }
     }
 
@@ -524,18 +535,29 @@ router.post('/:id/ringing', requireAuth, validateUuidParam('id'), async (req, re
     return;
   }
 
-  await pool.query(
+  const participantUpdate = await pool.query(
     `UPDATE call_participants SET participant_status = 'ringing'
-     WHERE call_id = $1 AND user_id = $2 AND participant_status = 'invited'`,
+     WHERE call_id = $1
+       AND user_id = $2
+       AND participant_status IN ('invited', 'ringing')
+     RETURNING id`,
     [callId, userId]
   );
+  if (!participantUpdate.rowCount) {
+    res.status(409).json({ error: 'Call participant is no longer ringable' });
+    return;
+  }
 
-  if (!call.ringing_at) {
-    await pool.query(
-      `UPDATE calls SET status = 'ringing', ringing_at = NOW()
-       WHERE id = $1 AND ringing_at IS NULL`,
-      [callId]
-    );
+  const callUpdate = await pool.query(
+    `UPDATE calls
+     SET status = 'ringing', ringing_at = COALESCE(ringing_at, NOW())
+     WHERE id = $1 AND status IN ('calling', 'ringing')
+     RETURNING id`,
+    [callId]
+  );
+  if (!callUpdate.rowCount) {
+    res.status(409).json({ error: 'Call is no longer in a ringable state' });
+    return;
   }
 
   await insertEvent(pool, callId, userId, 'participant_ringing');
@@ -549,49 +571,72 @@ router.post('/:id/ringing', requireAuth, validateUuidParam('id'), async (req, re
 router.post('/:id/accept', requireAuth, validateUuidParam('id'), async (req, res) => {
   const { id: callId } = req.params as Record<string, string>;
   const userId = req.user!.userId;
+  const client = await pool.connect();
 
-  const { rows: callRows } = await pool.query(
-    'SELECT id, status FROM calls WHERE id = $1', [callId]
-  );
-  if (!callRows.length) { res.status(404).json({ error: 'Call not found' }); return; }
-  const call = callRows[0];
+  try {
+    await client.query('BEGIN');
 
-  // Allow accepting while calling, ringing, or already connected.
-  // In a group call the call transitions to 'connected' as soon as the first
-  // invitee accepts; remaining invited participants must still be able to join.
-  if (!['calling', 'ringing', 'connected'].includes(call.status)) {
-    res.status(409).json({ error: 'Call cannot be accepted in its current state' });
-    return;
+    // Lock the call before changing participant state. This serializes accept
+    // with stale cleanup and prevents a failed call from being resurrected as
+    // connected while retaining ended_at.
+    const { rows: callRows } = await client.query(
+      'SELECT id, status FROM calls WHERE id = $1 FOR UPDATE', [callId]
+    );
+    if (!callRows.length) {
+      await client.query('ROLLBACK');
+      res.status(404).json({ error: 'Call not found' });
+      return;
+    }
+    const call = callRows[0];
+
+    // Allow accepting while calling, ringing, or already connected.
+    // In a group call the call transitions to 'connected' as soon as the first
+    // invitee accepts; remaining invited participants must still be able to join.
+    if (!['calling', 'ringing', 'connected'].includes(call.status)) {
+      await client.query('ROLLBACK');
+      res.status(409).json({ error: 'Call cannot be accepted in its current state' });
+      return;
+    }
+
+    const { rows: partRows } = await client.query(
+      `SELECT participant_status FROM call_participants
+       WHERE call_id = $1 AND user_id = $2
+       FOR UPDATE`,
+      [callId, userId]
+    );
+    if (!partRows.length || !['invited', 'ringing'].includes(partRows[0].participant_status)) {
+      await client.query('ROLLBACK');
+      res.status(403).json({ error: 'Forbidden — not an invited participant' });
+      return;
+    }
+
+    await client.query(
+      `UPDATE call_participants SET participant_status = 'joined', joined_at = NOW()
+       WHERE call_id = $1 AND user_id = $2`,
+      [callId, userId]
+    );
+
+    // Transition to connected — use COALESCE so we never overwrite an existing timestamp.
+    await client.query(
+      `UPDATE calls
+       SET status = 'connected', connected_at = COALESCE(connected_at, NOW()), ended_at = NULL
+       WHERE id = $1`,
+      [callId]
+    );
+
+    await insertEvent(client, callId, userId, 'participant_accepted');
+    await insertEvent(client, callId, userId, 'call_connected');
+    await client.query('COMMIT');
+
+    const callData = await fetchCallWithParticipants(callId);
+    res.json({ call: formatCall(callData) });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    console.error(`[POST /api/calls/${callId}/accept]`, err);
+    res.status(500).json({ error: 'Failed to accept call' });
+  } finally {
+    client.release();
   }
-
-  const { rows: partRows } = await pool.query(
-    `SELECT participant_status FROM call_participants
-     WHERE call_id = $1 AND user_id = $2`,
-    [callId, userId]
-  );
-  if (!partRows.length || !['invited', 'ringing'].includes(partRows[0].participant_status)) {
-    res.status(403).json({ error: 'Forbidden — not an invited participant' });
-    return;
-  }
-
-  await pool.query(
-    `UPDATE call_participants SET participant_status = 'joined', joined_at = NOW()
-     WHERE call_id = $1 AND user_id = $2`,
-    [callId, userId]
-  );
-
-  // Transition to connected — use COALESCE so we never overwrite an existing timestamp
-  await pool.query(
-    `UPDATE calls SET status = 'connected', connected_at = COALESCE(connected_at, NOW())
-     WHERE id = $1`,
-    [callId]
-  );
-
-  await insertEvent(pool, callId, userId, 'participant_accepted');
-  await insertEvent(pool, callId, userId, 'call_connected');
-
-  const callData = await fetchCallWithParticipants(callId);
-  res.json({ call: formatCall(callData) });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
