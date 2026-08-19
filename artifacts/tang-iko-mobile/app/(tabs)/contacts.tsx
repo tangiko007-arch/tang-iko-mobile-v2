@@ -453,6 +453,7 @@ export default function ContactsScreen() {
   // Keeping them out of module evaluation preserves the root first-frame guard.
   useEffect(() => {
     void (async () => {
+      await recordDiagnosticCheckpoint('CONTACTS_INIT', { screen: 'contacts' });
       await recordDiagnosticCheckpoint('CONTACTS_ROUTE_IMPORT_OK', { screen: 'contacts' });
       await recordDiagnosticCheckpoint('CONTACTS_MOUNT', { screen: 'contacts' });
     })();
@@ -465,8 +466,16 @@ export default function ContactsScreen() {
     try {
       const data = await fetchContacts(token);
       setContacts(data);
+      await recordDiagnosticCheckpoint('CONTACTS_LOAD_SUCCESS', {
+        screen: 'contacts',
+        metadata: { contactCount: data.length },
+      });
       // CONTACTS_RENDER_READY recorded in a post-commit effect (see below)
     } catch (err) {
+      await recordDiagnosticCheckpoint('CONTACTS_LOAD_FAIL', {
+        screen: 'contacts',
+        error: err,
+      });
       await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
         screen: 'contacts',
         error: err,
@@ -500,6 +509,10 @@ export default function ContactsScreen() {
     setPhoneSyncLoading(true);
     try {
       await recordDiagnosticCheckpoint('CONTACTS_PERMISSION_START', {
+        screen: 'contacts',
+        metadata: { permission: 'contacts' },
+      });
+      await recordDiagnosticCheckpoint('CONTACTS_PERM_REQ', {
         screen: 'contacts',
         metadata: { permission: 'contacts' },
       });

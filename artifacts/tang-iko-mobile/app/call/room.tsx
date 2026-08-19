@@ -1070,6 +1070,11 @@ function CallRoomScreen() {
           callId,
           callType: resolvedCallType,
         });
+        await recordDiagnosticCheckpoint('TOKEN_FETCH', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] TOKEN_START');
         const { token, wsUrl } = await fetchCallToken(callId);
         if (cancelled) return;
@@ -1276,7 +1281,11 @@ function CallRoomScreen() {
         });
         console.log('[CALLROOM] CONNECT_START');
         await Promise.race<void>([
-          room.connect(wsUrl, token, { autoSubscribe: true }),
+          recordDiagnosticCheckpoint('LIVEKIT_CONNECT_START', {
+            screen: 'call/room',
+            callId,
+            callType: resolvedCallType,
+          }).then(() => room.connect(wsUrl, token, { autoSubscribe: true })),
           new Promise<never>((_, reject) =>
             setTimeout(
               () => reject(new Error('Connection timed out. Please check your network and try again.')),
@@ -1286,6 +1295,11 @@ function CallRoomScreen() {
         ]);
         if (cancelled) { room.disconnect(); return; }
         await recordDiagnosticCheckpoint('ROOM_CONNECT_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
+        await recordDiagnosticCheckpoint('LIVEKIT_CONNECT_SUCCESS', {
           screen: 'call/room',
           callId,
           callType: resolvedCallType,
@@ -1354,6 +1368,15 @@ function CallRoomScreen() {
           });
           console.log('[CALLROOM] CAMERA_OK');
         }
+        await recordDiagnosticCheckpoint('TRACK_PUBLISH_SUCCESS', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+          metadata: {
+            hasAudio: true,
+            hasVideo: resolvedCallType === 'video' && !audioOnly && Boolean(videoTrackToPublish),
+          },
+        });
         if (cancelled) { room.disconnect(); return; }
 
         // 10. Update state — mark connected

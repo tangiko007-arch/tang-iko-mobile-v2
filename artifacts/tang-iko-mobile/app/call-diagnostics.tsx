@@ -5,7 +5,7 @@
  * Shows app version info, previous and current diagnostic sessions,
  * chronological checkpoints, last successful checkpoint, and last error.
  *
- * Buttons: "Copy Diagnostic Report" and "Clear Diagnostics".
+ * Buttons: "Copy Diagnostic Report" and "Clear Logs".
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -577,7 +577,7 @@ export default function CallDiagnosticsScreen() {
               },
             ]}
             accessibilityRole="button"
-            accessibilityLabel="Clear Diagnostics"
+            accessibilityLabel="Clear Logs"
             testID="clear-diagnostics"
           >
             {clearing ? (
@@ -585,7 +585,7 @@ export default function CallDiagnosticsScreen() {
             ) : (
               <Feather name="trash-2" size={16} color={colors.destructive} />
             )}
-            <Text style={[styles.btnText, { color: colors.destructive }]}>Clear Diagnostics</Text>
+            <Text style={[styles.btnText, { color: colors.destructive }]}>Clear Logs</Text>
           </Pressable>
 
           {actionMessage ? (
@@ -620,7 +620,7 @@ export default function CallDiagnosticsScreen() {
             testID="clear-diagnostics-confirmation"
           >
             <Feather name="alert-triangle" size={24} color={colors.destructive} />
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Clear Diagnostics?</Text>
+            <Text style={[styles.modalTitle, { color: colors.text }]}>Clear Logs?</Text>
             <Text style={[styles.modalBody, { color: colors.textMuted }]}>
               Remove all recorded diagnostic sessions and checkpoints?
             </Text>

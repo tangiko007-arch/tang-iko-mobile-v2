@@ -2,7 +2,7 @@
   "expo": {
     "name": "Tang Ik\u00f4",
     "slug": "tang-iko-mobile",
-    "version": "1.2.9",
+    "version": "1.2.10",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "tang-iko-mobile",
@@ -21,7 +21,7 @@
     "android": {
       "package": "mobiles.tangiko.com",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 29,
+      "versionCode": 30,
       "newArchEnabled": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -106,7 +106,7 @@
     "extra": {
       "buildProfile": "preview",
       "diagnosticBuild": "TANG-DIAG-004",
-      "androidVersionCode": 29,
+      "androidVersionCode": 30,
       "eas": {
         "projectId": "9f62d0bf-16d3-4e49-b8c0-6d546d7f1c18"
       }

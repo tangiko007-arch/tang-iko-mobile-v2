@@ -284,6 +284,11 @@ export function prepareCallMedia(
         callId: callId ?? undefined,
         callType,
       });
+      await recordDiagnosticCheckpoint('MEDIA_PREWARM_START', {
+        screen: 'prewarmedCallMedia',
+        callId: callId ?? undefined,
+        callType,
+      });
 
       const { audioOnly } = await requestMediaPermissions(callType);
       if (attempt !== generation) throw new Error('Media preparation superseded.');
@@ -316,6 +321,12 @@ export function prepareCallMedia(
             readyState: videoTrack.mediaStreamTrack?.readyState ?? 'unknown',
             muted: videoTrack.isMuted,
           },
+        });
+        await recordDiagnosticCheckpoint('MEDIA_PREWARM_CAM_OK', {
+          screen: 'prewarmedCallMedia',
+          callId: callId ?? undefined,
+          callType,
+          metadata: { trackExists: true },
         });
         snapshot = { ...snapshot, videoTrack, audioOnly };
         notify();
@@ -350,6 +361,12 @@ export function prepareCallMedia(
           readyState: audioTrack.mediaStreamTrack?.readyState ?? 'unknown',
           muted: audioTrack.isMuted,
         },
+      });
+      await recordDiagnosticCheckpoint('MEDIA_PREWARM_MIC_OK', {
+        screen: 'prewarmedCallMedia',
+        callId: callId ?? undefined,
+        callType,
+        metadata: { trackExists: true },
       });
 
       snapshot = {
@@ -395,6 +412,12 @@ export function prepareCallMedia(
       notify();
 
       await recordDiagnosticCheckpoint('PREWARM_ERROR', {
+        screen: 'prewarmedCallMedia',
+        callId: callId ?? undefined,
+        callType,
+        error,
+      });
+      await recordDiagnosticCheckpoint('MEDIA_PREWARM_FAIL', {
         screen: 'prewarmedCallMedia',
         callId: callId ?? undefined,
         callType,

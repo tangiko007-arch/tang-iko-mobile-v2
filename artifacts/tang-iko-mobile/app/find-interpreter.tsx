@@ -223,9 +223,16 @@ export default function FindInterpreterScreen() {
     setLoading(true);
     setError(null);
     try {
+      await recordDiagnosticCheckpoint('INTERPRETER_FETCH_START', {
+        screen: 'find-interpreter',
+      });
       const list = await getImmediateInterpreters();
       if (interpreterLoadSequenceRef.current !== loadSequence) return;
       setInterpreters(list);
+      await recordDiagnosticCheckpoint('INTERPRETER_FETCH_SUCCESS', {
+        screen: 'find-interpreter',
+        metadata: { count: list.length },
+      });
       // INTERPRETER_RENDER_READY fires post-commit via the effect above
     } catch (err) {
       if (interpreterLoadSequenceRef.current !== loadSequence) return;
