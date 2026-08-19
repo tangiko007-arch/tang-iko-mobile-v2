@@ -163,6 +163,10 @@ export default function IncomingCallScreen() {
             if (TERMINAL_STATUSES.has(fresh.status)) {
               clearInterval(pollRef.current!);
               dismiss();
+            } else {
+              // Refresh server activity while the incoming screen remains
+              // visible so a user who takes longer to answer is not swept.
+              void markRinging(callId).catch(() => {});
             }
           } catch {
             // Network error during poll — keep trying
@@ -216,7 +220,13 @@ export default function IncomingCallScreen() {
       });
     } catch (err: unknown) {
       if (!screenActiveRef.current) return;
-      releasePrewarmedCallMedia(callId);
+        if (mediaTransferredRef.current) {
+          await leaveCall(callId).catch((leaveError) => {
+            console.warn('[IncomingCall] Could not leave after room handoff failure:', leaveError);
+          });
+          mediaTransferredRef.current = false;
+        }
+        releasePrewarmedCallMedia(callId, { force: true });
       // FIX-015 (Part 10): /accept returns 409 when the call is already in a
       // terminal state (cancelled, declined, completed, failed).  In that case
       // we show "Call no longer available" and silently dismiss — do NOT

@@ -4,9 +4,11 @@
  * Call lifecycle management + LiveKit token endpoint.
  *
  * POST   /api/calls                              — create call
+ * POST   /api/calls/force-cleanup                — clear this user's stale calls
  * GET    /api/calls/history                      — call history (participant only)
  * GET    /api/calls/:id                          — call detail  (participant only)
  * POST   /api/calls/:id/ringing                  — record participant ringing
+ * POST   /api/calls/:id/heartbeat                — refresh call activity
  * POST   /api/calls/:id/accept                   — accept call
  * POST   /api/calls/:id/decline                  — decline call
  * POST   /api/calls/:id/cancel                   — cancel (creator only, pre-connect)
@@ -49,10 +51,20 @@ async function ensureCallTables(): Promise<void> {
       created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       ringing_at    TIMESTAMPTZ,
       connected_at  TIMESTAMPTZ,
+      last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       ended_at      TIMESTAMPTZ,
       ended_by      UUID        REFERENCES users(id)
     )
   `);
+  await pool.query(
+    `ALTER TABLE IF EXISTS calls
+       ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ`
+  );
+  await pool.query(
+    `UPDATE calls
+        SET last_activity_at = COALESCE(last_activity_at, connected_at, ringing_at, created_at)
+      WHERE last_activity_at IS NULL`
+  );
   await pool.query(
     `CREATE INDEX IF NOT EXISTS idx_calls_created_by ON calls(created_by)`
   );
@@ -120,6 +132,55 @@ async function insertEvent(
      VALUES ($1, $2, $3, $4, $5)`,
     [randomUUID(), callId, actorUserId, eventType, metadata ? JSON.stringify(metadata) : null]
   );
+}
+
+const ACTIVE_CALL_STATUSES = ['calling', 'ringing', 'connected'] as const;
+const CALL_ACTIVITY_TIMEOUT_SECONDS = 90;
+
+/**
+ * Mark stale calls involving a user as failed while holding the caller lock.
+ * Call and participant updates share the same transaction so a concurrent
+ * accept/heartbeat cannot resurrect an ended session.
+ */
+async function sweepStaleCallsForUser(
+  db: Queryable,
+  userId: string,
+  reason: string,
+): Promise<string[]> {
+  const { rows } = await db.query(
+    `UPDATE calls c
+        SET status = 'failed',
+            ended_at = COALESCE(ended_at, NOW()),
+            last_activity_at = NOW()
+      WHERE c.status = ANY($1::text[])
+        AND c.last_activity_at < NOW() - ($2::int * INTERVAL '1 second')
+        AND EXISTS (
+          SELECT 1
+            FROM call_participants cp
+           WHERE cp.call_id = c.id
+             AND cp.user_id = $3
+             AND cp.participant_status NOT IN ('left', 'declined', 'removed')
+        )
+      RETURNING c.id`,
+    [ACTIVE_CALL_STATUSES, CALL_ACTIVITY_TIMEOUT_SECONDS, userId],
+  );
+  const staleIds = rows.map((row: { id: string }) => row.id);
+  if (staleIds.length === 0) return staleIds;
+
+  await db.query(
+    `UPDATE call_participants
+        SET participant_status = 'left', left_at = COALESCE(left_at, NOW())
+      WHERE call_id = ANY($1::uuid[])
+        AND participant_status NOT IN ('left', 'removed')`,
+    [staleIds],
+  );
+  for (const callId of staleIds) {
+    await insertEvent(db, callId, userId, 'call_failed', {
+      reason,
+      timeoutSeconds: CALL_ACTIVITY_TIMEOUT_SECONDS,
+    });
+  }
+  return staleIds;
 }
 
 async function fetchCallWithParticipants(callId: string) {
@@ -201,7 +262,7 @@ router.post('/', requireAuth, async (req, res) => {
     return;
   }
 
-  // ── Stale call timeout (90 s, this caller only) ───────────────────────────
+    // ── Stale call timeout (90 s, this caller only) ───────────────────────────
   //
   // A call stuck in setup, or a connected call with no active participants,
   // represents an abandoned session (crash, network drop, app kill, or ring
@@ -241,6 +302,11 @@ router.post('/', requireAuth, async (req, res) => {
   try {
     await client.query('BEGIN');
 
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext('tangiko_call_user'), hashtext($1))`,
+      [callerId],
+    );
+
     // hashtext() maps the key string to a 32-bit int; combined with a fixed
     // namespace int this gives a two-int advisory lock scoped to this pair.
     await client.query(
@@ -250,44 +316,9 @@ router.post('/', requireAuth, async (req, res) => {
 
     // ── Stale call timeout sweep (90 s, this caller only) ─────────────────
     // Runs BEFORE the duplicate guard so stale records cannot block new calls.
-    const { rows: staleCalls } = await client.query(
-      `UPDATE calls c
-       SET status = 'failed', ended_at = NOW()
-       WHERE c.created_by = $1
-         AND c.status IN ('calling', 'ringing', 'connected')
-         AND c.created_at < NOW() - INTERVAL '90 seconds'
-         AND (
-           c.connected_at IS NULL
-           OR NOT EXISTS (
-             SELECT 1
-             FROM call_participants active_participant
-             WHERE active_participant.call_id = c.id
-               AND active_participant.participant_status = 'joined'
-               AND active_participant.left_at IS NULL
-           )
-         )
-       RETURNING c.id`,
-      [callerId]
-    );
-
-    if (staleCalls.length > 0) {
-      const staleIds = staleCalls.map((r: { id: string }) => r.id);
+    const staleIds = await sweepStaleCallsForUser(client, callerId, 'stale_timeout');
+    if (staleIds.length > 0) {
       console.info(`[calls] Stale cleanup: ${staleIds.length} call(s) → failed`, staleIds);
-
-      // No stale call retains an active participant after it is failed.
-      await client.query(
-        `UPDATE call_participants SET participant_status = 'left', left_at = NOW()
-         WHERE call_id = ANY($1::uuid[])
-           AND participant_status IN ('invited', 'ringing', 'accepted', 'joined')`,
-        [staleIds]
-      );
-
-      // Record a call_failed event for each stale call (audit trail)
-      for (const staleCall of staleCalls) {
-        await insertEvent(client, staleCall.id, null, 'call_failed', {
-          reason: 'stale_timeout',
-        });
-      }
     }
 
     // ── Duplicate active-call guard ────────────────────────────────────────
@@ -550,7 +581,9 @@ router.post('/:id/ringing', requireAuth, validateUuidParam('id'), async (req, re
 
   const callUpdate = await pool.query(
     `UPDATE calls
-     SET status = 'ringing', ringing_at = COALESCE(ringing_at, NOW())
+     SET status = 'ringing',
+         ringing_at = COALESCE(ringing_at, NOW()),
+         last_activity_at = NOW()
      WHERE id = $1 AND status IN ('calling', 'ringing')
      RETURNING id`,
     [callId]
@@ -561,6 +594,60 @@ router.post('/:id/ringing', requireAuth, validateUuidParam('id'), async (req, re
   }
 
   await insertEvent(pool, callId, userId, 'participant_ringing');
+  res.json({ ok: true });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/force-cleanup — fail stale calls for the current user
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/force-cleanup', requireAuth, async (req, res) => {
+  const userId = req.user!.userId;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext('tangiko_call_user'), hashtext($1))`,
+      [userId],
+    );
+    const callIds = await sweepStaleCallsForUser(client, userId, 'client_force_cleanup');
+    await client.query('COMMIT');
+    res.json({ ok: true, cleanedCount: callIds.length, callIds });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    console.error('[POST /api/calls/force-cleanup]', err);
+    res.status(500).json({ error: 'Failed to clean up stale calls' });
+  } finally {
+    client.release();
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /api/calls/:id/heartbeat — refresh activity for an active participant
+// ─────────────────────────────────────────────────────────────────────────────
+
+router.post('/:id/heartbeat', requireAuth, validateUuidParam('id'), async (req, res) => {
+  const { id: callId } = req.params as Record<string, string>;
+  const userId = req.user!.userId;
+  const result = await pool.query(
+    `UPDATE calls c
+        SET last_activity_at = NOW()
+      WHERE c.id = $1
+        AND c.status = ANY($2::text[])
+        AND EXISTS (
+          SELECT 1 FROM call_participants cp
+           WHERE cp.call_id = c.id
+             AND cp.user_id = $3
+             AND cp.participant_status IN ('joined', 'accepted', 'ringing', 'invited')
+             AND cp.left_at IS NULL
+        )
+      RETURNING c.id`,
+    [callId, ACTIVE_CALL_STATUSES, userId],
+  );
+  if (!result.rowCount) {
+    res.status(409).json({ error: 'Call is no longer active for this participant' });
+    return;
+  }
   res.json({ ok: true });
 });
 
@@ -619,7 +706,10 @@ router.post('/:id/accept', requireAuth, validateUuidParam('id'), async (req, res
     // Transition to connected — use COALESCE so we never overwrite an existing timestamp.
     await client.query(
       `UPDATE calls
-       SET status = 'connected', connected_at = COALESCE(connected_at, NOW()), ended_at = NULL
+       SET status = 'connected',
+           connected_at = COALESCE(connected_at, NOW()),
+           last_activity_at = NOW(),
+           ended_at = NULL
        WHERE id = $1`,
       [callId]
     );
@@ -767,7 +857,8 @@ router.post('/:id/cancel', requireAuth, validateUuidParam('id'), async (req, res
   }
 
   await pool.query(
-    `UPDATE calls SET status = 'cancelled', ended_at = NOW(), ended_by = $2
+    `UPDATE calls SET status = 'cancelled', ended_at = NOW(), ended_by = $2,
+                     last_activity_at = NOW()
      WHERE id = $1`,
     [callId, userId]
   );
@@ -900,7 +991,8 @@ router.post('/:id/leave', requireAuth, validateUuidParam('id'), async (req, res)
   );
   if (activeRows[0].cnt <= 1) {
     await pool.query(
-      `UPDATE calls SET status = 'completed', ended_at = NOW(), ended_by = $2
+      `UPDATE calls SET status = 'completed', ended_at = NOW(), ended_by = $2,
+                       last_activity_at = NOW()
        WHERE id = $1`,
       [callId, userId]
     );

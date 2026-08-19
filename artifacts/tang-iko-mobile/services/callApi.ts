@@ -8,8 +8,10 @@
  *
  * Functions mirror the backend endpoints 1-to-1:
  *   createCall        → POST   /api/calls
+ *   forceCleanupCalls → POST   /api/calls/force-cleanup
  *   getCall           → GET    /api/calls/:id
  *   markRinging       → POST   /api/calls/:id/ringing
+ *   heartbeatCall     → POST   /api/calls/:id/heartbeat
  *   acceptCall        → POST   /api/calls/:id/accept
  *   declineCall       → POST   /api/calls/:id/decline
  *   cancelCall        → POST   /api/calls/:id/cancel
@@ -145,6 +147,22 @@ export async function createCall(
 }
 
 /**
+ * Fail stale calls involving the authenticated user. Safe to call during
+ * launch recovery or before retrying a failed call attempt.
+ */
+export async function forceCleanupCalls(): Promise<{ cleanedCount: number; callIds: string[] }> {
+  const res = await authedFetch(`${BASE_URL}/calls/force-cleanup`, {
+    method: 'POST',
+  });
+  await throwOnError(res, 'forceCleanupCalls');
+  const data = await res.json() as { cleanedCount?: number; callIds?: string[] };
+  return {
+    cleanedCount: data.cleanedCount ?? 0,
+    callIds: data.callIds ?? [],
+  };
+}
+
+/**
  * Fetch full call detail with all participants.
  * Requires the caller to be a participant.
  */
@@ -164,6 +182,18 @@ export async function markRinging(callId: string): Promise<void> {
     method: 'POST',
   });
   await throwOnError(res, 'markRinging');
+}
+
+/**
+ * Keep an active call alive while the app is connected. The server uses this
+ * timestamp to distinguish a live session from a process that was killed.
+ */
+export async function heartbeatCall(callId: string): Promise<void> {
+  const res = await authedFetch(`${BASE_URL}/calls/${callId}/heartbeat`, {
+    method: 'POST',
+  });
+  if (!res.ok && res.status === 409) return;
+  await throwOnError(res, 'heartbeatCall');
 }
 
 /**

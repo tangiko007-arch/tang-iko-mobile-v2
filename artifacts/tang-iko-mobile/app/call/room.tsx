@@ -59,6 +59,7 @@ import {
   endCall    as apiEndCall,
   leaveCall  as apiLeaveCall,
   failCall   as apiFailCall,
+  heartbeatCall,
 } from '@/services/callApi';
 import type { CallParticipant } from '@/services/callApi';
 import {
@@ -1506,7 +1507,7 @@ function CallRoomScreen() {
             attemptRoom = null;
           }
           AudioSession.stopAudioSession().catch(() => {});
-          releasePrewarmedCallMedia(callId);
+          releasePrewarmedCallMedia(callId, { force: true });
 
           // Phase 10: persistent error screen for pre-connect failures.
           // If we were already in an active call, fall back to Alert (less disruptive).
@@ -1537,19 +1538,35 @@ function CallRoomScreen() {
         room.disconnect();
         roomRef.current = null;
       }
-      releasePrewarmedCallMedia(callId);
+      releasePrewarmedCallMedia(callId, { force: true });
       setLkRoom(null);   // clear so LiveCaptionsOverlay removes its listener
       AudioSession.stopAudioSession().catch(() => {});
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callId, permissionStatus, connectAttempt]);
 
+  // Keep the server-side session alive while this route is mounted. This
+  // covers the calling/ringing/connecting window as well as an established
+  // LiveKit room, so a slow native setup is not mistaken for a ghost call.
+  useEffect(() => {
+    if (!callId || connectionState === 'failed') return;
+
+    const sendHeartbeat = () => {
+      void heartbeatCall(callId).catch((error) => {
+        console.warn('[room] Call heartbeat failed:', error);
+      });
+    };
+    sendHeartbeat();
+    const interval = setInterval(sendHeartbeat, 20_000);
+    return () => clearInterval(interval);
+  }, [callId, connectionState]);
+
   // If the connection effect never starts, still release prepared tracks.
   // A visible initialization failure remains retryable; only mark the DB call
   // failed when the user actually leaves that error screen.
   useEffect(
     () => () => {
-      releasePrewarmedCallMedia(callId);
+      releasePrewarmedCallMedia(callId, { force: true });
       if (callId && initFailedRef.current && !everConnectedRef.current) {
         apiFailCall(callId).catch((error) => {
           console.warn('[room] Fail API when abandoning init error:', error);

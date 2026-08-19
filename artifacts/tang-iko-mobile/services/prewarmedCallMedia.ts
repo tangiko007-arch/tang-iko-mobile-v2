@@ -12,6 +12,13 @@ import { recordDiagnosticCheckpoint } from '@/services/diagnosticLogger';
 
 export type PrewarmedMediaStatus = 'idle' | 'preparing' | 'ready' | 'error';
 export type PrewarmedMediaOwner = 'entry' | 'room' | null;
+export interface ReleasePrewarmedMediaOptions {
+  /**
+   * Room cleanup is the only path allowed to stop room-owned native tracks.
+   * Entry screens omit this so route unmounts cannot tear down transferred media.
+   */
+  force?: boolean;
+}
 
 export interface PrewarmedCallMedia {
   callId: string | null;
@@ -166,7 +173,7 @@ export function claimPrewarmedCallMedia(callId: string): void {
 export function transferPrewarmedCallMediaToRoom(callId: string): void {
   if (!callId) return;
   if (snapshot.callId && snapshot.callId !== callId) {
-    releasePrewarmedCallMedia();
+    releasePrewarmedCallMedia(undefined, { force: true });
   }
   const previousOwner = snapshot.owner ?? 'none';
   snapshot = { ...snapshot, callId, owner: 'room' };
@@ -192,7 +199,10 @@ export function transferPrewarmedCallMediaToRoom(callId: string): void {
   });
 }
 
-export function releasePrewarmedCallMedia(callId?: string): void {
+export function releasePrewarmedCallMedia(
+  callId?: string,
+  options: ReleasePrewarmedMediaOptions = {},
+): void {
   if (callId && snapshot.callId && snapshot.callId !== callId) {
     void recordDiagnosticCheckpoint('MEDIA_RELEASE_SKIPPED_OWNER_MISMATCH', {
       screen: 'prewarmedCallMedia',
@@ -201,6 +211,15 @@ export function releasePrewarmedCallMedia(callId?: string): void {
         currentCallId: snapshot.callId ?? 'none',
         requestedCallId: callId,
       },
+    });
+    return;
+  }
+  if (snapshot.owner === 'room' && !options.force) {
+    void recordDiagnosticCheckpoint('MEDIA_RELEASE_SKIPPED_ROOM_OWNER', {
+      screen: 'prewarmedCallMedia',
+      callId: callId ?? snapshot.callId ?? undefined,
+      callType: snapshot.callType ?? undefined,
+      metadata: { requestedBy: 'entry_screen' },
     });
     return;
   }
@@ -255,7 +274,7 @@ export function prepareCallMedia(
     if (snapshot.status === 'preparing' && preparationPromise) return preparationPromise;
   }
 
-  releasePrewarmedCallMedia();
+  releasePrewarmedCallMedia(undefined, { force: true });
   const attempt = generation;
   snapshot = {
     ...EMPTY_MEDIA,
@@ -445,7 +464,7 @@ export async function recreateCallMedia(
     callId,
     callType,
   });
-  releasePrewarmedCallMedia(callId);
+  releasePrewarmedCallMedia(callId, { force: true });
   transferPrewarmedCallMediaToRoom(callId);
   const result = await prepareCallMedia(callType, callId);
   await recordDiagnosticCheckpoint('MEDIA_RECREATE_OK', {

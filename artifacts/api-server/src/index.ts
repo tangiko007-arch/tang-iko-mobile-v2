@@ -75,19 +75,19 @@ app.listen(port, (err) => {
       logger.warn({ err }, "[startup] is_admin DEFAULT migration skipped (non-fatal)")
     );
 
-  // ── Global stale pre-connect sweep ────────────────────────────────────────
+  // ── Global stale session sweep ────────────────────────────────────────────
   // The per-caller sweep in POST /api/calls only runs when the SAME caller
   // makes a new call attempt. Calls abandoned by users who never retry (crash,
   // app kill, network drop) accumulate indefinitely and block future calls.
-  // This global sweep runs once at startup and every 5 minutes thereafter,
-  // clearing any pre-connect call older than 90 s regardless of who created it.
+  // Heartbeats keep live sessions fresh; anything active for 90 s without one
+  // is closed regardless of who created it.
   async function sweepStaleCalls() {
     try {
       const { rows: stale } = await pool.query<{ id: string }>(
         `UPDATE calls SET status = 'failed', ended_at = NOW()
-         WHERE status IN ('calling', 'ringing')
-           AND connected_at IS NULL
-           AND created_at < NOW() - INTERVAL '90 seconds'
+         WHERE status IN ('calling', 'ringing', 'connected')
+           AND COALESCE(last_activity_at, connected_at, ringing_at, created_at)
+                 < NOW() - INTERVAL '90 seconds'
          RETURNING id`
       );
       if (stale.length > 0) {
