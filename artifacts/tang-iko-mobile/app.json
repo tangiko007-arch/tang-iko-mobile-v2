@@ -54,7 +54,7 @@
       "favicon": "./assets/favicon.png",
       "bundler": "metro",
       "display": "standalone",
-      "themeColor": "#000000",
+      "themeColor": "#0F172A",
       "name": "Tang Ikô",
       "shortName": "TangIkô",
       "description": "Instant interpretation, anywhere.",

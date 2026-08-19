@@ -99,6 +99,38 @@ function prepareDirectories(timestamp) {
 }
 
 /**
+ * Expo's web export copies public assets but does not serialize runtime <Head>
+ * entries into index.html. Add the PWA document metadata after the export so
+ * browsers can evaluate installability before the JavaScript bundle executes.
+ */
+function injectPwaHead(webOutputDir) {
+  const indexPath = path.join(webOutputDir, 'index.html');
+  const html = fs.readFileSync(indexPath, 'utf-8');
+
+  if (html.includes('data-tangiko-pwa="true"')) return;
+
+  const pwaHead = `
+    <meta data-tangiko-pwa="true" name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="TangIkô" />
+    <meta name="theme-color" content="#0F172A" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192-maskable.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/icon-512-maskable.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  `;
+
+  if (!html.includes('</head>')) {
+    throw new Error('Web export index.html is missing a closing head tag');
+  }
+
+  fs.writeFileSync(indexPath, html.replace('</head>', `${pwaHead}</head>`));
+  console.log('Injected static PWA metadata into web index.html');
+}
+
+/**
  * Run `expo export --platform web` and copy the output plus the public/
  * directory into static-build/web/ so serve.js can serve them.
  */
@@ -158,6 +190,8 @@ async function buildWebExport() {
       }
     }
   }
+
+  injectPwaHead(webOutputDir);
 
   // Verify expected PWA assets are present.
   const required = ['index.html', 'sw.js', 'manifest.webmanifest'];

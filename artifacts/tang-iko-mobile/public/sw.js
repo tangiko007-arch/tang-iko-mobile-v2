@@ -6,10 +6,18 @@
  * straight to the network so stale personal data cannot leak across accounts.
  */
 
-const CACHE_NAME = 'tang-iko-shell-v1';
+const CACHE_NAME = 'tang-iko-shell-v2';
 
 // Files pre-cached at install time (the bare minimum needed to show the UI).
-const PRECACHE_URLS = ['/', '/index.html', '/favicon.ico', '/icon.png'];
+const PRECACHE_URLS = [
+  '/',
+  '/index.html',
+  '/favicon.ico',
+  '/icon-192-maskable.png',
+  '/icon-512-maskable.png',
+  '/apple-touch-icon.png',
+  '/manifest.webmanifest',
+];
 
 // ── Install ───────────────────────────────────────────────────────────────────
 self.addEventListener('install', (event) => {

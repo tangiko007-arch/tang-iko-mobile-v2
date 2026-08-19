@@ -23,3 +23,4 @@
 - [TangIKO diagnostic evidence](tangiko-diagnostic-evidence.md) — START checkpoints fail closed; native crash/video stability requires physical Android evidence
 - [GitHub workflow publishing](github-workflow-publishing.md) — workflow-file pushes require the secure GitHub token’s separate workflow scope
 - [TangIKO local Android export](tangiko-local-android-export.md) — ship tracked source only; exclude ignored env files, generated native output, secrets, caches, and nested archives
+- [TangIKO PWA web export](tangiko-pwa-web-export.md) — Expo runtime Head tags are not serialized into the static web export; inject PWA metadata after export.

@@ -31,6 +31,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { PwaInstallPrompt } from '@/components/PwaInstallPrompt';
 import { router, Stack, useRouter, useSegments } from 'expo-router';
 import Head from 'expo-router/head';
 import * as SplashScreen from 'expo-splash-screen';
@@ -425,6 +426,7 @@ function RootLayoutInner() {
           </QueryClientProvider>
         </ErrorBoundary>
       )}
+      <PwaInstallPrompt />
     </SafeAreaProvider>
   );
 }
@@ -447,15 +449,22 @@ const innerStyles = StyleSheet.create({
 export default function RootLayout() {
   return (
     <RootErrorBoundary>
-      {/* PWA manifest link — injected into <head> on web, no-op on native */}
+      {/* Metro's dev HTML is runtime-rendered, so retain these tags for preview. */}
       {Platform.OS === 'web' && (
         <Head>
           <link rel="manifest" href="/manifest.webmanifest" />
+          <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1, viewport-fit=cover"
+          />
           <meta name="mobile-web-app-capable" content="yes" />
           <meta name="apple-mobile-web-app-capable" content="yes" />
           <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
           <meta name="apple-mobile-web-app-title" content="TangIkô" />
-          <link rel="apple-touch-icon" href="/icon.png" />
+          <meta name="theme-color" content="#0F172A" />
+          <link rel="icon" type="image/png" sizes="192x192" href="/icon-192-maskable.png" />
+          <link rel="icon" type="image/png" sizes="512x512" href="/icon-512-maskable.png" />
+          <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
         </Head>
       )}
       <RootLayoutInner />
