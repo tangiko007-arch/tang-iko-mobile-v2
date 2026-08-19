@@ -74,6 +74,7 @@ import type { PrewarmedCallMedia } from '@/services/prewarmedCallMedia';
 import { saveTranscript } from '@/services/transcriptApi';
 import type { TranscriptSegmentInput } from '@/services/transcriptApi';
 import { recordDiagnosticCheckpoint } from '@/services/diagnosticLogger';
+import { teardownLiveKitRoom } from '@/services/liveKitRoomCleanup';
 import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
 import { ContactPickerModal }   from '@/components/call/ContactPickerModal';
 
@@ -90,6 +91,50 @@ import { VideoView, AudioSession } from '@/services/liveKitComponents';
 import { useRingtone } from '@/hooks/useRingtone';
 
 const { width: SW, height: SH } = Dimensions.get('window');
+const AUDIO_SESSION_STOP_TIMEOUT_MS = 1_200;
+const NATIVE_MEDIA_OPERATION_TIMEOUT_MS = 900;
+let audioSessionStopInFlight: Promise<void> | null = null;
+
+function stopAudioSessionSafely(reason: string): Promise<void> {
+  if (!audioSessionStopInFlight) {
+    const nativeStop = AudioSession.stopAudioSession().catch((error) => {
+      console.warn(`[CALLROOM] Audio session stop failed (${reason}):`, error);
+    });
+    audioSessionStopInFlight = nativeStop;
+    void nativeStop.finally(() => {
+      if (audioSessionStopInFlight === nativeStop) audioSessionStopInFlight = null;
+    });
+  }
+
+  const nativeStop = audioSessionStopInFlight;
+  return (async () => {
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    const timedOut = new Promise<void>((resolve) => {
+      timeout = setTimeout(() => {
+        console.warn(`[CALLROOM] Audio session stop timed out (${reason})`);
+        resolve();
+      }, AUDIO_SESSION_STOP_TIMEOUT_MS);
+    });
+    await Promise.race([nativeStop, timedOut]);
+    if (timeout) clearTimeout(timeout);
+  })();
+}
+
+async function waitForNativeMediaOperation(operation: Promise<void>): Promise<void> {
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  const settledOperation = operation.catch(() => {
+    // The originating control handler reports this error. A failed camera or
+    // microphone operation must never prevent teardown from continuing.
+  });
+  const timedOut = new Promise<void>((resolve) => {
+    timeout = setTimeout(() => {
+      console.warn('[CALLROOM] Native media operation timed out during teardown');
+      resolve();
+    }, NATIVE_MEDIA_OPERATION_TIMEOUT_MS);
+  });
+  await Promise.race([settledOperation, timedOut]);
+  if (timeout) clearTimeout(timeout);
+}
 
 // ─── Colours ──────────────────────────────────────────────────────────────────
 
@@ -764,6 +809,127 @@ function CallRoomScreen() {
   const everConnectedRef         = useRef(false);
   /** Tracks a visible pre-connect failure so leaving (not retrying) can fail the DB call. */
   const initFailedRef            = useRef(false);
+  /** Prevents state updates from asynchronous native cleanup after route unmount. */
+  const screenMountedRef         = useRef(true);
+  /** Serializes call exits so rapid taps and terminal events cannot teardown twice. */
+  const exitInFlightRef          = useRef(false);
+  /** One native camera/microphone operation may run at a time. */
+  const nativeMediaOperationRef  = useRef<Promise<void> | null>(null);
+  /** Makes current-room teardown idempotent while native cleanup is in flight. */
+  const teardownOperationRef     = useRef<Promise<void> | null>(null);
+  /** Delayed terminal-state navigation must be cancelled on every other exit. */
+  const exitTimersRef            = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  const clearExitTimers = useCallback(() => {
+    for (const timer of exitTimersRef.current) clearTimeout(timer);
+    exitTimersRef.current.clear();
+  }, []);
+
+  const resetRoomMediaState = useCallback(() => {
+    if (!screenMountedRef.current) return;
+    setLkRoom(null);
+    setLocalParticipant(null);
+    setLocalVideoTrack(null);
+    setRemoteParticipants([]);
+    setActiveSpeakerIds(new Set());
+    setConnected(false);
+    setAvailableOutputs([]);
+    setCurrentOutput(null);
+    setShowOutputPicker(false);
+    setShowParticipants(false);
+    setShowAddPicker(false);
+  }, []);
+
+  const teardownCurrentRoom = useCallback((reason: string): Promise<void> => {
+    if (teardownOperationRef.current) return teardownOperationRef.current;
+
+    clearExitTimers();
+    const teardown = (async () => {
+      const nativeOperation = nativeMediaOperationRef.current;
+      if (nativeOperation) await waitForNativeMediaOperation(nativeOperation);
+
+      isConnectingRef.current = false;
+      const room = roomRef.current;
+      if (room) roomRef.current = null;
+
+      // Clear every React-held native track/room reference before navigation.
+      resetRoomMediaState();
+      releasePrewarmedCallMedia(callId, { force: true });
+
+      if (room) await teardownLiveKitRoom(room, reason);
+      await stopAudioSessionSafely(reason);
+    })().catch((error) => {
+      console.warn(`[CALLROOM] Teardown failed (${reason}):`, error);
+    });
+
+    teardownOperationRef.current = teardown;
+    void teardown.finally(() => {
+      if (teardownOperationRef.current === teardown) teardownOperationRef.current = null;
+    });
+    return teardown;
+  }, [callId, clearExitTimers, resetRoomMediaState]);
+
+  const leaveCallRoute = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)');
+    }
+  }, [router]);
+
+  const navigateBackAfterCleanup = useCallback(async (reason: string) => {
+    if (exitInFlightRef.current) return;
+    exitInFlightRef.current = true;
+    intentionalDisconnectRef.current = true;
+    try {
+      await teardownCurrentRoom(reason);
+    } finally {
+      if (screenMountedRef.current) leaveCallRoute();
+    }
+  }, [leaveCallRoute, teardownCurrentRoom]);
+
+  const scheduleExitAfterCleanup = useCallback((delayMs: number, reason: string) => {
+    if (exitInFlightRef.current) return;
+    exitInFlightRef.current = true;
+    intentionalDisconnectRef.current = true;
+    const cleanup = teardownCurrentRoom(reason);
+    const timer = setTimeout(() => {
+      exitTimersRef.current.delete(timer);
+      void cleanup.finally(() => {
+        if (screenMountedRef.current) leaveCallRoute();
+      });
+    }, delayMs);
+    exitTimersRef.current.add(timer);
+  }, [leaveCallRoute, teardownCurrentRoom]);
+
+  useEffect(() => {
+    screenMountedRef.current = true;
+    return () => {
+      screenMountedRef.current = false;
+      clearExitTimers();
+    };
+  }, [clearExitTimers]);
+
+  const runNativeMediaOperation = useCallback(async (
+    label: string,
+    operation: () => Promise<void>,
+  ): Promise<boolean> => {
+    if (exitInFlightRef.current || nativeMediaOperationRef.current) return false;
+
+    const pending = Promise.resolve().then(operation);
+    nativeMediaOperationRef.current = pending;
+    try {
+      await pending;
+      return true;
+    } catch (error) {
+      console.warn(`[room] ${label} error:`, error);
+      return false;
+    } finally {
+      if (nativeMediaOperationRef.current === pending) {
+        nativeMediaOperationRef.current = null;
+      }
+    }
+  }, []);
 
   // Bind any media prepared by the originating screen to this call and expose
   // its camera track immediately. The PiP can therefore render while token
@@ -880,7 +1046,7 @@ function CallRoomScreen() {
             ['declined', 'cancelled', 'failed'].includes(data.status)) {
           intentionalDisconnectRef.current = true; // prevent duplicate API calls
           setConnectionState('failed');             // triggers HUD message
-          setTimeout(() => { if (!cancelled) router.back(); }, 2200);
+          scheduleExitAfterCleanup(2200, `terminal_status_${data.status}`);
           return;
         }
 
@@ -891,8 +1057,7 @@ function CallRoomScreen() {
         if (myPart?.participantStatus === 'removed') {
           Alert.alert('Removed', 'You have been removed from this call by the host.');
           intentionalDisconnectRef.current = true;
-          roomRef.current?.disconnect();
-          router.back();
+          void navigateBackAfterCleanup('participant_removed');
         }
       } catch {
         // Non-fatal poll error — will retry on next interval
@@ -977,7 +1142,7 @@ function CallRoomScreen() {
       Alert.alert(
         'Unable to start call.',
         'No call ID was provided. Please go back and try again.',
-        [{ text: 'Go Back', onPress: () => router.back() }],
+        [{ text: 'Go Back', onPress: () => { void navigateBackAfterCleanup('missing_call_id'); } }],
       );
       return;
     }
@@ -1277,8 +1442,8 @@ function CallRoomScreen() {
                 );
               }
             }
-            // Give user 1.8 s to read the state badge before navigating away
-            setTimeout(() => { if (!cancelled) router.back(); }, 1800);
+            // Give user 1.8 s to read the state badge before releasing the route.
+            scheduleExitAfterCleanup(1800, 'unexpected_disconnect');
           });
 
         // 7. Configure audio session with call-type-aware defaults (FIX-014)
@@ -1356,7 +1521,10 @@ function CallRoomScreen() {
             )
           ),
         ]);
-        if (cancelled) { room.disconnect(); return; }
+        if (cancelled) {
+          void teardownLiveKitRoom(room, 'connect_cancelled');
+          return;
+        }
         await recordDiagnosticCheckpoint('ROOM_CONNECT_OK', {
           screen: 'call/room',
           callId,
@@ -1440,7 +1608,10 @@ function CallRoomScreen() {
             hasVideo: resolvedCallType === 'video' && !audioOnly && Boolean(videoTrackToPublish),
           },
         });
-        if (cancelled) { room.disconnect(); return; }
+        if (cancelled) {
+          void teardownLiveKitRoom(room, 'publish_cancelled');
+          return;
+        }
 
         // 10. Update state — mark connected
         currentPhase = 'CALL_CONNECTED';
@@ -1504,12 +1675,11 @@ function CallRoomScreen() {
           setConnectionState('failed');
           initFailedRef.current = !everConnectedRef.current;
           if (attemptRoom) {
-            attemptRoom.removeAllListeners();
-            attemptRoom.disconnect();
+             void teardownLiveKitRoom(attemptRoom, 'initialization_failed');
             if (roomRef.current === attemptRoom) roomRef.current = null;
             attemptRoom = null;
           }
-          AudioSession.stopAudioSession().catch(() => {});
+           void stopAudioSessionSafely('initialization_failed');
           releasePrewarmedCallMedia(callId, { force: true });
 
           // Phase 10: persistent error screen for pre-connect failures.
@@ -1523,7 +1693,7 @@ function CallRoomScreen() {
               isTimeout
                 ? 'The call connection timed out. Please check your network and try again.'
                 : 'Could not connect to the call. Please check your network or try again.',
-              [{ text: 'Go Back', onPress: () => router.back() }]
+              [{ text: 'Go Back', onPress: () => { void navigateBackAfterCleanup('connection_failed'); } }]
             );
           }
         }
@@ -1533,13 +1703,12 @@ function CallRoomScreen() {
         // including cancellation between awaited initialization steps.
         if (!roomSetupSucceeded) {
           if (attemptRoom) {
-            attemptRoom.removeAllListeners();
-            attemptRoom.disconnect();
+             void teardownLiveKitRoom(attemptRoom, 'setup_aborted');
             if (roomRef.current === attemptRoom) roomRef.current = null;
             attemptRoom = null;
           }
           isConnectingRef.current = false;
-          AudioSession.stopAudioSession().catch(() => {});
+           void stopAudioSessionSafely('setup_aborted');
           releasePrewarmedCallMedia(callId, { force: true });
         }
       }
@@ -1549,16 +1718,16 @@ function CallRoomScreen() {
       cancelled = true;
       isConnectingRef.current = false;
       const room = roomRef.current;
-      if (room) {
-        // Remove all listeners before disconnect so handlers that close over
-        // `cancelled` cannot fire after the ref is cleared (Part 15).
-        room.removeAllListeners();
-        room.disconnect();
-        roomRef.current = null;
-      }
-      releasePrewarmedCallMedia(callId, { force: true });
-      setLkRoom(null);   // clear so LiveCaptionsOverlay removes its listener
-      AudioSession.stopAudioSession().catch(() => {});
+      if (room) roomRef.current = null;
+      if (screenMountedRef.current) resetRoomMediaState();
+
+      const nativeOperation = nativeMediaOperationRef.current;
+      void (async () => {
+        if (nativeOperation) await waitForNativeMediaOperation(nativeOperation);
+        releasePrewarmedCallMedia(callId, { force: true });
+        if (room) await teardownLiveKitRoom(room, 'connect_effect_cleanup');
+        await stopAudioSessionSafely('connect_effect_cleanup');
+      })();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callId, permissionStatus, connectAttempt]);
@@ -1584,102 +1753,139 @@ function CallRoomScreen() {
   // failed when the user actually leaves that error screen.
   useEffect(
     () => () => {
-      releasePrewarmedCallMedia(callId, { force: true });
+      void teardownCurrentRoom('route_unmount');
       if (callId && initFailedRef.current && !everConnectedRef.current) {
         apiFailCall(callId).catch((error) => {
           console.warn('[room] Fail API when abandoning init error:', error);
         });
       }
     },
-    [callId],
+    [callId, teardownCurrentRoom],
   );
 
-  // ── FIX-014 Part 17: App background / foreground ──────────────────────────
-  // When the app backgrounds on Android, LiveKit's audio session continues
-  // (no foreground service is added here — per spec, report if needed).
-  // We pause the local camera track on background and resume it when the
-  // app returns to foreground, preventing a frozen frame for remote participants.
+  // ── FIX-014 Part 17: App background teardown ──────────────────────────────
+  // Android foreground-service permissions are declared for native capability,
+  // but this screen deliberately releases camera, microphone, subscriptions,
+  // and the communication audio session when the app enters the background.
+  // `inactive` is ignored because permission sheets and transient system UI can
+  // produce it without the app actually leaving the foreground.
   useEffect(() => {
     if (!isLiveKitAvailable()) return;
 
-    const sub = AppState.addEventListener('change', async (nextState) => {
-      const lp = roomRef.current?.localParticipant;
-      if (!lp) return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'background' || exitInFlightRef.current) return;
 
-      if (nextState === 'background' || nextState === 'inactive') {
-        // Pause camera only — microphone and audio session continue.
-        // This avoids a frozen video frame on remote participants' screens.
-        const camPub = lp.getTrackPublication(Track.Source.Camera);
-        if (camPub?.track && !videoOff) {
-          try {
-            await lp.setCameraEnabled(false);
-            console.log('[room] Camera paused on background');
-          } catch (e) {
-            console.warn('[room] Camera pause on background error:', e);
-          }
-        }
-      } else if (nextState === 'active') {
-        // Resume camera when returning to foreground — only if user hasn't
-        // manually toggled it off during the call.
-        const camPub = lp.getTrackPublication(Track.Source.Camera);
-        if (!videoOff && (!camPub?.track || camPub.isMuted)) {
-          try {
-            await lp.setCameraEnabled(true, {
-              facingMode: cameraFacingFront ? 'user' : 'environment',
-            });
-            setLocalTrackVersion((v) => v + 1);
-            console.log('[room] Camera resumed on foreground');
-          } catch (e) {
-            console.warn('[room] Camera resume on foreground error:', e);
-          }
-        }
+      setConnectionState('failed');
+      if (callId) {
+        const updateCall = isHost
+          ? (connected ? apiEndCall(callId) : apiCancelCall(callId))
+          : apiLeaveCall(callId);
+        void updateCall.catch((error) => {
+          console.warn('[room] Background call-state update failed:', error);
+        });
       }
+      scheduleExitAfterCleanup(0, 'app_backgrounded');
     });
 
     return () => sub.remove();
-  // videoOff and cameraFacingFront are read inside the listener closure —
-  // re-registering on change is correct so the handler always sees current state.
-  }, [videoOff, cameraFacingFront]);
+  }, [callId, connected, isHost, scheduleExitAfterCleanup]);
 
   // ── Control handlers ──────────────────────────────────────────────────────
 
   const toggleMute = useCallback(async () => {
+    if (exitInFlightRef.current) return;
     const newMuted = !muted;
-    setMuted(newMuted);
-    if (roomRef.current && isLiveKitAvailable()) {
-      await roomRef.current.localParticipant.setMicrophoneEnabled(!newMuted).catch(
-        (e) => console.warn('[room] setMicrophoneEnabled error:', e)
-      );
+    const room = roomRef.current;
+    if (!room || !isLiveKitAvailable()) {
+      setMuted(newMuted);
+      return;
     }
-  }, [muted]);
+
+    const succeeded = await runNativeMediaOperation('setMicrophoneEnabled', async () => {
+      await room.localParticipant.setMicrophoneEnabled(!newMuted);
+    });
+    if (
+      succeeded &&
+      screenMountedRef.current &&
+      roomRef.current === room &&
+      !exitInFlightRef.current
+    ) {
+      setMuted(newMuted);
+    }
+  }, [muted, runNativeMediaOperation]);
 
   const toggleVideo = useCallback(async () => {
+    if (exitInFlightRef.current) return;
     const newOff = !videoOff;
-    setVideoOff(newOff);
-    if (roomRef.current && isLiveKitAvailable()) {
-      await roomRef.current.localParticipant.setCameraEnabled(!newOff).catch(
-        (e) => console.warn('[room] setCameraEnabled error:', e)
-      );
-      setLocalTrackVersion((v) => v + 1);
+    const room = roomRef.current;
+    if (!room || !isLiveKitAvailable()) {
+      setVideoOff(newOff);
+      return;
     }
-  }, [videoOff]);
+
+    const succeeded = await runNativeMediaOperation('setCameraEnabled', async () => {
+      await room.localParticipant.setCameraEnabled(!newOff, {
+        facingMode: cameraFacingFront ? 'user' : 'environment',
+      });
+    });
+    if (
+      succeeded &&
+      screenMountedRef.current &&
+      roomRef.current === room &&
+      !exitInFlightRef.current
+    ) {
+      setVideoOff(newOff);
+      setLocalTrackVersion((v) => v + 1);
+      syncLocalVideoTrack();
+    }
+  }, [cameraFacingFront, runNativeMediaOperation, syncLocalVideoTrack, videoOff]);
 
   const switchCamera = useCallback(async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (!roomRef.current || !isLiveKitAvailable()) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (exitInFlightRef.current) return;
     const newFront = !cameraFacingFront;
-    setCameraFacingFront(newFront);
-    try {
-      // Disable then re-enable with new facing mode
-      await roomRef.current.localParticipant.setCameraEnabled(false);
-      await roomRef.current.localParticipant.setCameraEnabled(true, {
-        facingMode: newFront ? 'user' : 'environment',
-      });
-      setLocalTrackVersion((v) => v + 1);
-    } catch (e) {
-      console.warn('[room] Camera flip error:', e);
+    const room = roomRef.current;
+    if (!room || !isLiveKitAvailable()) {
+      setCameraFacingFront(newFront);
+      return;
     }
-  }, [cameraFacingFront]);
+    if (videoOff) {
+      setCameraFacingFront(newFront);
+      return;
+    }
+
+    const succeeded = await runNativeMediaOperation('camera flip', async () => {
+      try {
+        // Disable then re-enable with new facing mode.
+        await room.localParticipant.setCameraEnabled(false);
+        await room.localParticipant.setCameraEnabled(true, {
+          facingMode: newFront ? 'user' : 'environment',
+        });
+      } catch (error) {
+        // Restore the prior camera only if teardown has not started.
+        if (roomRef.current === room && !exitInFlightRef.current) {
+          try {
+            await room.localParticipant.setCameraEnabled(true, {
+              facingMode: cameraFacingFront ? 'user' : 'environment',
+            });
+          } catch (restoreError) {
+            console.warn('[room] Camera restore after flip error:', restoreError);
+          }
+        }
+        throw error;
+      }
+    });
+    if (
+      succeeded &&
+      screenMountedRef.current &&
+      roomRef.current === room &&
+      !exitInFlightRef.current
+    ) {
+      setCameraFacingFront(newFront);
+      setLocalTrackVersion((v) => v + 1);
+      syncLocalVideoTrack();
+    }
+  }, [cameraFacingFront, runNativeMediaOperation, syncLocalVideoTrack, videoOff]);
 
   const handleEndOrLeave = useCallback(() => {
     const isHostCall = isHost;
@@ -1698,7 +1904,17 @@ function CallRoomScreen() {
         text: btnText,
         style: 'destructive',
         onPress: async () => {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+          if (exitInFlightRef.current) return;
+          exitInFlightRef.current = true;
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+          const exitReason = isPreConnect
+            ? 'user_cancelled'
+            : isHostCall
+              ? 'host_ended'
+              : 'participant_left';
+          // Stop camera/microphone synchronously before waiting on the network API.
+          intentionalDisconnectRef.current = true;
+          const cleanup = teardownCurrentRoom(exitReason);
           try {
             if (isLiveKitAvailable() && callId) {
               if (isPreConnect) {
@@ -1713,21 +1929,19 @@ function CallRoomScreen() {
           } catch (e) {
             console.warn('[room] end/leave/cancel API error:', e);
           } finally {
-            // FIX-014: flag intentional disconnect BEFORE room.disconnect() so
-            // the RoomEvent.Disconnected handler does not fire a duplicate API call.
-            intentionalDisconnectRef.current = true;
-            roomRef.current?.disconnect();
+            await cleanup;
+            if (!screenMountedRef.current) return;
             // FIX-012: if final segments were captured, offer save before leaving.
             if (finalSegmentsRef.current.length > 0) {
               setShowSavePrompt(true);
             } else {
-              router.back();
+              leaveCallRoute();
             }
           }
         },
       },
     ]);
-  }, [callId, isHost, connected, router]);
+  }, [callId, isHost, connected, leaveCallRoute, teardownCurrentRoom]);
 
   // ── Group call participant management (host only) ─────────────────────────
 
@@ -1840,7 +2054,7 @@ function CallRoomScreen() {
             <Text style={styles.permBtnText}>Grant Permissions</Text>
           </Pressable>
           <Pressable
-            onPress={() => router.back()}
+            onPress={() => { void navigateBackAfterCleanup('permissions_denied'); }}
             style={[styles.permBtn, styles.permBtnSecondary]}
             accessibilityRole="button"
             accessibilityLabel="Go back"
@@ -1869,7 +2083,7 @@ function CallRoomScreen() {
           Please go back and try again.
         </Text>
         <Pressable
-          onPress={() => router.back()}
+          onPress={() => { void navigateBackAfterCleanup('missing_call_id'); }}
           style={{ marginTop: 24, backgroundColor: '#008A44', borderRadius: 12, paddingHorizontal: 28, paddingVertical: 13 }}
           accessibilityRole="button"
           accessibilityLabel="Go back"
@@ -1910,7 +2124,7 @@ function CallRoomScreen() {
           <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '700' }}>Try Again</Text>
         </Pressable>
         <Pressable
-          onPress={() => router.back()}
+          onPress={() => { void navigateBackAfterCleanup('initialization_error_abandoned'); }}
           style={{ marginTop: 12, paddingVertical: 13 }}
           accessibilityRole="button"
           accessibilityLabel="Go back"
@@ -1952,7 +2166,7 @@ function CallRoomScreen() {
             Connecting to call server…
           </Text>
           <Pressable
-            onPress={() => router.back()}
+            onPress={handleEndOrLeave}
             style={{ marginTop: 36, backgroundColor: '#1E293B', borderRadius: 12, paddingHorizontal: 28, paddingVertical: 13, flexDirection: 'row', alignItems: 'center', gap: 8 }}
             accessibilityRole="button"
             accessibilityLabel="Cancel call"
@@ -2229,7 +2443,7 @@ function CallRoomScreen() {
                 </Pressable>
                 <Pressable
                   style={[styles.saveModalBtn, { backgroundColor: '#334155', marginTop: 8 }]}
-                  onPress={() => { setShowSavePrompt(false); router.back(); }}
+                  onPress={() => { setShowSavePrompt(false); leaveCallRoute(); }}
                   accessibilityRole="button"
                   accessibilityLabel="Close"
                 >
@@ -2294,7 +2508,7 @@ function CallRoomScreen() {
                     finalSegmentsRef.current = [];
                     seenSegmentIdsRef.current.clear();
                     setShowSavePrompt(false);
-                    router.back();
+                    leaveCallRoute();
                   }}
                 >
                   <Text style={[styles.saveModalBtnText, { color: '#94A3B8' }]}>
