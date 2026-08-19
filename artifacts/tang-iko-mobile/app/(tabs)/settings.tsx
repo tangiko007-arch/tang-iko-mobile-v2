@@ -29,6 +29,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import { useTheme } from '@/context/ThemeContext';
 import type { DisplayTheme } from '@/constants/colors';
 import {
@@ -250,6 +251,7 @@ function A11yInfoCard({
 export default function SettingsScreen() {
   const { theme, setTheme, colors, minTouchTarget, isHighContrast } = useTheme();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
   // ── Ringtone sound preference ──────────────────────────────────────────────
@@ -392,6 +394,51 @@ export default function SettingsScreen() {
           body="Participants can type key details (phone numbers, names, dosages) during a call. Designed for users who cannot speak or hear."
         />
 
+        {/* ── Developer section ─────────────────────────────────────────── */}
+        <Text style={[styles.sectionLabel, { color: colors.textMuted, marginTop: 28 }]}>
+          DEVELOPER
+        </Text>
+
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            router.push('/call-diagnostics');
+          }}
+          style={({ pressed }) => [
+            styles.navRow,
+            {
+              backgroundColor: colors.surface,
+              borderColor:     colors.border,
+              opacity:         pressed ? 0.80 : 1,
+              minHeight:       minTouchTarget,
+            },
+          ]}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Call Diagnostics"
+          accessibilityHint="View diagnostic logs and session checkpoints for call debugging"
+          testID="call-diagnostics-nav"
+        >
+          <Feather
+            name="activity"
+            size={isHighContrast ? 20 : 17}
+            color={colors.primary}
+          />
+          <View style={styles.navRowText}>
+            <Text style={[styles.navLabel, { color: colors.text, fontSize: isHighContrast ? 16 : 14 }]}>
+              Call Diagnostics
+            </Text>
+            <Text style={[styles.navDesc, { color: colors.textMuted, fontSize: isHighContrast ? 13 : 11 }]}>
+              View session checkpoints and diagnostic logs.
+            </Text>
+          </View>
+          <Feather
+            name="chevron-right"
+            size={isHighContrast ? 20 : 16}
+            color={colors.textMuted}
+          />
+        </Pressable>
+
         {/* Version tag */}
         <Text style={[styles.versionNote, { color: colors.textMuted }]}>
           TangIKO · Phase 5 · Accessibility Baseline
@@ -517,4 +564,18 @@ const styles = StyleSheet.create({
     marginTop:  24,
     marginBottom: 8,
   },
+
+  navRow: {
+    flexDirection:     'row',
+    alignItems:        'center',
+    gap:               12,
+    borderRadius:      14,
+    borderWidth:       1.5,
+    paddingHorizontal: 14,
+    paddingVertical:   12,
+    marginBottom:      8,
+  },
+  navRowText: { flex: 1 },
+  navLabel:   { fontWeight: '700' },
+  navDesc:    { lineHeight: 16, marginTop: 2 },
 });

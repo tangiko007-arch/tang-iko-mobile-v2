@@ -11,7 +11,7 @@
  * Does NOT generate callId or LiveKit room names client-side.
  */
 
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -29,6 +29,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { getImmediateInterpreters, ImmediateInterpreter } from '@/services/interpreterApi';
 import { createCall, cancelCall, CallActiveError, CallType } from '@/services/callApi';
+import { recordDiagnosticCheckpoint } from '@/services/diagnosticLogger';
 import {
   claimPrewarmedCallMedia,
   prepareCallMedia,
@@ -197,31 +198,59 @@ export default function FindInterpreterScreen() {
   const [callingType, setCallingType] = useState<CallType | null>(null);
   const callAttemptSequenceRef = useRef(0);
   const activeCallAttemptRef = useRef<{ id: number; transferred: boolean } | null>(null);
+  const interpreterLoadSequenceRef = useRef(0);
+
+  useEffect(() => {
+    void recordDiagnosticCheckpoint('INTERPRETER_MOUNT', { screen: 'find-interpreter' });
+  }, []);
+
+  // ── INTERPRETER_RENDER_READY — post-commit effect fires after interpreters committed ──
+  // Only fires when loading transitions to false (data set in state)
+  useEffect(() => {
+    if (!loading) {
+      void recordDiagnosticCheckpoint('INTERPRETER_RENDER_READY', {
+        screen: 'find-interpreter',
+        metadata: { count: interpreters.length },
+      });
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
+
+  // Shared instrumented loader — used by focus effect, refresh button, and retry.
+  // interpreterApi emits INTERPRETER_API_START/OK and INTERPRETER_DATA_VALID itself.
+  const loadInterpreters = useCallback(async () => {
+    const loadSequence = ++interpreterLoadSequenceRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await getImmediateInterpreters();
+      if (interpreterLoadSequenceRef.current !== loadSequence) return;
+      setInterpreters(list);
+      // INTERPRETER_RENDER_READY fires post-commit via the effect above
+    } catch (err) {
+      if (interpreterLoadSequenceRef.current !== loadSequence) return;
+      const msg = err instanceof Error ? err.message : 'Network error';
+      setError(msg);
+      await recordDiagnosticCheckpoint('INTERPRETER_ERROR', {
+        screen: 'find-interpreter',
+        error: err,
+        metadata: { phase: 'loadInterpreters' },
+      });
+    } finally {
+      if (interpreterLoadSequenceRef.current === loadSequence) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   // ── Load interpreters on every focus (handles return from call) ────────────
   useFocusEffect(
     useCallback(() => {
-      let active = true;
-
-      async function load() {
-        setLoading(true);
-        setError(null);
-        try {
-          const list = await getImmediateInterpreters();
-          if (active) setInterpreters(list);
-        } catch (err) {
-          if (active) {
-            const msg = err instanceof Error ? err.message : 'Network error';
-            setError(msg);
-          }
-        } finally {
-          if (active) setLoading(false);
-        }
-      }
-
-      load();
-      return () => { active = false; };
-    }, [])
+      void loadInterpreters();
+      return () => {
+        interpreterLoadSequenceRef.current += 1;
+      };
+    }, [loadInterpreters])
   );
 
   useFocusEffect(
@@ -247,11 +276,20 @@ export default function FindInterpreterScreen() {
     activeCallAttemptRef.current = attempt;
     setCallingId(interpreter.id);
     setCallingType(type);
-    void prepareCallMedia(type).catch((mediaError) => {
-      console.warn('[find-interpreter] media preparation failed:', mediaError);
-    });
 
     try {
+      // VIDEO_CALL_PRESSED — awaited before prewarm; no interpreter ID in metadata
+      if (type === 'video') {
+        await recordDiagnosticCheckpoint('VIDEO_CALL_PRESSED', {
+          screen: 'find-interpreter',
+          callType: type,
+        });
+      }
+
+      void prepareCallMedia(type).catch((mediaError) => {
+        console.warn('[find-interpreter] media preparation failed:', mediaError);
+      });
+
       const call = await createCall(type, [interpreter.id]);
       if (activeCallAttemptRef.current?.id !== attempt.id) {
         await cancelCall(call.id).catch((cancelError) => {
@@ -270,6 +308,12 @@ export default function FindInterpreterScreen() {
       });
     } catch (err) {
       if (activeCallAttemptRef.current?.id !== attempt.id) return;
+      await recordDiagnosticCheckpoint('INTERPRETER_ERROR', {
+        screen: 'find-interpreter',
+        callType: type,
+        error: err,
+        metadata: { phase: 'createCall' },
+      });
       releasePrewarmedCallMedia();
       if (err instanceof CallActiveError) {
         // Phase 6: structured 409 — offer to return to the blocking call or cancel it.
@@ -355,14 +399,7 @@ export default function FindInterpreterScreen() {
         {/* Refresh button */}
         {!loading && (
           <Pressable
-            onPress={() => {
-              setLoading(true);
-              setError(null);
-              getImmediateInterpreters()
-                .then(setInterpreters)
-                .catch((err) => setError(err instanceof Error ? err.message : 'Network error'))
-                .finally(() => setLoading(false));
-            }}
+            onPress={() => void loadInterpreters()}
             style={({ pressed }) => [styles.refreshBtn, { opacity: pressed ? 0.6 : 1 }]}
             accessibilityRole="button"
             accessibilityLabel="Refresh interpreter list"
@@ -401,14 +438,7 @@ export default function FindInterpreterScreen() {
           </Text>
           <Text style={[styles.errorDetail, { color: colors.textMuted }]}>{error}</Text>
           <Pressable
-            onPress={() => {
-              setLoading(true);
-              setError(null);
-              getImmediateInterpreters()
-                .then(setInterpreters)
-                .catch((e) => setError(e instanceof Error ? e.message : 'Network error'))
-                .finally(() => setLoading(false));
-            }}
+            onPress={() => void loadInterpreters()}
             style={[styles.retryBtn, { borderColor: colors.primary }]}
             accessibilityRole="button"
             accessibilityLabel="Retry loading interpreters"
@@ -432,13 +462,7 @@ export default function FindInterpreterScreen() {
             Please try again in a few minutes.
           </Text>
           <Pressable
-            onPress={() => {
-              setLoading(true);
-              getImmediateInterpreters()
-                .then(setInterpreters)
-                .catch((e) => setError(e instanceof Error ? e.message : 'Network error'))
-                .finally(() => setLoading(false));
-            }}
+            onPress={() => void loadInterpreters()}
             style={[styles.retryBtn, { borderColor: colors.primary }]}
             accessibilityRole="button"
             accessibilityLabel="Refresh interpreter list"

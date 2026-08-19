@@ -18,6 +18,7 @@ import * as Haptics from 'expo-haptics';
 import * as ExpoContacts from 'expo-contacts';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
+import { recordDiagnosticCheckpoint } from '@/services/diagnosticLogger';
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 
@@ -70,10 +71,65 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 async function fetchContacts(_token: string): Promise<Contact[]> {
+  await recordDiagnosticCheckpoint('CONTACTS_API_START', {
+    screen: 'contacts',
+    metadata: { endpoint: '/contacts' },
+  });
   const res = await authedFetch(`${BASE_URL}/contacts`);
-  if (!res.ok) throw new Error('Failed to load contacts');
+  if (!res.ok) {
+    const err = new Error('Failed to load contacts');
+    await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+      screen: 'contacts',
+      error: err,
+      status: String(res.status),
+      metadata: { phase: 'fetchContacts_http' },
+    });
+    throw err;
+  }
   const data = await res.json();
-  return data.contacts as Contact[];
+  // Runtime validation: ensure contacts is an array with required string fields
+  if (!Array.isArray(data.contacts)) {
+    const err = new Error('[contacts] Expected contacts array from server');
+    await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+      screen: 'contacts',
+      error: err,
+      metadata: { phase: 'fetchContacts_validation_envelope' },
+    });
+    throw err;
+  }
+
+  // Filter invalid contacts before returning — require id (string), name (string), phone (string)
+  const raw = data.contacts as unknown[];
+  let invalidCount = 0;
+  const valid: Contact[] = [];
+  for (const c of raw) {
+    if (
+      c !== null && typeof c === 'object' &&
+      typeof (c as Record<string, unknown>).id === 'string' &&
+      (c as Record<string, unknown>).id &&
+      typeof (c as Record<string, unknown>).name === 'string' &&
+      (c as Record<string, unknown>).name &&
+      typeof (c as Record<string, unknown>).phone === 'string'
+    ) {
+      valid.push(c as Contact);
+    } else {
+      invalidCount++;
+    }
+  }
+
+  await recordDiagnosticCheckpoint('CONTACTS_API_OK', {
+    screen: 'contacts',
+    metadata: { endpoint: '/contacts', validCount: valid.length, invalidCount },
+  });
+
+  if (invalidCount > 0) {
+    await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+      screen: 'contacts',
+      metadata: { phase: 'fetchContacts_invalid_items', invalidCount, validCount: valid.length },
+    });
+  }
+
+  return valid;
 }
 
 async function addContact(phone: string, _token: string): Promise<Contact> {
@@ -96,16 +152,75 @@ async function deleteContact(contactId: string, _token: string): Promise<void> {
 
 /** Bulk-match device phone numbers against registered Tang Ikô users. */
 async function matchPhoneContacts(phones: string[]): Promise<PhoneMatch[]> {
+  await recordDiagnosticCheckpoint('CONTACTS_MATCH_START', {
+    screen: 'contacts',
+    metadata: { endpoint: '/contacts/match', count: phones.length },
+  });
   try {
     const res = await authedFetch(`${BASE_URL}/contacts/match`, {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({ phones }),
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+        screen: 'contacts',
+        status: String(res.status),
+        metadata: { phase: 'matchPhoneContacts_http' },
+      });
+      return [];
+    }
     const data = await res.json();
-    return (data.users ?? []) as PhoneMatch[];
-  } catch {
+
+    // Require data.users to be an array; reject undefined/null envelope
+    if (!Array.isArray(data.users)) {
+      const malformedError = new Error('Contacts match response was malformed');
+      await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+        screen: 'contacts',
+        error: malformedError,
+        metadata: { phase: 'matchPhoneContacts_validation_envelope' },
+      });
+      return [];
+    }
+
+    // Filter invalid match entries — require userId (string) and name (string)
+    let invalidCount = 0;
+    const valid: PhoneMatch[] = [];
+    for (const u of data.users as unknown[]) {
+      if (
+        u !== null && typeof u === 'object' &&
+        typeof (u as Record<string, unknown>).userId === 'string' &&
+        (u as Record<string, unknown>).userId &&
+        typeof (u as Record<string, unknown>).name === 'string' &&
+        (u as Record<string, unknown>).name
+      ) {
+        valid.push(u as PhoneMatch);
+      } else {
+        invalidCount++;
+      }
+    }
+
+    await recordDiagnosticCheckpoint('CONTACTS_MATCH_OK', {
+      screen: 'contacts',
+      metadata: { validCount: valid.length, invalidCount },
+    });
+
+    if (invalidCount > 0) {
+      const invalidItemsError = new Error('Contacts match response contained invalid items');
+      await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+        screen: 'contacts',
+        error: invalidItemsError,
+        metadata: { phase: 'matchPhoneContacts_invalid_items', invalidCount, validCount: valid.length },
+      });
+    }
+
+    return valid;
+  } catch (e) {
+    await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+      screen: 'contacts',
+      error: e,
+      metadata: { phase: 'matchPhoneContacts_network' },
+    });
     return [];
   }
 }
@@ -334,6 +449,15 @@ export default function ContactsScreen() {
   const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
+  // These run only after the route module and its first React commit succeeded.
+  // Keeping them out of module evaluation preserves the root first-frame guard.
+  useEffect(() => {
+    void (async () => {
+      await recordDiagnosticCheckpoint('CONTACTS_ROUTE_IMPORT_OK', { screen: 'contacts' });
+      await recordDiagnosticCheckpoint('CONTACTS_MOUNT', { screen: 'contacts' });
+    })();
+  }, []);
+
   // ── Load contacts ──────────────────────────────────────────────────────────
   const loadContacts = useCallback(async () => {
     const token = session?.accessToken ?? '';
@@ -341,7 +465,13 @@ export default function ContactsScreen() {
     try {
       const data = await fetchContacts(token);
       setContacts(data);
-    } catch {
+      // CONTACTS_RENDER_READY recorded in a post-commit effect (see below)
+    } catch (err) {
+      await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+        screen: 'contacts',
+        error: err,
+        metadata: { phase: 'loadContacts' },
+      });
       Alert.alert('Error', 'Could not load contacts. Pull to refresh.');
     } finally {
       setLoading(false);
@@ -350,6 +480,18 @@ export default function ContactsScreen() {
 
   useEffect(() => { loadContacts(); }, [loadContacts]);
 
+  // ── CONTACTS_RENDER_READY — post-commit effect fires after contacts are committed to state ──
+  useEffect(() => {
+    if (!loading && contacts.length >= 0) {
+      void recordDiagnosticCheckpoint('CONTACTS_RENDER_READY', {
+        screen: 'contacts',
+        metadata: { contactCount: contacts.length },
+      });
+    }
+  // Only fire when loading transitions to false (data is committed)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
+
   // ── Phone contact auto-sync (WhatsApp-style) ──────────────────────────────
   // Requests contacts permission, reads device phone numbers, and bulk-matches
   // them against Tang Ikô registered users via POST /api/contacts/match.
@@ -357,11 +499,28 @@ export default function ContactsScreen() {
     if (!session?.accessToken) return;
     setPhoneSyncLoading(true);
     try {
+      await recordDiagnosticCheckpoint('CONTACTS_PERMISSION_START', {
+        screen: 'contacts',
+        metadata: { permission: 'contacts' },
+      });
       const { status } = await ExpoContacts.requestPermissionsAsync();
+      await recordDiagnosticCheckpoint('CONTACTS_PERMISSION_RESULT', {
+        screen: 'contacts',
+        status,
+        metadata: { permission: 'contacts' },
+      });
       if (status !== 'granted') return;
 
+      await recordDiagnosticCheckpoint('CONTACTS_DEVICE_READ_START', {
+        screen: 'contacts',
+        metadata: { source: 'ExpoContacts' },
+      });
       const result = await ExpoContacts.getContactsAsync({
         fields: [ExpoContacts.Fields.PhoneNumbers],
+      });
+      await recordDiagnosticCheckpoint('CONTACTS_DEVICE_READ_OK', {
+        screen: 'contacts',
+        metadata: { deviceContactCount: result.data.length },
       });
 
       const phones: string[] = [];
@@ -375,6 +534,11 @@ export default function ContactsScreen() {
       const matches = await matchPhoneContacts(phones.slice(0, 500));
       setPhoneMatches(matches);
     } catch (e) {
+      await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+        screen: 'contacts',
+        error: e,
+        metadata: { phase: 'syncPhoneContacts' },
+      });
       console.warn('[contacts] phone sync error:', e);
     } finally {
       setPhoneSyncLoading(false);
@@ -530,10 +694,20 @@ export default function ContactsScreen() {
       };
       activeCallAttemptRef.current = attempt;
       setCallingKey(key);
-      void prepareCallMedia(callType).catch((mediaError) => {
-        console.warn('[contacts] media preparation failed:', mediaError);
-      });
+
       try {
+        // VIDEO_CALL_PRESSED — awaited before prewarm; no contact/user IDs in metadata
+        if (callType === 'video') {
+          await recordDiagnosticCheckpoint('VIDEO_CALL_PRESSED', {
+            screen: 'contacts',
+            callType,
+          });
+        }
+
+        void prepareCallMedia(callType).catch((mediaError) => {
+          console.warn('[contacts] media preparation failed:', mediaError);
+        });
+
         const call = await createCall(callType, [contact.userId]);
         if (activeCallAttemptRef.current?.id !== attempt.id) {
           await cancelCall(call.id).catch((cancelError) => {
@@ -550,6 +724,12 @@ export default function ContactsScreen() {
         });
       } catch (err: unknown) {
         if (activeCallAttemptRef.current?.id !== attempt.id) return;
+        await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+          screen: 'contacts',
+          callType,
+          error: err,
+          metadata: { phase: 'createCall' },
+        });
         showCallError(err, callType, () => initiateCall(contact, callType));
       } finally {
         if (activeCallAttemptRef.current?.id === attempt.id) {
@@ -586,10 +766,21 @@ export default function ContactsScreen() {
       };
       activeCallAttemptRef.current = attempt;
       setCallingKey(key);
-      void prepareCallMedia(callType).catch((mediaError) => {
-        console.warn('[contacts] media preparation failed:', mediaError);
-      });
+
       try {
+        // VIDEO_CALL_PRESSED — awaited before prewarm; no match user IDs in metadata
+        if (callType === 'video') {
+          await recordDiagnosticCheckpoint('VIDEO_CALL_PRESSED', {
+            screen: 'contacts',
+            callType,
+            metadata: { source: 'phoneMatch' },
+          });
+        }
+
+        void prepareCallMedia(callType).catch((mediaError) => {
+          console.warn('[contacts] media preparation failed:', mediaError);
+        });
+
         const call = await createCall(callType, [match.userId]);
         if (activeCallAttemptRef.current?.id !== attempt.id) {
           await cancelCall(call.id).catch((cancelError) => {
@@ -605,6 +796,12 @@ export default function ContactsScreen() {
         });
       } catch (error: unknown) {
         if (activeCallAttemptRef.current?.id !== attempt.id) return;
+        await recordDiagnosticCheckpoint('CONTACTS_ERROR', {
+          screen: 'contacts',
+          callType,
+          error,
+          metadata: { phase: 'createCall_phoneMatch' },
+        });
         showCallError(error, callType, () => initiatePhoneMatch(match, callType));
       } finally {
         if (activeCallAttemptRef.current?.id === attempt.id) {
@@ -755,7 +952,11 @@ export default function ContactsScreen() {
                                 <Text style={styles.callBtnText}>{audioLoading ? 'Starting…' : 'Audio'}</Text>
                               </Pressable>
                               <Pressable
-                                onPress={() => { if (!anyLoading) void initiatePhoneMatch(match, 'video'); }}
+                                onPress={() => {
+                                  if (!anyLoading) {
+                                    void initiatePhoneMatch(match, 'video');
+                                  }
+                                }}
                                 disabled={anyLoading}
                                 style={({ pressed }) => [
                                   styles.callBtn, styles.videoBtn,

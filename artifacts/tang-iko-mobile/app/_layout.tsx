@@ -31,6 +31,11 @@ import {
 } from '@/services/notificationService';
 import { triggerDashboardRefresh } from '@/services/dashboardRefreshBus';
 import { triggerBookingRefresh }   from '@/services/bookingRefreshBus';
+import {
+  initializeDiagnostics,
+  recordDiagnosticCheckpoint,
+} from '@/services/diagnosticLogger';
+import { AppState, type AppStateStatus } from 'react-native';
 
 // ─── Splash screen: guard at module level ─────────────────────────────────────
 // Called before any React renders, so no error boundary can catch a throw here.
@@ -161,6 +166,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const inBooking         = segments[0] === 'book-interpreter';
     const inIncomingCall    = segments[0] === 'incoming-call';
     const inFindInterpreter = segments[0] === 'find-interpreter';
+    const inCallDiagnostics = segments[0] === 'call-diagnostics';
 
     if (!session) {
       if (!inAuth) router.replace('/auth/phone-login');
@@ -172,7 +178,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
         router.replace('/auth/pending-approval');
       }
     } else {
-      if (!inTabs && !inRoom && !inCall && !inAdmin && !inBooking && !inIncomingCall && !inFindInterpreter) {
+      if (!inTabs && !inRoom && !inCall && !inAdmin && !inBooking && !inIncomingCall && !inFindInterpreter && !inCallDiagnostics) {
         router.replace('/(tabs)');
       }
     }
@@ -301,9 +307,52 @@ function RootLayoutNav() {
         <Stack.Screen name="book-interpreter"      options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="find-interpreter"      options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="incoming-call"         options={{ headerShown: false, animation: 'slide_from_bottom', gestureEnabled: false }} />
+        <Stack.Screen name="call-diagnostics"      options={{ headerShown: false, animation: 'slide_from_right' }} />
       </Stack>
     </AuthGate>
   );
+}
+
+// ─── DiagnosticsGate ──────────────────────────────────────────────────────────
+// Initializes diagnostics after the first committed frame and handles
+// AppState-based background/foreground lifecycle checkpoints.
+// Renders nothing — purely side-effect logic.
+function DiagnosticsGate() {
+  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+
+  useEffect(() => {
+    // Initialize diagnostics (detects previous interrupted session)
+    initializeDiagnostics().catch(() => {});
+
+    const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      const prev = appStateRef.current;
+      appStateRef.current = nextState;
+
+      if (nextState === 'background' || nextState === 'inactive') {
+        // Background/inactive is routine and not a reliable clean-exit signal.
+        // Keep the process session unfinished so a later cold start can detect
+        // that the previous JavaScript process ended.
+        recordDiagnosticCheckpoint('APP_STATE_BACKGROUND', {
+          screen: '_layout',
+          metadata: { prevState: prev, nextState },
+        }).catch(() => {});
+      } else if (nextState === 'active' && (prev === 'background' || prev === 'inactive')) {
+        recordDiagnosticCheckpoint('APP_STATE_FOREGROUND_RESUME', {
+          screen: '_layout',
+          metadata: { prevState: prev },
+        }).catch(() => {});
+      }
+    });
+
+    return () => {
+      subscription.remove();
+      // React unmount also happens during development reloads, so it is not a
+      // trustworthy clean process-termination boundary.
+      void recordDiagnosticCheckpoint('APP_UNMOUNT', { screen: '_layout' });
+    };
+  }, []);
+
+  return null;
 }
 
 // ─── RootLayoutInner ──────────────────────────────────────────────────────────
@@ -349,6 +398,8 @@ function RootLayoutInner() {
                 <SplashGate>
                   <GestureHandlerRootView style={innerStyles.flex}>
                     <KeyboardProvider>
+                      {/* DiagnosticsGate initializes persistent diagnostics — renders null */}
+                      <DiagnosticsGate />
                       {/* NotificationGate sets up FCM listeners — renders null */}
                       <NotificationGate />
                       <RootLayoutNav />

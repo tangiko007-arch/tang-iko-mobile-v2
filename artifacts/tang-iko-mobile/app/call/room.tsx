@@ -64,6 +64,7 @@ import type { CallParticipant } from '@/services/callApi';
 import {
   isPrewarmedMediaUsable,
   prepareCallMedia,
+  recreateCallMedia,
   releasePrewarmedCallMedia,
   subscribeToPrewarmedCallMedia,
   transferPrewarmedCallMediaToRoom,
@@ -71,6 +72,7 @@ import {
 import type { PrewarmedCallMedia } from '@/services/prewarmedCallMedia';
 import { saveTranscript } from '@/services/transcriptApi';
 import type { TranscriptSegmentInput } from '@/services/transcriptApi';
+import { recordDiagnosticCheckpoint } from '@/services/diagnosticLogger';
 import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
 import { ContactPickerModal }   from '@/components/call/ContactPickerModal';
 
@@ -206,14 +208,181 @@ class CallRoomErrorBoundary extends React.Component<
   }
 }
 
+// ─── Gated VideoView wrappers (TANG-DIAG-004) ─────────────────────────────────
+//
+// Each wrapper truly gates the native VideoView behind a START checkpoint:
+//   1. A useEffect persists LOCAL/REMOTE_VIDEO_RENDER_START when the track prop
+//      arrives. The VideoView is rendered only AFTER that Promise resolves
+//      (gated = true). Until then a placeholder View fills the space.
+//   2. On the first layout of the outer wrapper, *_RENDER_OK is recorded.
+//   3. When the track prop changes the gate resets — the new track goes through
+//      the same START→mount→OK cycle.
+//
+// Only safe metadata is logged: trackExists, muted, source, readyState.
+// No identity, name, token, or track ID is ever stored.
+
+function LocalVideoViewGated({
+  videoTrack,
+  callId,
+  callType,
+  style,
+  objectFit,
+  mirror,
+}: {
+  videoTrack: LKVideoTrack;
+  callId?: string;
+  callType?: 'audio' | 'video';
+  style?: object;
+  objectFit?: 'contain' | 'cover';
+  mirror?: boolean;
+}) {
+  const [preparedTrack, setPreparedTrack] = React.useState<LKVideoTrack | null>(null);
+  const renderedOkRef = React.useRef(false);
+  const gated = preparedTrack === videoTrack;
+
+  React.useEffect(() => {
+    let active = true;
+    setPreparedTrack(null);
+    renderedOkRef.current = false;
+
+    recordDiagnosticCheckpoint('LOCAL_VIDEO_RENDER_START', {
+      screen: 'call/room',
+      callId,
+      callType,
+      metadata: {
+        trackExists: true,
+        muted: videoTrack.isMuted,
+        source: 'local',
+        readyState: videoTrack.mediaStreamTrack?.readyState ?? 'unknown',
+      },
+    }).then(() => {
+      if (active) setPreparedTrack(videoTrack);
+    }).catch(() => {
+      // Fail closed: without a persisted START checkpoint the diagnostic build
+      // must not hand this track to the native VideoView.
+    });
+    return () => {
+      active = false;
+    };
+  }, [callId, callType, videoTrack]);
+
+  return (
+    <View style={style ?? StyleSheet.absoluteFillObject}>
+      {gated ? (
+        <View
+          style={StyleSheet.absoluteFillObject}
+          onLayout={() => {
+            if (!renderedOkRef.current) {
+              renderedOkRef.current = true;
+              void recordDiagnosticCheckpoint('LOCAL_VIDEO_RENDER_OK', {
+                screen: 'call/room',
+                callId,
+                callType,
+                metadata: { source: 'local' },
+              });
+            }
+          }}
+        >
+          <VideoView
+            videoTrack={preparedTrack}
+            style={StyleSheet.absoluteFillObject}
+            objectFit={objectFit ?? 'cover'}
+            mirror={mirror}
+          />
+        </View>
+      ) : (
+        <View style={StyleSheet.absoluteFillObject} />
+      )}
+    </View>
+  );
+}
+
+function RemoteVideoViewGated({
+  videoTrack,
+  trackSid,
+  callId,
+  callType,
+  style,
+  objectFit,
+}: {
+  videoTrack: LKVideoTrack;
+  trackSid?: string;
+  callId?: string;
+  callType?: 'audio' | 'video';
+  style?: object;
+  objectFit?: 'contain' | 'cover';
+}) {
+  const [preparedTrack, setPreparedTrack] = React.useState<LKVideoTrack | null>(null);
+  const renderedOkRef = React.useRef(false);
+  const gated = preparedTrack === videoTrack;
+
+  React.useEffect(() => {
+    let active = true;
+    setPreparedTrack(null);
+    renderedOkRef.current = false;
+    recordDiagnosticCheckpoint('REMOTE_VIDEO_RENDER_START', {
+      screen: 'call/room',
+      callId,
+      callType,
+      metadata: {
+        trackExists: true,
+        muted: videoTrack.isMuted,
+        source: 'remote',
+        readyState: videoTrack.mediaStreamTrack?.readyState ?? 'unknown',
+      },
+    }).then(() => {
+      if (active) setPreparedTrack(videoTrack);
+    }).catch(() => {
+      // Fail closed for the same reason as the local VideoView gate.
+    });
+    return () => {
+      active = false;
+    };
+  }, [callId, callType, videoTrack]);
+
+  return (
+    <View style={style ?? StyleSheet.absoluteFillObject}>
+      {gated ? (
+        <View
+          style={StyleSheet.absoluteFillObject}
+          onLayout={() => {
+            if (!renderedOkRef.current) {
+              renderedOkRef.current = true;
+              void recordDiagnosticCheckpoint('REMOTE_VIDEO_RENDER_OK', {
+                screen: 'call/room',
+                callId,
+                callType,
+                metadata: { source: 'remote' },
+              });
+            }
+          }}
+        >
+          <VideoView
+            key={trackSid ?? 'no-track'}
+            videoTrack={preparedTrack}
+            style={StyleSheet.absoluteFillObject}
+            objectFit={objectFit ?? 'cover'}
+          />
+        </View>
+      ) : (
+        <View style={StyleSheet.absoluteFillObject} />
+      )}
+    </View>
+  );
+}
+
 // ─── Participant tile ─────────────────────────────────────────────────────────
 
 function ParticipantTile({
   participant,
   style,
+  callId,
+  callType,
 }: {
   participant: Participant;
   style?: object;
+  callId?: string;
+  callType?: 'audio' | 'video';
 }) {
   const accent  = ROLE_COLORS[participant.role] ?? '#64748B';
   const initial = participant.name.charAt(0).toUpperCase();
@@ -240,9 +409,11 @@ function ParticipantTile({
       ]}
     >
       {videoTrack ? (
-        <VideoView
-          key={camPub?.trackSid ?? 'no-track'}
+        <RemoteVideoViewGated
           videoTrack={videoTrack}
+          trackSid={camPub?.trackSid}
+          callId={callId}
+          callType={callType}
           style={StyleSheet.absoluteFillObject}
           objectFit="cover"
         />
@@ -270,6 +441,8 @@ function PipSelfView({
   name,
   localVideoTrack,
   videoOff,
+  callId,
+  callType,
 }: {
   name:             string;
   /** Direct React state from CallRoomScreen — set via LocalTrackPublished event
@@ -277,6 +450,8 @@ function PipSelfView({
    *  time from the mutable LiveKit participant object. */
   localVideoTrack:  LKVideoTrack | null | undefined;
   videoOff:         boolean;
+  callId?:          string;
+  callType?:        'audio' | 'video';
 }) {
   const pan = useRef(new Animated.ValueXY({ x: SW - 110, y: 60 })).current;
 
@@ -303,8 +478,10 @@ function PipSelfView({
       {...panResponder.panHandlers}
     >
       {trackToRender ? (
-        <VideoView
+        <LocalVideoViewGated
           videoTrack={trackToRender}
+          callId={callId}
+          callType={callType}
           style={styles.pipAvatar}
           objectFit="cover"
           mirror
@@ -324,7 +501,15 @@ function PipSelfView({
 
 // ─── Participant grid ─────────────────────────────────────────────────────────
 
-function ParticipantGrid({ participants }: { participants: Participant[] }) {
+function ParticipantGrid({
+  participants,
+  callId,
+  callType,
+}: {
+  participants: Participant[];
+  callId?: string;
+  callType?: 'audio' | 'video';
+}) {
   const n = participants.length;
 
   if (n === 0) {
@@ -335,11 +520,11 @@ function ParticipantGrid({ participants }: { participants: Participant[] }) {
       </View>
     );
   }
-  if (n === 1) return <ParticipantTile participant={participants[0]} style={styles.tileFullScreen} />;
+  if (n === 1) return <ParticipantTile participant={participants[0]} style={styles.tileFullScreen} callId={callId} callType={callType} />;
   if (n === 2) {
     return (
       <View style={styles.gridTwo}>
-        {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileHalf} />)}
+        {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileHalf} callId={callId} callType={callType} />)}
       </View>
     );
   }
@@ -347,9 +532,9 @@ function ParticipantGrid({ participants }: { participants: Participant[] }) {
     return (
       <View style={styles.gridThree}>
         <View style={styles.gridThreeTop}>
-          {participants.slice(0, 2).map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileThirdTop} />)}
+          {participants.slice(0, 2).map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileThirdTop} callId={callId} callType={callType} />)}
         </View>
-        <ParticipantTile participant={participants[2]} style={styles.tileThirdBottom} />
+        <ParticipantTile participant={participants[2]} style={styles.tileThirdBottom} callId={callId} callType={callType} />
       </View>
     );
   }
@@ -357,14 +542,14 @@ function ParticipantGrid({ participants }: { participants: Participant[] }) {
   if (n === 4) {
     return (
       <View style={styles.gridFour}>
-        {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileQuarter} />)}
+        {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileQuarter} callId={callId} callType={callType} />)}
       </View>
     );
   }
   // 5+: scrollable 2-column grid — no artificial participant cap
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.gridFivePlus}>
-      {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileFivePlus} />)}
+      {participants.map((p) => <ParticipantTile key={p.sid} participant={p} style={styles.tileFivePlus} callId={callId} callType={callType} />)}
     </ScrollView>
   );
 }
@@ -709,7 +894,13 @@ function CallRoomScreen() {
 
   // ── Connect / mock connection ──
   useEffect(() => {
-    // ── Phase 8: CALLROOM MOUNT checkpoint ────────────────────────────────
+    // ── CALL_ROOM_MOUNT checkpoint ─────────────────────────────────────────
+    void recordDiagnosticCheckpoint('CALL_ROOM_MOUNT', {
+      screen: 'call/room',
+      callId: callId || undefined,
+      callType: callTypeParam,
+      status: permissionStatus,
+    });
     console.log('[CALLROOM] MOUNT callId=' + (callId || '(none)') + ' perm=' + permissionStatus);
 
     // ── HOTFIX-005: wait for Android permission gate ───────────────────────
@@ -739,6 +930,10 @@ function CallRoomScreen() {
     let cancelled = false;
     let attemptRoom: Room | null = null;
 
+    // Track the current phase so the outer catch can emit a named error checkpoint.
+    // Declared outside the try so the catch block can read it.
+    let currentPhase = 'init';
+
     (async () => {
       try {
         if (!isLiveKitAvailable()) {
@@ -754,7 +949,14 @@ function CallRoomScreen() {
 
         // ── NATIVE BUILD: real LiveKit connection ────────────────────────────
 
+
         // 1. Fetch call detail from DB to get callType and host status
+        currentPhase = 'CALL_FETCH';
+        await recordDiagnosticCheckpoint('CALL_FETCH_START', {
+          screen: 'call/room',
+          callId,
+          callType: callTypeParam,
+        });
         console.log('[CALLROOM] GET_CALL_START');
         const callData = await getCall(callId);
         if (cancelled) return;
@@ -766,25 +968,56 @@ function CallRoomScreen() {
         setIsHost(isCallHost);
         setHostUserId(callData.createdBy);
         setDbParticipants(callData.participants ?? []);
+        await recordDiagnosticCheckpoint('CALL_FETCH_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+          status: callData.status,
+          metadata: { isHost: isCallHost, participantCount: callData.participants?.length ?? 0 },
+        });
         console.log('[CALLROOM] GET_CALL_OK callType=' + resolvedCallType + ' status=' + callData.status);
 
-        // 2. Request device permissions
+        // 2. Request device permissions (permission-boundary diagnostic)
+        currentPhase = 'CALL_PERMISSION';
+        await recordDiagnosticCheckpoint('CALL_PERMISSION_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] PERMISSIONS_START');
         let audioOnly = false;
         try {
           const permResult = await requestCallPermissions(resolvedCallType);
           audioOnly = permResult.audioOnly;
-        } catch {
+        } catch (permErr) {
+          await recordDiagnosticCheckpoint('CALL_PERMISSION_ERROR', {
+            screen: 'call/room',
+            callId,
+            callType: resolvedCallType,
+            error: permErr,
+          });
           throw new Error(
             'Microphone access is required for calls. Please enable it in Settings and try again.',
           );
         }
         if (cancelled) return;
+        await recordDiagnosticCheckpoint('CALL_PERMISSION_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+          metadata: { audioOnly },
+        });
         console.log('[CALLROOM] PERMISSIONS_OK audioOnly=' + audioOnly);
 
         // 3. Finish preparing local tracks before fetching credentials or
         // opening the LiveKit WebSocket. Entry screens start this work earlier,
         // so this normally resolves immediately.
+        currentPhase = 'MEDIA_PREPARE';
+        await recordDiagnosticCheckpoint('MEDIA_PREPARE_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] MEDIA_PREPARE_START');
         let preparedMedia: PrewarmedCallMedia;
         try {
@@ -798,9 +1031,8 @@ function CallRoomScreen() {
         if (cancelled) return;
         if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
           console.warn('[CALLROOM] Prepared tracks are no longer usable; recreating media.');
-          releasePrewarmedCallMedia(callId);
-          transferPrewarmedCallMediaToRoom(callId);
-          preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+          // isPrewarmedMediaUsable already emitted MEDIA_TRACK_INVALID
+          preparedMedia = await recreateCallMedia(resolvedCallType, callId);
         }
         if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
           throw new Error('Local media tracks could not be prepared. Please try again.');
@@ -812,12 +1044,32 @@ function CallRoomScreen() {
         setLocalVideoTrack(preparedMedia.videoTrack);
         setMuted(false);
         setVideoOff(resolvedCallType === 'audio' || !preparedMedia.videoTrack);
+        await recordDiagnosticCheckpoint('MEDIA_PREPARE_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+          metadata: {
+            hasVideo: Boolean(preparedMedia.videoTrack),
+            hasAudio: Boolean(preparedMedia.audioTrack),
+            audioOnly: preparedMedia.audioOnly,
+            videoTrackReadyState: preparedMedia.videoTrack?.mediaStreamTrack?.readyState ?? null,
+            audioTrackReadyState: preparedMedia.audioTrack?.mediaStreamTrack?.readyState ?? null,
+            videoMuted: preparedMedia.videoTrack?.isMuted ?? null,
+            audioMuted: preparedMedia.audioTrack?.isMuted ?? null,
+          },
+        });
         console.log(
           '[CALLROOM] MEDIA_PREPARE_OK video=' + Boolean(preparedMedia.videoTrack) +
           ' audio=' + Boolean(preparedMedia.audioTrack)
         );
 
         // 4. Fetch LiveKit token (authenticated, participant-verified)
+        currentPhase = 'TOKEN';
+        await recordDiagnosticCheckpoint('TOKEN_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] TOKEN_START');
         const { token, wsUrl } = await fetchCallToken(callId);
         if (cancelled) return;
@@ -827,13 +1079,22 @@ function CallRoomScreen() {
         if (!token || !wsUrl) {
           throw new Error('Call setup failed: server did not return connection credentials.');
         }
-        // HOTFIX-006: log prefix only (never log full token or wsUrl)
-        console.log(
-          '[CALLROOM] TOKEN_OK — wsUrl prefix:', wsUrl.slice(0, 40),
-          '| token length:', token.length
-        );
+        await recordDiagnosticCheckpoint('TOKEN_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+          // Never log the actual token, wsUrl, or their length/prefix
+          metadata: { credentialsPresent: true },
+        });
+        console.log('[CALLROOM] TOKEN_OK');
 
         // 5. Create and configure the LiveKit room
+        currentPhase = 'ROOM_CREATE';
+        await recordDiagnosticCheckpoint('ROOM_CREATE_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         const room = new Room({
           adaptiveStream: true,
           dynacast:       true,
@@ -848,13 +1109,49 @@ function CallRoomScreen() {
         });
         attemptRoom = room;
         roomRef.current = room;
+        await recordDiagnosticCheckpoint('ROOM_CREATE_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] ROOM_CREATED');
 
         // 6. Attach room event listeners
         room
-          .on(RoomEvent.ParticipantConnected,    syncRemoteParticipants)
-          .on(RoomEvent.ParticipantDisconnected, syncRemoteParticipants)
-          .on(RoomEvent.TrackSubscribed,         syncRemoteParticipants)
+          .on(RoomEvent.ParticipantConnected, (participant) => {
+            syncRemoteParticipants();
+            void recordDiagnosticCheckpoint('REMOTE_PARTICIPANT_FOUND', {
+              screen: 'call/room',
+              callId,
+              callType: resolvedCallType,
+              metadata: { remoteParticipantCount: room.remoteParticipants.size },
+            });
+          })
+          .on(RoomEvent.ParticipantDisconnected, () => {
+            syncRemoteParticipants();
+            void recordDiagnosticCheckpoint('REMOTE_PARTICIPANT_DISCONNECTED', {
+              screen: 'call/room',
+              callId,
+              callType: resolvedCallType,
+              metadata: { remoteParticipantCount: room.remoteParticipants.size },
+            });
+          })
+          .on(RoomEvent.TrackSubscribed, (track, publication) => {
+            syncRemoteParticipants();
+            if (track.kind === 'video') {
+              void recordDiagnosticCheckpoint('REMOTE_VIDEO_TRACK_FOUND', {
+                screen: 'call/room',
+                callId,
+                callType: resolvedCallType,
+                metadata: {
+                  trackExists: true,
+                  muted: publication.isMuted,
+                  source: publication.source ?? 'unknown',
+                  readyState: track.mediaStreamTrack?.readyState ?? 'unknown',
+                },
+              });
+            }
+          })
           .on(RoomEvent.TrackUnsubscribed,       syncRemoteParticipants)
           // TrackPublished fires when a remote participant starts publishing —
           // before autoSubscribe completes. Catch it so the grid updates even
@@ -919,7 +1216,14 @@ function CallRoomScreen() {
         // 7. Configure audio session with call-type-aware defaults (FIX-014)
         //    Android: earpiece-first for audio calls; speaker-first for video
         //    iOS: respected via defaultOutput field
-        console.log('[CALLROOM] AUDIO_SESSION_START');
+        //    Sequence: configureAudio (AUDIO_CONFIG) → startAudioSession (AUDIO_SESSION)
+        currentPhase = 'AUDIO_CONFIG';
+        await recordDiagnosticCheckpoint('AUDIO_CONFIG_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
+        console.log('[CALLROOM] AUDIO_CONFIG_START');
         await AudioSession.configureAudio({
           android: {
             preferredOutputList: resolvedCallType === 'audio'
@@ -936,7 +1240,26 @@ function CallRoomScreen() {
           },
           ios: { defaultOutput: resolvedCallType === 'audio' ? 'earpiece' : 'speaker' },
         });
+        await recordDiagnosticCheckpoint('AUDIO_CONFIG_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
+        console.log('[CALLROOM] AUDIO_CONFIG_OK');
+
+        currentPhase = 'AUDIO_SESSION';
+        await recordDiagnosticCheckpoint('AUDIO_SESSION_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
+        console.log('[CALLROOM] AUDIO_SESSION_START');
         await AudioSession.startAudioSession();
+        await recordDiagnosticCheckpoint('AUDIO_SESSION_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] AUDIO_SESSION_OK');
 
         // 8. Connect to LiveKit — 10 s hard timeout
@@ -945,6 +1268,12 @@ function CallRoomScreen() {
         // rejected silently. Racing against a 10 s timer surfaces the
         // failure as a clear user-facing error rather than a black screen.
         setConnectionState('connecting');
+        currentPhase = 'ROOM_CONNECT';
+        await recordDiagnosticCheckpoint('ROOM_CONNECT_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] CONNECT_START');
         await Promise.race<void>([
           room.connect(wsUrl, token, { autoSubscribe: true }),
@@ -956,15 +1285,20 @@ function CallRoomScreen() {
           ),
         ]);
         if (cancelled) { room.disconnect(); return; }
+        await recordDiagnosticCheckpoint('ROOM_CONNECT_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] CONNECT_OK');
 
         // Tracks can be invalidated while token retrieval or room.connect is in
         // flight. Revalidate at the publication boundary and recapture once.
+        currentPhase = 'MEDIA_RECREATE';
         if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
           console.warn('[CALLROOM] Tracks invalidated before publish; recreating media.');
-          releasePrewarmedCallMedia(callId);
-          transferPrewarmedCallMediaToRoom(callId);
-          preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+          // isPrewarmedMediaUsable already emitted MEDIA_TRACK_INVALID
+          preparedMedia = await recreateCallMedia(resolvedCallType, callId);
           if (!isPrewarmedMediaUsable(preparedMedia, resolvedCallType)) {
             throw new Error('Local media tracks became unavailable before publishing.');
           }
@@ -976,20 +1310,54 @@ function CallRoomScreen() {
         }
 
         // 9. Publish each prepared track exactly once after connection.
+        currentPhase = 'AUDIO_PUBLISH';
         const audioTrackToPublish = preparedMedia.audioTrack;
         if (!audioTrackToPublish) {
           throw new Error('Microphone track became unavailable before publishing.');
         }
+        await recordDiagnosticCheckpoint('AUDIO_PUBLISH_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+          metadata: {
+            trackExists: true,
+            readyState: audioTrackToPublish.mediaStreamTrack?.readyState ?? 'unknown',
+            muted: audioTrackToPublish.isMuted,
+          },
+        });
         await room.localParticipant.publishTrack(audioTrackToPublish);
+        await recordDiagnosticCheckpoint('AUDIO_PUBLISH_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
         console.log('[CALLROOM] MIC_OK');
         const videoTrackToPublish = preparedMedia.videoTrack;
         if (resolvedCallType === 'video' && !audioOnly && videoTrackToPublish) {
+          currentPhase = 'VIDEO_PUBLISH';
+          await recordDiagnosticCheckpoint('VIDEO_PUBLISH_START', {
+            screen: 'call/room',
+            callId,
+            callType: resolvedCallType,
+            metadata: {
+              trackExists: true,
+              readyState: videoTrackToPublish.mediaStreamTrack?.readyState ?? 'unknown',
+              muted: videoTrackToPublish.isMuted,
+              source: 'camera',
+            },
+          });
           await room.localParticipant.publishTrack(videoTrackToPublish);
+          await recordDiagnosticCheckpoint('VIDEO_PUBLISH_OK', {
+            screen: 'call/room',
+            callId,
+            callType: resolvedCallType,
+          });
           console.log('[CALLROOM] CAMERA_OK');
         }
         if (cancelled) { room.disconnect(); return; }
 
         // 10. Update state — mark connected
+        currentPhase = 'CALL_CONNECTED';
         setConnectionState('connected');
         setLocalParticipant(room.localParticipant);
         setLkRoom(room);   // expose room instance to LiveCaptionsOverlay
@@ -997,6 +1365,15 @@ function CallRoomScreen() {
         everConnectedRef.current = true; // FIX-015: we reached LiveKit connected
         initFailedRef.current = false;
         syncRemoteParticipants();
+        await recordDiagnosticCheckpoint('CALL_CONNECTED', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+          status: 'connected',
+          metadata: {
+            remoteParticipantCount: room.remoteParticipants.size,
+          },
+        });
         console.log('[CALLROOM] CONNECTED');
 
         // 11. Fetch available audio outputs and apply call-type default (FIX-014)
@@ -1018,8 +1395,25 @@ function CallRoomScreen() {
       } catch (err) {
         if (!cancelled) {
           const errMsg = err instanceof Error ? err.message : String(err);
-          // Phase 8: INIT_FAILED checkpoint — exact message visible in Metro / logcat
-          console.error('[CALLROOM] INIT_FAILED phase=connect —', errMsg);
+          // Emit a phase-specific error checkpoint so the exact failed step is clear
+          const phaseErrorCheckpoint = `${currentPhase}_ERROR`;
+          void recordDiagnosticCheckpoint(phaseErrorCheckpoint, {
+            screen: 'call/room',
+            callId,
+            callType: callTypeParam,
+            error: err,
+            status: 'failed',
+          });
+          // Always also emit the canonical CALL_CONNECT_ERROR for observability
+          void recordDiagnosticCheckpoint('CALL_CONNECT_ERROR', {
+            screen: 'call/room',
+            callId,
+            callType: callTypeParam,
+            error: err,
+            status: 'failed',
+            metadata: { phase: currentPhase },
+          });
+          console.error('[CALLROOM] INIT_FAILED phase=' + currentPhase + ' —', errMsg);
           setConnectionState('failed');
           initFailedRef.current = !everConnectedRef.current;
           if (attemptRoom) {
@@ -1034,7 +1428,7 @@ function CallRoomScreen() {
           // Phase 10: persistent error screen for pre-connect failures.
           // If we were already in an active call, fall back to Alert (less disruptive).
           if (!everConnectedRef.current) {
-            setInitError({ phase: 'connect', message: errMsg });
+            setInitError({ phase: currentPhase, message: errMsg });
           } else {
             const isTimeout = errMsg.toLowerCase().includes('timed out');
             Alert.alert(
@@ -1417,7 +1811,11 @@ function CallRoomScreen() {
 
       {/* Video grid */}
       <View style={StyleSheet.absoluteFill}>
-        <ParticipantGrid participants={displayParticipants} />
+        <ParticipantGrid
+          participants={displayParticipants}
+          callId={callId || undefined}
+          callType={callTypeRef.current}
+        />
       </View>
 
       {/* Phase 9: Pre-connect overlay ───────────────────────────────────────  */}
@@ -1452,6 +1850,8 @@ function CallRoomScreen() {
         name={participantName}
         localVideoTrack={localVideoTrack}
         videoOff={videoOff}
+        callId={callId || undefined}
+        callType={callTypeRef.current}
       />
 
       {/* Live captions */}

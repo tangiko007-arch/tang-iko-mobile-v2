@@ -20,3 +20,4 @@
 - [TangIKO LiveKit native setup](tangiko-livekit-setup.md) — @livekit/react-native-expo-plugin REQUIRED in plugins[0] or calls SIGABRT on Android; newArchEnabled:false breaks Expo SDK 54 Gradle
 - [TangIKO Find Interpreter flow](tangiko-find-interpreter.md) — HOTFIX-003: real /immediate endpoint, find-interpreter.tsx screen, dashboard no longer fakes 1800ms or navigates without callId
 - [TangIKO call recovery Phases 5–10](tangiko-call-recovery.md) — structured 409, CallActiveError, global stale sweep, Phase 6 UX, Phase 8 checkpoints, Phase 9 overlay, Phase 10 error screen
+- [TangIKO diagnostic evidence](tangiko-diagnostic-evidence.md) — START checkpoints fail closed; native crash/video stability requires physical Android evidence

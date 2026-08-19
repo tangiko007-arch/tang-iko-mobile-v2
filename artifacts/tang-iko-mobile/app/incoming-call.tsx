@@ -41,6 +41,7 @@ import {
   releasePrewarmedCallMedia,
   transferPrewarmedCallMediaToRoom,
 } from '@/services/prewarmedCallMedia';
+import { recordDiagnosticCheckpoint } from '@/services/diagnosticLogger';
 import { useRingtone } from '@/hooks/useRingtone';
 
 // ─── Stale-status guard ───────────────────────────────────────────────────────
@@ -90,6 +91,10 @@ export default function IncomingCallScreen() {
   useEffect(() => {
     screenActiveRef.current = true;
     mediaTransferredRef.current = false;
+    void recordDiagnosticCheckpoint('SCREEN_MOUNT', {
+      screen: 'incoming-call',
+      callId: callId ?? undefined,
+    });
     return () => {
       screenActiveRef.current = false;
       if (!mediaTransferredRef.current) {
@@ -186,11 +191,16 @@ export default function IncomingCallScreen() {
     void stopRingtone();
     if (pollRef.current) clearInterval(pollRef.current);
     const requestedType = call?.callType ?? 'audio';
-    void prepareCallMedia(requestedType, callId).catch((mediaError) => {
-      console.warn('[IncomingCall] media preparation failed:', mediaError);
-    });
-
     try {
+      await recordDiagnosticCheckpoint('CALL_ACCEPT_START', {
+        screen: 'incoming-call',
+        callId,
+        callType: requestedType,
+      });
+      void prepareCallMedia(requestedType, callId).catch((mediaError) => {
+        console.warn('[IncomingCall] media preparation failed:', mediaError);
+      });
+
       const acceptedCall = await acceptCall(callId);
       if (!screenActiveRef.current) {
         await leaveCall(acceptedCall.id).catch((leaveError) => {
