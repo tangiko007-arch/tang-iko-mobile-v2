@@ -75,6 +75,10 @@ import { saveTranscript } from '@/services/transcriptApi';
 import type { TranscriptSegmentInput } from '@/services/transcriptApi';
 import { recordDiagnosticCheckpoint } from '@/services/diagnosticLogger';
 import { teardownLiveKitRoom } from '@/services/liveKitRoomCleanup';
+import {
+  startCallForegroundService,
+  stopCallForegroundService,
+} from '@/services/callForegroundService';
 import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
 import { ContactPickerModal }   from '@/components/call/ContactPickerModal';
 
@@ -118,6 +122,14 @@ function stopAudioSessionSafely(reason: string): Promise<void> {
     await Promise.race([nativeStop, timedOut]);
     if (timeout) clearTimeout(timeout);
   })();
+}
+
+async function stopCallForegroundServiceSafely(reason: string): Promise<void> {
+  try {
+    await stopCallForegroundService();
+  } catch (error) {
+    console.warn(`[CALLROOM] Foreground service stop failed (${reason}):`, error);
+  }
 }
 
 async function waitForNativeMediaOperation(operation: Promise<void>): Promise<void> {
@@ -815,6 +827,8 @@ function CallRoomScreen() {
   const exitInFlightRef          = useRef(false);
   /** One native camera/microphone operation may run at a time. */
   const nativeMediaOperationRef  = useRef<Promise<void> | null>(null);
+  /** Invalidates native operations that outlive the room generation they began in. */
+  const mediaOperationGenerationRef = useRef(0);
   /** Makes current-room teardown idempotent while native cleanup is in flight. */
   const teardownOperationRef     = useRef<Promise<void> | null>(null);
   /** Latest lifecycle state, used to coalesce rapid background/active changes. */
@@ -846,20 +860,25 @@ function CallRoomScreen() {
     if (teardownOperationRef.current) return teardownOperationRef.current;
 
     clearExitTimers();
+    mediaOperationGenerationRef.current += 1;
     const teardown = (async () => {
-      const nativeOperation = nativeMediaOperationRef.current;
-      if (nativeOperation) await waitForNativeMediaOperation(nativeOperation);
+      try {
+        const nativeOperation = nativeMediaOperationRef.current;
+        if (nativeOperation) await waitForNativeMediaOperation(nativeOperation);
 
-      isConnectingRef.current = false;
-      const room = roomRef.current;
-      if (room) roomRef.current = null;
+        isConnectingRef.current = false;
+        const room = roomRef.current;
+        if (room) roomRef.current = null;
 
-      // Clear every React-held native track/room reference before navigation.
-      resetRoomMediaState();
-      releasePrewarmedCallMedia(callId, { force: true });
+        // Clear every React-held native track/room reference before navigation.
+        resetRoomMediaState();
+        releasePrewarmedCallMedia(callId, { force: true });
 
-      if (room) await teardownLiveKitRoom(room, reason);
-      await stopAudioSessionSafely(reason);
+        if (room) await teardownLiveKitRoom(room, reason);
+        await stopAudioSessionSafely(reason);
+      } finally {
+        await stopCallForegroundServiceSafely(reason);
+      }
     })().catch((error) => {
       console.warn(`[CALLROOM] Teardown failed (${reason}):`, error);
     });
@@ -918,7 +937,34 @@ function CallRoomScreen() {
   ): Promise<boolean> => {
     if (exitInFlightRef.current || nativeMediaOperationRef.current) return false;
 
-    const nativeOperation = Promise.resolve().then(operation);
+    const operationGeneration = mediaOperationGenerationRef.current;
+    const operationRoom = roomRef.current;
+    let operationAccepted = true;
+    const nativeOperation = (async () => {
+      let operationError: unknown;
+      try {
+        await operation();
+      } catch (error) {
+        operationError = error;
+      }
+
+      const becameStale =
+        operationGeneration !== mediaOperationGenerationRef.current ||
+        exitInFlightRef.current ||
+        roomRef.current !== operationRoom;
+      if (becameStale) {
+        operationAccepted = false;
+        if (operationRoom) {
+          // The first call joins any teardown already in progress. The second
+          // performs a fresh sweep after it settles, catching tracks created by
+          // a native enable/flip operation that completed late.
+          await teardownLiveKitRoom(operationRoom, `stale_${label}`);
+          await teardownLiveKitRoom(operationRoom, `stale_${label}_resweep`);
+        }
+      }
+
+      if (operationError) throw operationError;
+    })();
     let trackedOperation: Promise<void>;
     trackedOperation = nativeOperation.then(
       () => {
@@ -936,7 +982,7 @@ function CallRoomScreen() {
     nativeMediaOperationRef.current = trackedOperation;
     try {
       await trackedOperation;
-      return true;
+      return operationAccepted;
     } catch (error) {
       console.warn(`[room] ${label} error:`, error);
       return false;
@@ -1507,7 +1553,28 @@ function CallRoomScreen() {
         });
         console.log('[CALLROOM] AUDIO_SESSION_OK');
 
-        // 8. Connect to LiveKit — 10 s hard timeout
+        // 8. Start Android's typed foreground service while the call screen is
+        // still visible. Android 14+ requires camera/microphone foreground
+        // services to start while their while-in-use permissions are active.
+        currentPhase = 'FOREGROUND_SERVICE';
+        await recordDiagnosticCheckpoint('FOREGROUND_SERVICE_START', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
+        await startCallForegroundService(
+          resolvedCallType === 'video' &&
+            !audioOnly &&
+            Boolean(preparedMedia.videoTrack),
+        );
+        await recordDiagnosticCheckpoint('FOREGROUND_SERVICE_OK', {
+          screen: 'call/room',
+          callId,
+          callType: resolvedCallType,
+        });
+        if (cancelled) return;
+
+        // 9. Connect to LiveKit — 10 s hard timeout
         // room.connect() can hang indefinitely if the LiveKit server is
         // unreachable, the WebSocket handshake stalls, or the token is
         // rejected silently. Racing against a 10 s timer surfaces the
@@ -1566,7 +1633,7 @@ function CallRoomScreen() {
           console.log('[CALLROOM] MEDIA_RECREATED_BEFORE_PUBLISH');
         }
 
-        // 9. Publish each prepared track exactly once after connection.
+        // 10. Publish each prepared track exactly once after connection.
         currentPhase = 'AUDIO_PUBLISH';
         const audioTrackToPublish = preparedMedia.audioTrack;
         if (!audioTrackToPublish) {
@@ -1625,7 +1692,7 @@ function CallRoomScreen() {
           return;
         }
 
-        // 10. Update state — mark connected
+        // 11. Update state — mark connected
         currentPhase = 'CALL_CONNECTED';
         setConnectionState('connected');
         setLocalParticipant(room.localParticipant);
@@ -1646,7 +1713,7 @@ function CallRoomScreen() {
         });
         console.log('[CALLROOM] CONNECTED');
 
-        // 11. Fetch available audio outputs and apply call-type default (FIX-014)
+        // 12. Fetch available audio outputs and apply call-type default (FIX-014)
         try {
           const outputs = await AudioSession.getAudioOutputs();
           if (!cancelled && outputs.length > 0) {
@@ -1692,6 +1759,7 @@ function CallRoomScreen() {
             attemptRoom = null;
           }
            void stopAudioSessionSafely('initialization_failed');
+          void stopCallForegroundServiceSafely('initialization_failed');
           releasePrewarmedCallMedia(callId, { force: true });
 
           // Phase 10: persistent error screen for pre-connect failures.
@@ -1721,6 +1789,7 @@ function CallRoomScreen() {
           }
           isConnectingRef.current = false;
            void stopAudioSessionSafely('setup_aborted');
+          void stopCallForegroundServiceSafely('setup_aborted');
           releasePrewarmedCallMedia(callId, { force: true });
         }
       }
@@ -1729,16 +1798,21 @@ function CallRoomScreen() {
     return () => {
       cancelled = true;
       isConnectingRef.current = false;
+      mediaOperationGenerationRef.current += 1;
       const room = roomRef.current;
       if (room) roomRef.current = null;
       if (screenMountedRef.current) resetRoomMediaState();
 
       const nativeOperation = nativeMediaOperationRef.current;
       void (async () => {
-        if (nativeOperation) await waitForNativeMediaOperation(nativeOperation);
-        releasePrewarmedCallMedia(callId, { force: true });
-        if (room) await teardownLiveKitRoom(room, 'connect_effect_cleanup');
-        await stopAudioSessionSafely('connect_effect_cleanup');
+        try {
+          if (nativeOperation) await waitForNativeMediaOperation(nativeOperation);
+          releasePrewarmedCallMedia(callId, { force: true });
+          if (room) await teardownLiveKitRoom(room, 'connect_effect_cleanup');
+          await stopAudioSessionSafely('connect_effect_cleanup');
+        } finally {
+          await stopCallForegroundServiceSafely('connect_effect_cleanup');
+        }
       })();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1776,11 +1850,10 @@ function CallRoomScreen() {
   );
 
   // ── FIX-014 Part 17: App background / foreground ──────────────────────────
-  // The app preserves an active call across Android backgrounding. Foreground
-  // service permissions are declared but do not themselves start a service;
-  // this keeps the existing LiveKit-native communication audio behavior.
-  // We only pause/resume camera capture here. Full room teardown belongs to an
-  // explicit exit, route unmount, or unrecoverable disconnect.
+  // The active foreground service keeps the LiveKit room/audio eligible to run
+  // in Android's background. We pause camera capture while not visible and
+  // resume it on return. Full room teardown belongs to an explicit exit, route
+  // unmount, or unrecoverable disconnect.
   useEffect(() => {
     if (!isLiveKitAvailable()) return;
 
@@ -1873,6 +1946,25 @@ function CallRoomScreen() {
     if (!room || !isLiveKitAvailable()) {
       setVideoOff(newOff);
       return;
+    }
+
+    if (!newOff) {
+      try {
+        // Android 14 requires the running foreground service to advertise the
+        // camera type before camera capture begins. Re-starting the same service
+        // promotes its type without replacing the call notification.
+        await startCallForegroundService(true);
+      } catch (error) {
+        console.warn('[room] Camera foreground-service promotion failed:', error);
+        if (screenMountedRef.current && !exitInFlightRef.current) {
+          Alert.alert(
+            'Unable to start video',
+            'Android could not keep camera access active for this call. Please try again.',
+          );
+        }
+        return;
+      }
+      if (exitInFlightRef.current || roomRef.current !== room) return;
     }
 
     const succeeded = await runNativeMediaOperation('setCameraEnabled', async () => {

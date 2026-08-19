@@ -28,9 +28,9 @@ async function settleCleanup(
 /**
  * Releases all native WebRTC resources owned by a room.
  *
- * Cleanup is idempotent per Room instance. Tracks are stopped synchronously
- * before any network-bound unpublish/disconnect work so camera and microphone
- * hardware cannot remain captured while a stalled signaling connection closes.
+ * Concurrent cleanup is idempotent per Room instance. A later call performs a
+ * fresh sweep, which is important when a timed-out native media operation
+ * finishes after the first teardown and creates a replacement track.
  */
 export function teardownLiveKitRoom(room: Room, reason: string): Promise<void> {
   const existing = teardownPromises.get(room);
@@ -66,7 +66,7 @@ export function teardownLiveKitRoom(room: Room, reason: string): Promise<void> {
     }
   }
 
-  const teardown = (async () => {
+  const teardownOperation = (async () => {
     await Promise.all(
       localTracks.map((track) =>
         settleCleanup(
@@ -82,6 +82,11 @@ export function teardownLiveKitRoom(room: Room, reason: string): Promise<void> {
       DISCONNECT_TIMEOUT_MS,
     );
   })();
+  const teardown = teardownOperation.finally(() => {
+    if (teardownPromises.get(room) === teardown) {
+      teardownPromises.delete(room);
+    }
+  });
 
   teardownPromises.set(room, teardown);
   return teardown;

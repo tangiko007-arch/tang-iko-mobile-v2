@@ -34,6 +34,7 @@
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_CAMERA",
         "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "android.permission.WAKE_LOCK",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.INTERNET",
@@ -73,6 +74,14 @@
         {
           "cameraPermission": "Allow Tang Ikô to use your camera for video calls.",
           "microphonePermission": "Allow Tang Ikô to use your microphone for calls."
+        }
+      ],
+      [
+        "./plugins/with-call-foreground-service",
+        {
+          "channelName": "Active calls",
+          "notificationTitle": "Tang Ikô call in progress",
+          "notificationMessage": "Tap to return to your call"
         }
       ],
       [

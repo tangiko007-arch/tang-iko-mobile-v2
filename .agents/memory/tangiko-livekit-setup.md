@@ -1,6 +1,6 @@
 ---
 name: TangIKO LiveKit native setup
-description: Required Expo plugin for LiveKit on Android — missing plugin causes process-level crash on first call
+description: LiveKit Android initialization and foreground-service rules for stable native calls
 ---
 
 ## The crash (HOTFIX-002 — P0)
@@ -41,6 +41,14 @@ The plugin MUST appear **first** in the plugins array (before expo-router, etc.)
 ## Required for every new APK
 
 This is a **native change** — the fix is baked into the binary. Any new APK must include the plugin. OTA updates alone cannot fix this.
+
+## Android background-call rule
+
+Manifest permissions alone do not keep a LiveKit call alive in Android's background. Active calls require a real foreground service with an ongoing notification and `microphone|mediaPlayback` types, plus `camera` whenever camera capture is possible.
+
+**Why:** Android 14+ enforces foreground-service types and while-in-use camera/microphone permissions. Ending the call on every AppState background event is also wrong because locking the device or switching apps would terminate host calls for everyone.
+
+**How to apply:** Start the typed service while the call screen is visible, after runtime media permission is granted and before the potentially long room connection. Stop it on every terminal cleanup path. If video is enabled later, promote the running service to the camera type before enabling capture. Full WebRTC teardown must invalidate in-flight media operations and re-sweep tracks when a late native operation settles.
 
 ## Defensive secondary fixes (HOTFIX-002 co-changes)
 
