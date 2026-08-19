@@ -19,6 +19,22 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { NativeModules, Platform } from 'react-native';
 import { authedFetch, BASE_URL } from '@/services/apiClient';
 
+const PRODUCTION_LIVEKIT_URL =
+  'wss://tangiko-production-witc5d0n.livekit.cloud';
+
+function normalizeLiveKitUrl(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (/^wss?:\/\//i.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^http/i, 'ws');
+  }
+  return `wss://${trimmed}`;
+}
+
+export const LIVEKIT_URL = normalizeLiveKitUrl(
+  process.env.EXPO_PUBLIC_LIVEKIT_URL || PRODUCTION_LIVEKIT_URL,
+);
+
 // ─── Availability flag ────────────────────────────────────────────────────────
 //
 // Returns true only when:
@@ -69,7 +85,7 @@ export async function fetchCallToken(callId: string): Promise<TokenResponse> {
     await new Promise((r) => setTimeout(r, 300));
     return {
       token:    'dev_mock_token',
-      wsUrl:    'wss://dev.livekit.example',
+      wsUrl:    LIVEKIT_URL,
       roomName: `tangiko-call-${callId}`,
     };
   }
@@ -85,7 +101,13 @@ export async function fetchCallToken(callId: string): Promise<TokenResponse> {
     throw new Error(body.error ?? `Token request failed: ${res.status}`);
   }
 
-  return res.json() as Promise<TokenResponse>;
+  const payload = await res.json() as TokenResponse;
+  return {
+    ...payload,
+    wsUrl: payload.wsUrl?.trim()
+      ? normalizeLiveKitUrl(payload.wsUrl)
+      : LIVEKIT_URL,
+  };
 }
 
 // ─── Mock data (Expo Go / UI preview only) ────────────────────────────────────

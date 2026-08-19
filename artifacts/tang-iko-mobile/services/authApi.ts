@@ -2,16 +2,16 @@
  * Auth & profile API service for Tang Ikô.
  *
  * All calls target the live backend unconditionally.
- * EXPO_PUBLIC_DOMAIN must be set (baked in via eas.json build.env) so that
- * BASE_URL resolves to the live backend.
+ * EXPO_PUBLIC_DOMAIN can override the production origin. When it is omitted,
+ * BASE_URL safely defaults to the live backend.
  */
 
 import { authedFetch, BASE_URL } from '@/services/apiClient';
 
 if (!(process.env.EXPO_PUBLIC_DOMAIN ?? '')) {
-  console.error(
-    '[authApi] EXPO_PUBLIC_DOMAIN is not set — API calls will target ' +
-    '"https://localhost/api" and fail on device. Set it in eas.json build.env.'
+  console.warn(
+    '[authApi] EXPO_PUBLIC_DOMAIN is not set — using the production API at ' +
+    '"https://mobiles.tangiko.com/api".'
   );
 }
 

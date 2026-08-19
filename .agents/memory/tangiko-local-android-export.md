@@ -1,37 +1,33 @@
 ---
 name: TangIKO local Android export
-description: Durable handoff conventions for a clean, locally reproducible Tang Ikô Android Studio export.
+description: Durable safety and reproducibility rules for Tang Ikô local source handoffs.
 ---
 
-The local Android Studio handoff is a minimal pnpm workspace, not a standalone
-mobile folder. Keep the workspace root package/lock/workspace files, root
-TypeScript base config, the mobile package, and `lib/api-client-react` together.
+Local mobile handoffs must remain reproducible from the repository's package
+manager metadata rather than relying on installed dependencies or generated
+native output.
 
-**Why:** The mobile TypeScript configuration references the shared API client,
-and a physical Android build needs the public production API domain rather than
-the development localhost fallback.
+**Why:** Generated caches can hide missing source dependencies and make an
+archive work only on the machine that created it.
 
-**How to apply:** Include the mobile-safe `EXPO_PUBLIC_DOMAIN` example and the
-Firebase Android client configuration, but exclude backend artifacts, server
-credentials, local `.env` files, signing keys, build outputs, `node_modules`,
-and caches.
+**How to apply:** Exclude dependencies, caches, build output, generated native
+directories, signing material, and nested archives. Verify installation and
+typechecking from a fresh extraction.
 
-Android native files are generated locally with Expo prebuild rather than
-exported as source.
+Never distribute ignored local environment files.
 
-**Why:** The project intentionally keeps generated `android/` and `ios/`
-directories out of version control; no manual native source needs preserving.
+**Why:** Even when current values appear public, ignored `.env` files are local
+state and can later gain credentials without changing archive logic.
 
-**How to apply:** Document the tested Node/pnpm/JDK/SDK toolchain and Android
-Studio path. Do not add a generated native directory to the export unless
-intentional native changes are later introduced and reviewed.
+**How to apply:** Ship a tracked `.env.example` containing only mobile-safe
+public configuration, and instruct local developers to copy it to `.env.local`
+after extraction.
 
-Do not depend on ignored Expo route-type cache files for clean typechecking.
+Keep server-provided connection endpoints authoritative when they accompany
+short-lived credentials.
 
-**Why:** `.expo` is intentionally excluded from the handoff; generated typed
-route definitions can make source type checks appear to pass only in a warmed
-development workspace.
+**Why:** A hardcoded or bundled endpoint can drift from the service that issued
+the credential.
 
-**How to apply:** Verify typechecking from a fresh extracted ZIP after frozen
-installation, and keep any routing code compatible with its non-cached type
-shape.
+**How to apply:** Use public mobile configuration as a validated fallback, not
+as an unconditional replacement for a backend response.

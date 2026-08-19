@@ -1,9 +1,14 @@
 # Tang Ikô Local Android Setup
 
-This guide is for the Tang Ikô Expo mobile app in `artifacts/tang-iko-mobile`.
-The Android app runs locally, while the production API, PostgreSQL database,
-LiveKit token service, FCM server, transcription agent, and object storage stay
-on Replit.
+This guide is for the full-source `tang-iko-mobile-local.zip` handoff. The
+mobile app in `artifacts/tang-iko-mobile` runs locally, while the production
+API, PostgreSQL database, LiveKit token service, FCM server, transcription
+agent, and object storage stay active on Replit.
+
+The archive includes backend and transcription-agent **source code** so the
+repository structure is complete. It does not include production data, server
+secrets, installed dependencies, or running backend services, and local mobile
+development does not require starting those backend projects.
 
 ## Verified project identity
 
@@ -98,19 +103,27 @@ versions.
 
 ## 4. Unzip and identify the workspace root
 
-Extract `tang-iko-mobile-local-android-studio.zip`.
+After downloading `tang-iko-mobile-local.zip` to the Mac Downloads folder, run:
 
-The extracted directory intentionally preserves a small pnpm workspace:
+```bash
+mkdir -p ~/Developer/tang-iko-mobile-local
+ditto -x -k ~/Downloads/tang-iko-mobile-local.zip ~/Developer/tang-iko-mobile-local
+cd ~/Developer/tang-iko-mobile-local
+```
+
+The archive expands directly into the full repository workspace:
 
 ```text
-tang-iko-mobile-local-android-studio/
+.
 ├── package.json
 ├── pnpm-lock.yaml
 ├── pnpm-workspace.yaml
 ├── tsconfig.base.json
 ├── lib/
-│   └── api-client-react/
+├── scripts/
 └── artifacts/
+    ├── api-server/
+    ├── transcription-agent/
     └── tang-iko-mobile/
 ```
 
@@ -118,6 +131,10 @@ Run dependency installation from the extracted top-level directory, not from
 `artifacts/tang-iko-mobile`. The mobile package has a TypeScript project
 reference to `lib/api-client-react`, and the lockfile belongs to the workspace
 root.
+
+The archive intentionally excludes ignored `.env` files. Its tracked
+`artifacts/tang-iko-mobile/.env.example` contains the required public endpoints;
+create `.env.local` from it in step 6.
 
 ## 5. Install dependencies
 
@@ -142,26 +159,33 @@ Copy the public environment template:
 Linux/macOS:
 
 ```bash
-cp .env.example .env
+cp .env.example .env.local
 ```
 
 Windows PowerShell:
 
 ```powershell
-Copy-Item .env.example .env
+Copy-Item .env.example .env.local
 ```
 
-The only required local mobile variable is:
+The required local mobile variables are:
 
 ```dotenv
 EXPO_PUBLIC_DOMAIN=https://mobiles.tangiko.com
+EXPO_PUBLIC_LIVEKIT_URL=wss://tangiko-production-witc5d0n.livekit.cloud
 ```
 
-This is a public build-time value, not a backend secret. The API client appends
-`/api`, so local Android builds continue to call:
+These are public build-time values, not backend credentials. The API client
+appends `/api`, so local Android builds continue to call:
 
 ```text
 https://mobiles.tangiko.com/api
+```
+
+LiveKit media connects to:
+
+```text
+wss://tangiko-production-witc5d0n.livekit.cloud
 ```
 
 Do not configure `localhost` for physical-device testing. No local PostgreSQL,

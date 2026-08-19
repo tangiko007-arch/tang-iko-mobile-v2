@@ -14,8 +14,10 @@
 | Captions | Remote LiveKit transcription agent on Replit |
 | Avatars/files | Remote object storage through the backend |
 
-The ZIP is intentionally not a backend export. It contains no API server,
-database dump, transcription agent, Replit secret store, or server credential.
+`tang-iko-mobile-local.zip` is a full **source repository** handoff. It includes
+the API server and transcription-agent source for repository completeness, but
+their production runtimes remain on Replit. The ZIP contains no database dump,
+Replit secret store, server credential, or installed backend dependency.
 
 ## What to edit
 
@@ -143,10 +145,13 @@ The local mobile-safe template contains:
 
 ```dotenv
 EXPO_PUBLIC_DOMAIN=https://mobiles.tangiko.com
+EXPO_PUBLIC_LIVEKIT_URL=wss://tangiko-production-witc5d0n.livekit.cloud
 ```
 
-`services/apiClient.ts` appends `/api`. If this value is missing, the app falls
-back to a localhost error path that is unsuitable for a physical phone.
+`services/apiClient.ts` appends `/api` and normalizes bare Replit domains to
+HTTPS. If `EXPO_PUBLIC_DOMAIN` is missing, the app falls back to the current
+production origin rather than localhost. The LiveKit client normalizes its
+public endpoint to WSS and uses the production endpoint by default.
 
 `EXPO_PUBLIC_REPL_ID` is used only for Replit-specific diagnostics/build
 metadata and is not required for local Android operation. Replit-only packager,
@@ -190,5 +195,6 @@ Never add these to the mobile source:
 - `.env` and local environment variants
 - APK and AAB files
 - signing keys and keystores
-- backend, database, and transcription-agent projects
+- `.git/` metadata and nested ZIP exports
+- production database data
 - Replit secrets and service credentials

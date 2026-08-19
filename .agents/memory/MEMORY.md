@@ -22,4 +22,4 @@
 - [TangIKO call recovery Phases 5–10](tangiko-call-recovery.md) — structured 409, CallActiveError, global stale sweep, Phase 6 UX, Phase 8 checkpoints, Phase 9 overlay, Phase 10 error screen
 - [TangIKO diagnostic evidence](tangiko-diagnostic-evidence.md) — START checkpoints fail closed; native crash/video stability requires physical Android evidence
 - [GitHub workflow publishing](github-workflow-publishing.md) — workflow-file pushes require the secure GitHub token’s separate workflow scope
-- [TangIKO local Android export](tangiko-local-android-export.md) — ship a minimal pnpm workspace and generate Android locally; exclude native output, secrets, and caches
+- [TangIKO local Android export](tangiko-local-android-export.md) — ship tracked source only; exclude ignored env files, generated native output, secrets, caches, and nested archives

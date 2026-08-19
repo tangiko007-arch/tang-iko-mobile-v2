@@ -11,12 +11,14 @@
       },
       "env": {
         "EXPO_PUBLIC_DOMAIN": "https://mobiles.tangiko.com",
+        "EXPO_PUBLIC_LIVEKIT_URL": "wss://tangiko-production-witc5d0n.livekit.cloud",
         "NPM_CONFIG_FROZEN_LOCKFILE": "false"
       }
     },
     "production": {
       "env": {
-        "EXPO_PUBLIC_DOMAIN": "https://mobiles.tangiko.com"
+        "EXPO_PUBLIC_DOMAIN": "https://mobiles.tangiko.com",
+        "EXPO_PUBLIC_LIVEKIT_URL": "wss://tangiko-production-witc5d0n.livekit.cloud"
       }
     }
   }

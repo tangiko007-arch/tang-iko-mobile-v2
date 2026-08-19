@@ -19,10 +19,21 @@
 import { Alert } from 'react-native';
 import type { AuthSession } from './authStorage';
 
-// ─── Base URL — single source of truth for all API services ──────────────────
+// ─── Base URLs — single source of truth for all API services ─────────────────
 
-const _origin = (process.env.EXPO_PUBLIC_DOMAIN ?? '').replace(/\/$/, '');
-export const BASE_URL = _origin ? `${_origin}/api` : 'https://localhost/api';
+const PRODUCTION_ORIGIN = 'https://mobiles.tangiko.com';
+
+function normalizeHttpOrigin(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export const API_ORIGIN = normalizeHttpOrigin(
+  process.env.EXPO_PUBLIC_DOMAIN || PRODUCTION_ORIGIN,
+);
+export const BASE_URL = `${API_ORIGIN}/api`;
+export const WEBSOCKET_ORIGIN = API_ORIGIN.replace(/^http/i, 'ws');
 
 // ─── Session callbacks (wired once by AuthProvider on mount) ─────────────────
 
