@@ -10,7 +10,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_DOMAIN": "https://mobiles.tangiko.com"
+        "EXPO_PUBLIC_DOMAIN": "https://mobiles.tangiko.com",
+        "NPM_CONFIG_FROZEN_LOCKFILE": "false"
       }
     },
     "production": {
