@@ -817,6 +817,8 @@ function CallRoomScreen() {
   const nativeMediaOperationRef  = useRef<Promise<void> | null>(null);
   /** Makes current-room teardown idempotent while native cleanup is in flight. */
   const teardownOperationRef     = useRef<Promise<void> | null>(null);
+  /** Latest lifecycle state, used to coalesce rapid background/active changes. */
+  const appStateRef              = useRef(AppState.currentState);
   /** Delayed terminal-state navigation must be cancelled on every other exit. */
   const exitTimersRef            = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
@@ -916,18 +918,28 @@ function CallRoomScreen() {
   ): Promise<boolean> => {
     if (exitInFlightRef.current || nativeMediaOperationRef.current) return false;
 
-    const pending = Promise.resolve().then(operation);
-    nativeMediaOperationRef.current = pending;
+    const nativeOperation = Promise.resolve().then(operation);
+    let trackedOperation: Promise<void>;
+    trackedOperation = nativeOperation.then(
+      () => {
+        if (nativeMediaOperationRef.current === trackedOperation) {
+          nativeMediaOperationRef.current = null;
+        }
+      },
+      (error) => {
+        if (nativeMediaOperationRef.current === trackedOperation) {
+          nativeMediaOperationRef.current = null;
+        }
+        throw error;
+      },
+    );
+    nativeMediaOperationRef.current = trackedOperation;
     try {
-      await pending;
+      await trackedOperation;
       return true;
     } catch (error) {
       console.warn(`[room] ${label} error:`, error);
       return false;
-    } finally {
-      if (nativeMediaOperationRef.current === pending) {
-        nativeMediaOperationRef.current = null;
-      }
     }
   }, []);
 
@@ -1763,32 +1775,72 @@ function CallRoomScreen() {
     [callId, teardownCurrentRoom],
   );
 
-  // ── FIX-014 Part 17: App background teardown ──────────────────────────────
-  // Android foreground-service permissions are declared for native capability,
-  // but this screen deliberately releases camera, microphone, subscriptions,
-  // and the communication audio session when the app enters the background.
-  // `inactive` is ignored because permission sheets and transient system UI can
-  // produce it without the app actually leaving the foreground.
+  // ── FIX-014 Part 17: App background / foreground ──────────────────────────
+  // The app preserves an active call across Android backgrounding. Foreground
+  // service permissions are declared but do not themselves start a service;
+  // this keeps the existing LiveKit-native communication audio behavior.
+  // We only pause/resume camera capture here. Full room teardown belongs to an
+  // explicit exit, route unmount, or unrecoverable disconnect.
   useEffect(() => {
     if (!isLiveKitAvailable()) return;
 
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState !== 'background' || exitInFlightRef.current) return;
-
-      setConnectionState('failed');
-      if (callId) {
-        const updateCall = isHost
-          ? (connected ? apiEndCall(callId) : apiCancelCall(callId))
-          : apiLeaveCall(callId);
-        void updateCall.catch((error) => {
-          console.warn('[room] Background call-state update failed:', error);
-        });
+    const reconcileCameraForAppState = async (room: Room) => {
+      const inFlight = nativeMediaOperationRef.current;
+      if (inFlight) await waitForNativeMediaOperation(inFlight);
+      if (
+        nativeMediaOperationRef.current ||
+        exitInFlightRef.current ||
+        roomRef.current !== room
+      ) {
+        return;
       }
-      scheduleExitAfterCleanup(0, 'app_backgrounded');
+
+      const cameraPublication = room.localParticipant.getTrackPublication(Track.Source.Camera);
+      if (appStateRef.current === 'background') {
+        if (!videoOff && cameraPublication?.track) {
+          await runNativeMediaOperation('camera pause on background', async () => {
+            await room.localParticipant.setCameraEnabled(false);
+          });
+        }
+        return;
+      }
+
+      if (
+        appStateRef.current === 'active' &&
+        !videoOff &&
+        (!cameraPublication?.track || cameraPublication.isMuted)
+      ) {
+        const resumed = await runNativeMediaOperation('camera resume on foreground', async () => {
+          await room.localParticipant.setCameraEnabled(true, {
+            facingMode: cameraFacingFront ? 'user' : 'environment',
+          });
+        });
+        if (
+          resumed &&
+          screenMountedRef.current &&
+          roomRef.current === room &&
+          !exitInFlightRef.current
+        ) {
+          setLocalTrackVersion((version) => version + 1);
+          syncLocalVideoTrack();
+        }
+      }
+    };
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      appStateRef.current = nextState;
+      const room = roomRef.current;
+      if (!room || exitInFlightRef.current) return;
+      void reconcileCameraForAppState(room);
     });
 
     return () => sub.remove();
-  }, [callId, connected, isHost, scheduleExitAfterCleanup]);
+  }, [
+    cameraFacingFront,
+    runNativeMediaOperation,
+    syncLocalVideoTrack,
+    videoOff,
+  ]);
 
   // ── Control handlers ──────────────────────────────────────────────────────
 
