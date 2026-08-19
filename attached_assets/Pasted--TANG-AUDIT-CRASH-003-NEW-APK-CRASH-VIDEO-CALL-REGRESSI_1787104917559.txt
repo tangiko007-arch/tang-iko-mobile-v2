@@ -1,0 +1,960 @@
+# TANG-AUDIT-CRASH-003 — NEW APK CRASH + VIDEO CALL REGRESSION AUDIT
+
+## CRITICAL INSTRUCTION
+
+**AUDIT ONLY. DO NOT FIX ANYTHING YET.**
+
+A new Tang Ikô APK has been built and installed after recent video-call work.
+
+The situation is now worse.
+
+The APK launches, but:
+
+1. Tapping **Contacts** can cause the entire Android app to crash.
+2. Tapping **Find Interpreter** can cause the entire Android app to crash.
+3. Video calling was already suffering from blank/black screens.
+4. We do NOT know whether the recent video-call changes fixed the original problem.
+5. We need to understand exactly what has broken before another line of production code is changed.
+
+Your job is to perform a **full regression and native crash audit**.
+
+Do not attempt a repair in this task.
+
+---
+
+# IMPORTANT CONTEXT
+
+Tang Ikô uses the existing LiveKit architecture.
+
+Previously identified packages included:
+
+* `livekit-client`
+* `@livekit/react-native`
+* `@livekit/react-native-webrtc`
+* `@livekit/react-native-expo-plugin`
+
+Important existing areas include:
+
+* `artifacts/tang-iko-mobile/app/call/room.tsx`
+* `artifacts/tang-iko-mobile/app/incoming-call.tsx`
+* `artifacts/tang-iko-mobile/services/liveKitClient.ts`
+* `artifacts/tang-iko-mobile/services/prewarmedCallMedia.ts`
+* `artifacts/tang-iko-mobile/app/(tabs)/contacts.tsx`
+* Find Interpreter screen/routes
+* `artifacts/api-server/src/routes/calls.ts`
+
+Use the CURRENT repository as the source of truth.
+
+Do not assume these paths have remained unchanged.
+
+---
+
+# PART 1 — DETERMINE EXACTLY WHAT CHANGED
+
+Start by examining the changes made after the previous video audit.
+
+Use Git history/diff if available.
+
+Identify:
+
+* files changed;
+* files created;
+* files deleted;
+* dependencies changed;
+* package versions changed;
+* Expo configuration changed;
+* plugins changed;
+* Android configuration changed;
+* permissions changed;
+* LiveKit initialization changed;
+* `registerGlobals()` changed;
+* WebRTC initialization changed;
+* AudioSession changes;
+* prewarmed-media changes;
+* navigation changes;
+* Contacts changes;
+* Find Interpreter changes;
+* call-room changes;
+* incoming-call changes.
+
+For EVERY relevant change, report:
+
+**Before → After → Risk introduced**
+
+I specifically want to know what changed between:
+
+**the previous usable APK**
+
+and
+
+**the current crashing APK**.
+
+If Git history makes this possible, identify the exact commit/change set.
+
+---
+
+# PART 2 — DO NOT ASSUME THIS IS A JAVASCRIPT ERROR
+
+This is an installed Android APK that is closing/crashing.
+
+Investigate both:
+
+### JavaScript-level failure
+
+Examples:
+
+* uncaught exception;
+* undefined property;
+* invalid hook call;
+* route failure;
+* module import error;
+* unhandled promise rejection;
+* React rendering crash.
+
+AND:
+
+### Native Android failure
+
+Examples:
+
+* fatal JNI crash;
+* WebRTC native crash;
+* LiveKit native crash;
+* missing native module;
+* native library loading error;
+* camera native crash;
+* audio native crash;
+* Expo module crash;
+* Android permission crash;
+* `SecurityException`;
+* `IllegalStateException`;
+* `NullPointerException`;
+* native segmentation fault;
+* native module being initialized incorrectly.
+
+Do not call everything a "React error."
+
+Determine which layer is actually terminating the application.
+
+---
+
+# PART 3 — CAPTURE THE REAL ANDROID CRASH
+
+This is one of the MOST IMPORTANT requirements.
+
+Obtain the actual native crash evidence if the environment/device connection allows it.
+
+Use appropriate Android logs such as:
+
+`adb logcat`
+
+or available EAS/native crash logs.
+
+Reproduce:
+
+### Test A
+
+Launch Tang Ikô.
+
+Tap:
+
+**Contacts**
+
+Capture logs immediately before and after the crash.
+
+### Test B
+
+Relaunch Tang Ikô.
+
+Tap:
+
+**Find Interpreter**
+
+Capture logs immediately before and after the crash.
+
+We need the actual:
+
+* `FATAL EXCEPTION`
+* process name
+* exception class
+* error message
+* stack trace
+* first Tang Ikô-owned stack frame
+* relevant native library/module
+* React Native exception if applicable
+
+Do not dump thousands of irrelevant log lines into the report.
+
+Extract the decisive crash portion.
+
+If direct Android device logs are NOT available, say:
+
+**NATIVE CRASH LOG NOT AVAILABLE**
+
+Do NOT invent a crash cause.
+
+Then identify exactly what logs I need to capture from my Android device.
+
+---
+
+# PART 4 — DETERMINE WHETHER CONTACTS CRASHES ON MOUNT OR ON CALL ACTION
+
+The user reports that simply clicking:
+
+**Contacts**
+
+can crash the app.
+
+Determine exactly when the failure occurs.
+
+Trace:
+
+`tap Contacts`
+→ navigation
+→ screen mount
+→ imports
+→ hooks
+→ API calls
+→ permissions
+→ contact synchronization
+→ media initialization
+→ LiveKit/WebRTC initialization
+→ UI render
+
+Answer:
+
+Does Contacts merely loading cause:
+
+* `prepareCallMedia()`?
+* camera access?
+* microphone access?
+* LiveKit import?
+* WebRTC native module access?
+* `registerGlobals()`?
+* AudioSession initialization?
+* Room creation?
+
+If YES, explain why.
+
+A user should NOT need to initialize a full video-call native media pipeline merely to VIEW their Contacts unless there is a strong architectural reason.
+
+Determine whether recent work accidentally moved call/media initialization into:
+
+* module scope;
+* screen mount;
+* `useEffect`;
+* contact list render;
+* hook initialization;
+* service import side effect.
+
+This is a HIGH-PRIORITY investigation.
+
+---
+
+# PART 5 — AUDIT FIND INTERPRETER THE SAME WAY
+
+Trace:
+
+`tap Find Interpreter`
+→ navigation
+→ component mount
+→ hooks
+→ API fetch
+→ interpreter rendering
+→ call services
+→ media services
+→ LiveKit/WebRTC
+→ native modules
+
+Determine whether simply opening Find Interpreter is now triggering:
+
+* camera creation;
+* microphone creation;
+* native WebRTC initialization;
+* LiveKit initialization;
+* AudioSession;
+* call prewarming;
+* permission requests;
+* Room construction.
+
+Identify the exact line if it is.
+
+---
+
+# PART 6 — AUDIT MODULE-LEVEL SIDE EFFECTS
+
+Closely inspect:
+
+`liveKitClient.ts`
+
+`prewarmedCallMedia.ts`
+
+and every newly modified calling service.
+
+Look specifically for code executed immediately when the module is imported.
+
+Examples:
+
+```ts
+registerGlobals();
+```
+
+```ts
+new Room(...)
+```
+
+```ts
+AudioSession.startAudioSession()
+```
+
+```ts
+createLocalVideoTrack(...)
+```
+
+```ts
+createLocalAudioTrack(...)
+```
+
+native-module lookups or anything similar.
+
+Determine whether importing a call service from Contacts or Find Interpreter can now initialize native calling code BEFORE a call is actually started.
+
+Report every module-level side effect.
+
+---
+
+# PART 7 — AUDIT `registerGlobals()`
+
+Determine:
+
+* exact file where `registerGlobals()` is called;
+* number of times it can execute;
+* whether it is called at app bootstrap;
+* whether it is also called from call services/screens;
+* whether Contacts imports code that calls it;
+* whether Find Interpreter imports code that calls it;
+* whether multiple initialization attempts are safe with the currently installed package versions.
+
+Check for duplicate registration or initialization.
+
+Do not change it yet.
+
+---
+
+# PART 8 — AUDIT NATIVE PACKAGE COMPATIBILITY
+
+Report CURRENT installed versions of:
+
+* Expo SDK
+* React Native
+* React
+* `livekit-client`
+* `@livekit/react-native`
+* `@livekit/react-native-webrtc`
+* `@livekit/react-native-expo-plugin`
+
+Also report relevant Expo/native packages involved in:
+
+* notifications;
+* camera;
+* microphone;
+* audio;
+* navigation.
+
+Determine whether the recent build contains package/version combinations incompatible with each other.
+
+Do not upgrade anything.
+
+Audit only.
+
+---
+
+# PART 9 — AUDIT EXPO CONFIG AND APK NATIVE BUILD
+
+Inspect:
+
+* `app.json`
+* `app.config.js`
+* `app.config.ts`
+* `eas.json`
+* Expo plugins
+* Android permissions
+* package name
+* build profile
+* native plugin configuration
+
+Determine:
+
+1. Which EAS/build profile produced this APK?
+2. Was this APK built after adding/changing native packages?
+3. Were all required Expo config plugins included?
+4. Did dependency installation succeed completely?
+5. Were there build warnings related to LiveKit/WebRTC?
+6. Were there duplicate native modules?
+7. Were there dependency resolution overrides?
+8. Is the native APK actually compatible with the JS currently running?
+
+Also investigate whether an OTA update could have delivered JS expecting a different native runtime.
+
+This is critical.
+
+---
+
+# PART 10 — CHECK RUNTIME VERSION / OTA COMPATIBILITY
+
+If Expo Updates is enabled, inspect:
+
+* `runtimeVersion`
+* update channel
+* branch
+* update URL
+* build profile
+* native runtime compatibility
+
+Determine whether:
+
+**old native APK + newer incompatible JavaScript**
+
+or
+
+**new native APK + incompatible OTA bundle**
+
+could be occurring.
+
+Report whether the crash could be caused by an OTA/native mismatch.
+
+Do not publish or roll back anything.
+
+---
+
+# PART 11 — AUDIT PREWARMED CALL MEDIA
+
+The previous design uses:
+
+`prewarmedCallMedia.ts`
+
+Perform a deeper audit now.
+
+Map:
+
+* who calls `prepareCallMedia()`;
+* when;
+* how many times;
+* who owns the returned tracks;
+* who releases them;
+* what happens on navigation;
+* what happens on screen blur;
+* what happens if preparation fails;
+* what happens if permission is denied;
+* what happens if native WebRTC throws;
+* what happens if the screen unmounts;
+* whether an unhandled native/Promise failure can crash the app.
+
+Create a call-site map.
+
+For example:
+
+`Contacts → ?`
+
+`Find Interpreter → ?`
+
+`Incoming Call → ?`
+
+`History → ?`
+
+`Emergency → ?`
+
+`Go Live → ?`
+
+Show exactly which paths prewarm media.
+
+---
+
+# PART 12 — DETERMINE WHETHER PREWARMING SHOULD OCCUR ON SCREEN ENTRY
+
+Do not redesign yet.
+
+But answer this architectural question:
+
+Should Tang Ikô create camera/microphone tracks simply because the user opens:
+
+* Contacts
+* Find Interpreter
+
+or should media preparation happen only when the user actually taps:
+
+* Video Call
+* Voice Call
+
+Explain how the current implementation behaves.
+
+This is an audit question, not permission to change it.
+
+---
+
+# PART 13 — AUDIT CONTACT SYNCHRONIZATION FOR REGRESSION
+
+Contacts may also have recently changed.
+
+Inspect the Contacts screen's data lifecycle.
+
+Trace:
+
+screen mount
+→ permissions
+→ device contacts access
+→ server synchronization
+→ API calls
+→ state update
+→ rendering
+
+Check for:
+
+* null/undefined data;
+* malformed contacts;
+* unexpected API response;
+* enormous render loop;
+* recursion;
+* duplicate effect;
+* dependency-array loop;
+* memory pressure;
+* Android Contacts permission issue;
+* native Contacts module failure.
+
+Determine whether the crash is actually caused by Contacts synchronization rather than LiveKit.
+
+Do not assume calling code is responsible.
+
+---
+
+# PART 14 — AUDIT FIND INTERPRETER DATA FLOW
+
+Likewise, inspect:
+
+* API call;
+* returned interpreter structure;
+* filtering;
+* mapping;
+* avatar data;
+* IDs;
+* call buttons;
+* navigation params.
+
+Look for a shared component/service between:
+
+**Contacts**
+
+and
+
+**Find Interpreter**.
+
+Because BOTH screens crash, identify their common dependency tree.
+
+This could reveal the actual regression.
+
+---
+
+# PART 15 — FIND THE SHARED CRASH DEPENDENCY
+
+Produce a dependency comparison.
+
+### Contacts imports/includes
+
+List relevant services/modules.
+
+### Find Interpreter imports/includes
+
+List relevant services/modules.
+
+### Shared modules
+
+Identify modules imported by BOTH.
+
+Rank shared modules by likelihood of causing the crash.
+
+Pay special attention to:
+
+* call API;
+* call-media preparation;
+* LiveKit client;
+* WebRTC;
+* AudioSession;
+* native permissions;
+* participant components;
+* navigation helpers.
+
+---
+
+# PART 16 — CHECK FOR AN IMPORT-TIME CRASH
+
+This is very important.
+
+If both screens now import a calling service that imports LiveKit/WebRTC at module scope, simply navigating to those screens may cause Android to load native modules.
+
+Determine whether the app crashes:
+
+**before any user presses the call button.**
+
+If yes, determine exactly which import/module initialization triggers it.
+
+Give the complete dependency path such as:
+
+`contacts.tsx`
+→ `callService.ts`
+→ `prewarmedCallMedia.ts`
+→ `@livekit/react-native`
+→ native module failure
+
+Use the REAL dependency chain from this project.
+
+---
+
+# PART 17 — CHECK FOR MEMORY / CAMERA RESOURCE PROBLEMS
+
+Determine whether the application might be repeatedly allocating:
+
+* Room objects;
+* MediaStreams;
+* LocalVideoTracks;
+* LocalAudioTracks;
+* RTC peer connections;
+* camera capturers.
+
+Look for leaked or duplicated native resources.
+
+Check whether opening Contacts repeatedly increases these resources.
+
+Do not modify anything.
+
+---
+
+# PART 18 — REVIEW THE ORIGINAL BLANK VIDEO PROBLEM AGAIN
+
+After investigating the crash, reassess the original problem:
+
+### Caller
+
+Video call begins → screen appears blank/dark.
+
+### Receiver
+
+Incoming screen works → Accept → call screen becomes blank/dark.
+
+Determine whether the latest changes actually addressed the root cause or merely changed call initialization.
+
+Report what the CURRENT code now does.
+
+Do not rely on the previous audit's assumptions.
+
+Trace the current code from scratch.
+
+---
+
+# PART 19 — WHATSAPP-STYLE TARGET BEHAVIOR
+
+Tang Ikô should eventually behave this way:
+
+## Opening Contacts
+
+Contacts loads normally.
+
+No camera.
+
+No microphone.
+
+No LiveKit room.
+
+No crash.
+
+---
+
+## Opening Find Interpreter
+
+Interpreter list loads normally.
+
+No camera.
+
+No microphone.
+
+No LiveKit room.
+
+No crash.
+
+---
+
+## Press Video Call
+
+THEN initiate the video-call pipeline.
+
+Caller immediately receives a visible video-call UI.
+
+Local preview appears as soon as safely possible.
+
+Status:
+
+`Calling…`
+
+Receiver gets incoming-call UI.
+
+---
+
+## Receiver Accepts
+
+Receiver enters active call UI.
+
+Both users join the same LiveKit room.
+
+Main display:
+
+**remote participant video**
+
+Small PiP:
+
+**local self video**
+
+Controls remain visible.
+
+---
+
+## Media not ready
+
+Never show unexplained blank screen.
+
+Show:
+
+* `Starting camera…`
+* `Calling…`
+* `Connecting…`
+* `Connecting video…`
+* `Reconnecting…`
+* avatar/fallback
+
+as appropriate.
+
+---
+
+# PART 20 — CLASSIFY ROOT-CAUSE CANDIDATES
+
+Give every candidate one rating:
+
+## CRITICAL
+
+Direct crash evidence supports it.
+
+## HIGH
+
+Strong evidence.
+
+## MEDIUM
+
+Plausible.
+
+## LOW
+
+Unlikely.
+
+For each include:
+
+* file;
+* function;
+* exact behavior;
+* evidence;
+* why it could crash Contacts;
+* why it could crash Find Interpreter;
+* relationship to blank video problem.
+
+---
+
+# PART 21 — REQUIRED ANSWER: ARE THESE TWO PROBLEMS RELATED?
+
+Explicitly answer:
+
+### Problem A
+
+Contacts / Find Interpreter crash.
+
+### Problem B
+
+Video call blank screen.
+
+Are they:
+
+* definitely the same root cause;
+* probably related;
+* separate problems;
+* currently impossible to determine?
+
+Explain using code/log evidence.
+
+---
+
+# PART 22 — IDENTIFY LAST KNOWN GOOD STATE
+
+If Git/history/build information permits:
+
+Identify:
+
+* last commit where Contacts worked;
+* last commit where Find Interpreter worked;
+* first commit introducing crash;
+* specific changed lines likely responsible.
+
+Do NOT revert.
+
+Audit only.
+
+---
+
+# PART 23 — DO NOT MAKE ANY CHANGES
+
+During this task DO NOT:
+
+* edit source code;
+* change dependencies;
+* install packages;
+* uninstall packages;
+* upgrade Expo;
+* upgrade LiveKit;
+* change WebRTC;
+* change database;
+* run migrations;
+* alter Contacts;
+* alter Find Interpreter;
+* change video code;
+* change audio code;
+* change navigation;
+* change permissions;
+* change app configuration;
+* modify EAS configuration;
+* publish OTA;
+* build another APK;
+* deploy;
+* roll back.
+
+I need evidence first.
+
+---
+
+# REQUIRED FINAL REPORT
+
+Return the report exactly using these sections.
+
+## A. Current Build Information
+
+APK/build profile/runtime/version information.
+
+## B. Changes Since Previous APK
+
+Exact relevant code/native changes.
+
+## C. Contacts Crash Reproduction
+
+What happens from tap until termination.
+
+## D. Find Interpreter Crash Reproduction
+
+What happens from tap until termination.
+
+## E. Native Android Crash Evidence
+
+Include the decisive sanitized stack trace.
+
+If unavailable write:
+
+**NATIVE CRASH LOG NOT AVAILABLE**
+
+and explain precisely how it needs to be collected.
+
+## F. JavaScript Crash Evidence
+
+Any JS exception or unhandled rejection.
+
+## G. Shared Dependency Analysis
+
+What Contacts and Find Interpreter have in common.
+
+## H. Import-Time Native Module Audit
+
+Whether LiveKit/WebRTC/native code runs simply from opening those screens.
+
+## I. Prewarmed Media Audit
+
+Every preparation/release call site and lifecycle.
+
+## J. Contacts Synchronization Audit
+
+Whether contact synchronization contributes to the crash.
+
+## K. Find Interpreter Data Audit
+
+Whether interpreter loading contributes to the crash.
+
+## L. LiveKit Native Compatibility Audit
+
+Current package compatibility findings.
+
+## M. Expo / EAS / Runtime Audit
+
+Native build versus JS/OTA compatibility.
+
+## N. Resource/Memory Audit
+
+Any duplicate/leaking camera, tracks, rooms, etc.
+
+## O. Current Video Call Flow
+
+Current caller/receiver flow after recent modifications.
+
+## P. Blank Video Root-Cause Reassessment
+
+What is currently most likely causing the blank screen.
+
+## Q. Crash Root-Cause Candidates
+
+CRITICAL/HIGH/MEDIUM/LOW.
+
+## R. MOST LIKELY APK CRASH ROOT CAUSE
+
+Give ONE strongest answer if evidence supports one.
+
+Include:
+
+**file → function → line/area → failure mechanism**
+
+If evidence does not support one, say so instead of guessing.
+
+## S. Relationship Between Crash and Blank Video
+
+State whether they are related or separate.
+
+## T. Last Known Good Version
+
+If identifiable from repository history.
+
+## U. Files That Would Need Repair
+
+List only.
+
+DO NOT modify them.
+
+## V. Recommended Repair Order
+
+Give the minimum safe repair sequence only.
+
+Do NOT execute it.
+
+## W. APK REQUIREMENT AFTER FUTURE REPAIR
+
+Based on the suspected repair, state whether we are likely to need:
+
+* OTA only;
+* new APK;
+* or cannot determine yet.
+
+Do NOT build anything.
+
+## X. FINAL CONFIRMATION
+
+End exactly with:
+
+**TANG-AUDIT-CRASH-003 COMPLETE — NO FILES MODIFIED, NO PACKAGES CHANGED, NO BUILD CREATED. WAITING FOR REVIEW.**
