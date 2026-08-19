@@ -22,12 +22,11 @@ The SELECT was changed from `SELECT 1` to `SELECT c.id, c.status` to carry the b
 `router.push` now always includes `callType: type` so room.tsx can show the correct label before `getCall()` resolves.
 
 ## Global stale sweep (index.ts)
-`sweepStaleCalls()` runs on startup AND every 5 minutes:
-- UPDATEs `calling|ringing` + `connected_at IS NULL` + `age > 90s` → `failed`
-- Moves all participants on those calls to `left`
-- This is the fix for stuck production records that the per-caller sweep never reaches (user abandoned call, never retried)
+Treat every active call as a lease backed by persisted activity. A background sweep and the pre-create sweep must use the same timeout rule, transition the call and participants atomically, and leave an audit event.
 
 **Why:** Per-caller sweep in POST /api/calls only runs when the SAME caller makes a new attempt. Crash/kill/network-drop leaves a ghost call that blocks future calls indefinitely.
+
+**How to apply:** Keep room heartbeats comfortably more frequent than the stale threshold. Force cleanup is destructive and must run only after explicit user confirmation, never automatically when a screen focuses.
 
 ## Phase 8 — CALLROOM checkpoints (room.tsx)
 Checkpoints added throughout the connect effect:
@@ -65,7 +64,7 @@ Capture audio/video before waiting for call creation, acceptance, a token, or th
 **How to apply:** Entry flows own prepared media until they transfer it to the room immediately before route replacement. Cleanup must not release room-owned tracks. Reject native tracks whose ready state is ended, and recapture if media was superseded or becomes unusable before publication. Keep initialization failures retryable until the user exits the error screen; then finalize the unfinished backend call.
 
 ## Stale-call transition safety
-The caller-side pre-create sweep may fail setup calls older than 90 seconds and connected calls only when no participant remains actively joined. Lifecycle transitions that can revive a call must serialize on the call row or use conditional updates that cannot overwrite a final state.
+The caller-side pre-create sweep may fail active calls whose persisted activity exceeds the current server timeout. Lifecycle transitions that can revive a call must serialize on the call row or use conditional updates that cannot overwrite a final state.
 
 **Why:** A stale sweep interleaved with accept or ringing can otherwise create contradictory records such as `connected` with an end timestamp, or resurrect `failed` back to `ringing`, causing repeated active-call conflicts.
 

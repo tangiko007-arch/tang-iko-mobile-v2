@@ -565,22 +565,17 @@ export default function ContactsScreen() {
   // Abandon any in-flight call initiation when this tab loses focus. A late
   // createCall response is ignored and cancelled by the handler that started it.
   useFocusEffect(
-    useCallback(() => {
-      // Clear abandoned sessions when returning to Contacts, before the user
-      // starts another call from this screen.
-      void forceCleanupCalls().catch((error) => {
-        console.warn('[contacts] Stale call cleanup failed:', error);
-      });
-
-      return () => {
+    useCallback(
+      () => () => {
         const attempt = activeCallAttemptRef.current;
         activeCallAttemptRef.current = null;
         if (attempt && !attempt.transferred) {
           releasePrewarmedCallMedia();
         }
         setCallingKey(null);
-      };
-    }, []),
+      },
+      [],
+    ),
   );
 
   // ── Add contact ────────────────────────────────────────────────────────────
@@ -661,10 +656,8 @@ export default function ContactsScreen() {
               style: 'destructive',
               onPress: async () => {
                 try {
-                  await cancelCall(activeCallId);
-                  // The explicit cancel handles a fresh active call; the
-                  // force-cleanup also clears any sibling ghost sessions
-                  // left by a prior crash before retrying.
+                  // Force cleanup is participant-scoped, so it works even when
+                  // this user did not create the blocking call.
                   await forceCleanupCalls();
                   await retryCall();
                 } catch (cancelError) {

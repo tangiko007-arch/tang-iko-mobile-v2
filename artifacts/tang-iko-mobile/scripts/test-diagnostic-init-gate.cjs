@@ -1,5 +1,5 @@
 /*
- * Focused regression test for TANG-DIAG-004 initialization gating.
+ * Focused regression test for TANG-DIAG-005 initialization gating.
  *
  * Uses Node's built-in assertions and transpiles only diagnosticLogger.ts in
  * memory so AsyncStorage can be replaced with a controlled failing mock.

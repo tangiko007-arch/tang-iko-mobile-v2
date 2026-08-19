@@ -147,8 +147,8 @@ export async function createCall(
 }
 
 /**
- * Fail stale calls involving the authenticated user. Safe to call during
- * launch recovery or before retrying a failed call attempt.
+ * Fail all active calls involving the authenticated user. This is the
+ * explicit recovery path for a user who chooses to abandon a blocked session.
  */
 export async function forceCleanupCalls(): Promise<{ cleanedCount: number; callIds: string[] }> {
   const res = await authedFetch(`${BASE_URL}/calls/force-cleanup`, {

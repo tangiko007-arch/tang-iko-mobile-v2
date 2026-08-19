@@ -244,7 +244,7 @@ function VideoRenderFallback({ source }: { source: 'local' | 'remote' }) {
   );
 }
 
-// ─── Gated VideoView wrappers (TANG-DIAG-004) ─────────────────────────────────
+// ─── Gated VideoView wrappers (TANG-DIAG-005) ─────────────────────────────────
 //
 // Each wrapper truly gates the native VideoView behind a START checkpoint:
 //   1. A useEffect persists LOCAL/REMOTE_VIDEO_RENDER_START when the track prop
@@ -990,6 +990,7 @@ function CallRoomScreen() {
 
     let cancelled = false;
     let attemptRoom: Room | null = null;
+    let roomSetupSucceeded = false;
 
     // Track the current phase so the outer catch can emit a named error checkpoint.
     // Declared outside the try so the catch block can read it.
@@ -1004,6 +1005,7 @@ function CallRoomScreen() {
             setRemoteParticipants([]);
             setConnectionState('connected');
             setConnected(true);
+            roomSetupSucceeded = true;
           }
           return;
         }
@@ -1448,6 +1450,7 @@ function CallRoomScreen() {
         setConnected(true);
         everConnectedRef.current = true; // FIX-015: we reached LiveKit connected
         initFailedRef.current = false;
+        roomSetupSucceeded = true;
         syncRemoteParticipants();
         await recordDiagnosticCheckpoint('CALL_CONNECTED', {
           screen: 'call/room',
@@ -1524,6 +1527,21 @@ function CallRoomScreen() {
             );
           }
         }
+      } finally {
+        // The success path transfers ongoing ownership to CallRoom. Every
+        // aborted/failed setup path tears down both LiveKit and native capture,
+        // including cancellation between awaited initialization steps.
+        if (!roomSetupSucceeded) {
+          if (attemptRoom) {
+            attemptRoom.removeAllListeners();
+            attemptRoom.disconnect();
+            if (roomRef.current === attemptRoom) roomRef.current = null;
+            attemptRoom = null;
+          }
+          isConnectingRef.current = false;
+          AudioSession.stopAudioSession().catch(() => {});
+          releasePrewarmedCallMedia(callId, { force: true });
+        }
       }
     })();
 
@@ -1557,7 +1575,7 @@ function CallRoomScreen() {
       });
     };
     sendHeartbeat();
-    const interval = setInterval(sendHeartbeat, 20_000);
+    const interval = setInterval(sendHeartbeat, 10_000);
     return () => clearInterval(interval);
   }, [callId, connectionState]);
 

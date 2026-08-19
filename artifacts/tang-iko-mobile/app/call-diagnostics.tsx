@@ -1,5 +1,5 @@
 /**
- * app/call-diagnostics.tsx — TANG-DIAG-004
+ * app/call-diagnostics.tsx — TANG-DIAG-005
  *
  * Internal Call Diagnostics screen.
  * Shows app version info, previous and current diagnostic sessions,
@@ -25,6 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { useRouter } from 'expo-router';
+import appConfig from '../app.json';
 import { useTheme } from '@/context/ThemeContext';
 import {
   type DiagnosticCheckpointRecord,
@@ -37,10 +38,12 @@ import {
 
 // ─── App build info ────────────────────────────────────────────────────────────
 
-const APP_VERSION = Constants.expoConfig?.version ?? '—';
+const STATIC_EXPO_CONFIG = appConfig.expo;
+const APP_VERSION = STATIC_EXPO_CONFIG.version ?? Constants.expoConfig?.version ?? '—';
 const EXPO_EXTRA = Constants.expoConfig?.extra as Record<string, unknown> | undefined;
 
 const VERSION_CODE = (
+  STATIC_EXPO_CONFIG.android?.versionCode ??
   Constants.expoConfig?.android?.versionCode ??
   Constants.expoConfig?.ios?.buildNumber ??
   EXPO_EXTRA?.androidVersionCode ??
@@ -65,7 +68,8 @@ const RUNTIME_STR: string =
 // Build profile: read from extra.buildProfile (set by EAS at build time),
 // fall back to a safe heuristic from executionEnvironment.
 const _extraBuildProfile = EXPO_EXTRA?.buildProfile;
-const _extraBuildMarker = EXPO_EXTRA?.diagnosticBuild;
+const _extraBuildMarker =
+  STATIC_EXPO_CONFIG.extra?.diagnosticBuild ?? EXPO_EXTRA?.diagnosticBuild;
 const BUILD_PROFILE: string =
   typeof _extraBuildProfile === 'string' && _extraBuildProfile !== ''
     ? _extraBuildProfile

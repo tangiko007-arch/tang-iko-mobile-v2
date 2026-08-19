@@ -247,6 +247,12 @@ export default function IncomingCallScreen() {
       actionedRef.current = false;
       setActioning(false);
       Alert.alert('Could not accept', msg || 'Failed to accept call. Please try again.');
+    } finally {
+      // Once ownership transfers, only CallRoom may release these tracks.
+      // Every other completion path must free camera/microphone capture here.
+      if (!mediaTransferredRef.current) {
+        releasePrewarmedCallMedia(callId, { force: true });
+      }
     }
   }, [callId, call?.callType, dismiss, router]);
 

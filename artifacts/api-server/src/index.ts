@@ -1,6 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { pool } from "@workspace/db";
+import { randomUUID } from "node:crypto";
 
 // ── Required environment variable validation ──────────────────────────────────
 //
@@ -79,33 +80,63 @@ app.listen(port, (err) => {
   // The per-caller sweep in POST /api/calls only runs when the SAME caller
   // makes a new call attempt. Calls abandoned by users who never retry (crash,
   // app kill, network drop) accumulate indefinitely and block future calls.
-  // Heartbeats keep live sessions fresh; anything active for 90 s without one
+  // Heartbeats keep live sessions fresh; anything active for 30 s without one
   // is closed regardless of who created it.
+  let staleSweepRunning = false;
   async function sweepStaleCalls() {
+    if (staleSweepRunning) return;
+    staleSweepRunning = true;
     try {
-      const { rows: stale } = await pool.query<{ id: string }>(
-        `UPDATE calls SET status = 'failed', ended_at = NOW()
-         WHERE status IN ('calling', 'ringing', 'connected')
-           AND COALESCE(last_activity_at, connected_at, ringing_at, created_at)
-                 < NOW() - INTERVAL '90 seconds'
-         RETURNING id`
-      );
-      if (stale.length > 0) {
-        const ids = stale.map((r: { id: string }) => r.id);
-        await pool.query(
-          `UPDATE call_participants
-           SET participant_status = 'left', left_at = NOW()
-           WHERE call_id = ANY($1::uuid[])
-             AND participant_status NOT IN ('left', 'removed')`,
-          [ids]
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows: stale } = await client.query<{ id: string }>(
+          `UPDATE calls
+           SET status = 'failed',
+               ended_at = COALESCE(ended_at, NOW()),
+               last_activity_at = NOW()
+           WHERE status IN ('calling', 'ringing', 'connected')
+             AND COALESCE(last_activity_at, connected_at, ringing_at, created_at)
+                    < NOW() - INTERVAL '30 seconds'
+           RETURNING id`
         );
-        logger.info({ count: stale.length, ids }, "[stale-sweep] Swept stale pre-connect calls → failed");
+        if (stale.length > 0) {
+          const ids = stale.map((r: { id: string }) => r.id);
+          await client.query(
+            `UPDATE call_participants
+             SET participant_status = 'left', left_at = COALESCE(left_at, NOW())
+             WHERE call_id = ANY($1::uuid[])
+                AND participant_status NOT IN ('left', 'removed')`,
+            [ids]
+          );
+          for (const callId of ids) {
+            await client.query(
+              `INSERT INTO call_events (id, call_id, actor_user_id, event_type, metadata)
+               VALUES ($1, $2, NULL, 'call_failed', $3)`,
+              [
+                randomUUID(),
+                callId,
+                JSON.stringify({ reason: "global_stale_timeout", timeoutSeconds: 30 }),
+              ],
+            );
+          }
+          logger.info({ count: stale.length, ids }, "[stale-sweep] Swept stale active calls → failed");
+        }
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
       }
     } catch (err) {
       logger.warn({ err }, "[stale-sweep] Error (non-fatal)");
+    } finally {
+      staleSweepRunning = false;
     }
   }
 
   sweepStaleCalls(); // once at startup
-  setInterval(sweepStaleCalls, 5 * 60 * 1000); // then every 5 minutes
+  const staleSweepTimer = setInterval(sweepStaleCalls, 10_000);
+  staleSweepTimer.unref();
 });

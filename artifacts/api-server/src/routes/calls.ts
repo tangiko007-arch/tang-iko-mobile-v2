@@ -4,7 +4,7 @@
  * Call lifecycle management + LiveKit token endpoint.
  *
  * POST   /api/calls                              — create call
- * POST   /api/calls/force-cleanup                — clear this user's stale calls
+ * POST   /api/calls/force-cleanup                — clear this user's active calls
  * GET    /api/calls/history                      — call history (participant only)
  * GET    /api/calls/:id                          — call detail  (participant only)
  * POST   /api/calls/:id/ringing                  — record participant ringing
@@ -64,6 +64,11 @@ async function ensureCallTables(): Promise<void> {
     `UPDATE calls
         SET last_activity_at = COALESCE(last_activity_at, connected_at, ringing_at, created_at)
       WHERE last_activity_at IS NULL`
+  );
+  await pool.query(
+    `ALTER TABLE IF EXISTS calls
+       ALTER COLUMN last_activity_at SET DEFAULT NOW(),
+       ALTER COLUMN last_activity_at SET NOT NULL`
   );
   await pool.query(
     `CREATE INDEX IF NOT EXISTS idx_calls_created_by ON calls(created_by)`
@@ -135,7 +140,7 @@ async function insertEvent(
 }
 
 const ACTIVE_CALL_STATUSES = ['calling', 'ringing', 'connected'] as const;
-const CALL_ACTIVITY_TIMEOUT_SECONDS = 90;
+const CALL_ACTIVITY_TIMEOUT_SECONDS = 30;
 
 /**
  * Mark stale calls involving a user as failed while holding the caller lock.
@@ -146,6 +151,7 @@ async function sweepStaleCallsForUser(
   db: Queryable,
   userId: string,
   reason: string,
+  forceAll = false,
 ): Promise<string[]> {
   const { rows } = await db.query(
     `UPDATE calls c
@@ -153,7 +159,10 @@ async function sweepStaleCallsForUser(
             ended_at = COALESCE(ended_at, NOW()),
             last_activity_at = NOW()
       WHERE c.status = ANY($1::text[])
-        AND c.last_activity_at < NOW() - ($2::int * INTERVAL '1 second')
+        AND (
+          $4::boolean
+          OR c.last_activity_at < NOW() - ($2::int * INTERVAL '1 second')
+        )
         AND EXISTS (
           SELECT 1
             FROM call_participants cp
@@ -162,7 +171,7 @@ async function sweepStaleCallsForUser(
              AND cp.participant_status NOT IN ('left', 'declined', 'removed')
         )
       RETURNING c.id`,
-    [ACTIVE_CALL_STATUSES, CALL_ACTIVITY_TIMEOUT_SECONDS, userId],
+    [ACTIVE_CALL_STATUSES, CALL_ACTIVITY_TIMEOUT_SECONDS, userId, forceAll],
   );
   const staleIds = rows.map((row: { id: string }) => row.id);
   if (staleIds.length === 0) return staleIds;
@@ -178,6 +187,7 @@ async function sweepStaleCallsForUser(
     await insertEvent(db, callId, userId, 'call_failed', {
       reason,
       timeoutSeconds: CALL_ACTIVITY_TIMEOUT_SECONDS,
+      forced: forceAll,
     });
   }
   return staleIds;
@@ -262,7 +272,7 @@ router.post('/', requireAuth, async (req, res) => {
     return;
   }
 
-    // ── Stale call timeout (90 s, this caller only) ───────────────────────────
+  // ── Stale call timeout (30 s, this caller only) ───────────────────────────
   //
   // A call stuck in setup, or a connected call with no active participants,
   // represents an abandoned session (crash, network drop, app kill, or ring
@@ -274,7 +284,7 @@ router.post('/', requireAuth, async (req, res) => {
   // Rules:
   //   • Calling/ringing calls with no connected_at are stale setup attempts.
   //   • Connected calls are only stale when every participant has left.
-  //   • Only calls created more than 90 seconds ago
+  //   • Only calls with no activity heartbeat for more than 30 seconds
   //   • Only for the current caller (targeted, not a global sweep)
   //
   // Verify all invited users exist (read-only, safe outside the lock)
@@ -314,7 +324,7 @@ router.post('/', requireAuth, async (req, res) => {
       [lockKey]
     );
 
-    // ── Stale call timeout sweep (90 s, this caller only) ─────────────────
+    // ── Stale call timeout sweep (30 s, this caller only) ─────────────────
     // Runs BEFORE the duplicate guard so stale records cannot block new calls.
     const staleIds = await sweepStaleCallsForUser(client, callerId, 'stale_timeout');
     if (staleIds.length > 0) {
@@ -598,7 +608,7 @@ router.post('/:id/ringing', requireAuth, validateUuidParam('id'), async (req, re
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// POST /api/calls/force-cleanup — fail stale calls for the current user
+// POST /api/calls/force-cleanup — fail every active call for the current user
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post('/force-cleanup', requireAuth, async (req, res) => {
@@ -610,7 +620,12 @@ router.post('/force-cleanup', requireAuth, async (req, res) => {
       `SELECT pg_advisory_xact_lock(hashtext('tangiko_call_user'), hashtext($1))`,
       [userId],
     );
-    const callIds = await sweepStaleCallsForUser(client, userId, 'client_force_cleanup');
+    const callIds = await sweepStaleCallsForUser(
+      client,
+      userId,
+      'client_force_cleanup',
+      true,
+    );
     await client.query('COMMIT');
     res.json({ ok: true, cleanedCount: callIds.length, callIds });
   } catch (err) {

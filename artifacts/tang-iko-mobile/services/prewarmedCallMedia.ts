@@ -445,6 +445,12 @@ export function prepareCallMedia(
 
       console.warn('[CallMedia] Preparation failed:', message);
       throw error;
+    } finally {
+      // Never let a rejected or superseded native preparation leave a stale
+      // promise that future calls could incorrectly reuse.
+      if (attempt === generation) {
+        preparationPromise = null;
+      }
     }
   })();
 

@@ -1,5 +1,5 @@
 /**
- * diagnosticLogger.ts — TANG-DIAG-004
+ * diagnosticLogger.ts — TANG-DIAG-005
  *
  * Persistent diagnostic checkpoint logger backed by AsyncStorage.
  *
