@@ -22,7 +22,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v3
         with:
-          version: 8
+          version: 10.26.1
 
       - name: Setup Java JDK
         uses: actions/setup-java@v4
