@@ -10,29 +10,15 @@ description = "28-section read-only audit covering every screen, API route, mock
 logical_id = "59ee53d8-4f1c-422e-9d6f-8ccbc825aaa1"
 
 [[outputs]]
-id = "MPeGkWtUXPkJ-4KOv0P-r"
-uri = "file://tang-iko-mobile-local-android-studio.zip"
-type = "unspecified"
-title = "Tang Ikô — Local Android Studio Export"
-description = "Clean mobile-only pnpm workspace export for local Android Studio development. SHA-256: e7a6c60b95fb140ccdc32e0ab161bc0a66bc93a18d51de7316540329cdb14988"
-logical_id = "dec44e61-a61f-4385-81fc-c77a971dcd1e"
-content_hash = "sha256:e7a6c60b95fb140ccdc32e0ab161bc0a66bc93a18d51de7316540329cdb14988"
-size = 1316230
-mtime_ms = 1787167238036
-storage_uri = "gcs://replit-rams-assets-spock/rams/assets/repl:5c9a5f40-a401-4d66-966b-76c795e19d80/dec44e61-a61f-4385-81fc-c77a971dcd1e/66908ed6-e5f8-498d-9081-b75dcd52eef1"
-storage_version_token = "1787167390798535"
-content_type = "application/octet-stream"
-
-[[outputs]]
 id = "PjvhhnkQN6nbNoUFqkTzC"
 uri = "file://tang-iko-mobile-local.zip"
 type = "unspecified"
 title = "Tang Ikô — Mac Local Development Workspace"
-description = "Safe full-repository source archive with matching Mac setup documentation. Includes public endpoint values in .env.example; ignored .env.local, caches, dependencies, signing files, and nested ZIPs are excluded. SHA-256: 9ac067b162c2fe60bc2c99a86bcc01ae8b1642b084608e88a33c35afe68ce410"
+description = "Single safe full-repository source archive with current production REST and LiveKit configuration. Includes .env.example; ignored .env.local, caches, dependencies, signing files, and nested ZIPs are excluded. SHA-256: f8011e34477eeccb1dfb0c626e315d80da539b15596ce099ad06dff9f2c48978"
 logical_id = "1be76f64-b261-4fb5-89c6-6f14130a22e8"
-content_hash = "sha256:9ac067b162c2fe60bc2c99a86bcc01ae8b1642b084608e88a33c35afe68ce410"
-size = 1921891
-mtime_ms = 1787173095054
-storage_uri = "gcs://replit-rams-assets-spock/rams/assets/repl:5c9a5f40-a401-4d66-966b-76c795e19d80/1be76f64-b261-4fb5-89c6-6f14130a22e8/099c5e7c-cead-45fb-9a71-33adafd5130d"
-storage_version_token = "1787173136141511"
+content_hash = "sha256:f8011e34477eeccb1dfb0c626e315d80da539b15596ce099ad06dff9f2c48978"
+size = 1921681
+mtime_ms = 1787173346620
+storage_uri = "gcs://replit-rams-assets-spock/rams/assets/repl:5c9a5f40-a401-4d66-966b-76c795e19d80/1be76f64-b261-4fb5-89c6-6f14130a22e8/09fddeb1-7153-410f-83a7-5497fe08da17"
+storage_version_token = "1787173498956000"
 content_type = "application/octet-stream"
