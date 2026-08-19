@@ -7,13 +7,11 @@ import { initializeLiveKitGlobals } from '@/services/liveKitGlobals';
 initializeLiveKitGlobals();
 
 // ─── PWA bootstrap (web only) ─────────────────────────────────────────────────
-// Register the service worker so Chrome can prompt "Add to Home Screen".
-// Runs only in browser environments; the condition is tree-shaken on native.
+// Register immediately so the current build's precache can finish while the
+// first page is open. Runs only in browser environments; tree-shaken on native.
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.warn('[PWA] Service worker registration failed:', err);
-    });
+  navigator.serviceWorker.register('/sw.js').catch((err) => {
+    console.warn('[PWA] Service worker registration failed:', err);
   });
 }
 

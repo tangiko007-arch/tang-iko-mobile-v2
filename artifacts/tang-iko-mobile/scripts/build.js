@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
@@ -131,6 +132,71 @@ function injectPwaHead(webOutputDir) {
 }
 
 /**
+ * Add the current export's hashed Expo JS/CSS assets to the copied service
+ * worker. Cache names use a manifest-derived revision, so a new worker fully
+ * caches its app shell before activation can remove the prior export's cache.
+ */
+function injectExpoPrecacheManifest(webOutputDir) {
+  const expoStaticDir = path.join(webOutputDir, '_expo', 'static');
+  const serviceWorkerPath = path.join(webOutputDir, 'sw.js');
+
+  if (!fs.existsSync(expoStaticDir)) {
+    throw new Error('Web export is missing the _expo/static asset directory');
+  }
+  if (!fs.existsSync(serviceWorkerPath)) {
+    throw new Error('Web export is missing sw.js');
+  }
+
+  const expoAssets = [];
+  const collectFiles = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const entryPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        collectFiles(entryPath);
+      } else if (entry.isFile()) {
+        const relativePath = path
+          .relative(webOutputDir, entryPath)
+          .split(path.sep)
+          .join('/');
+        if (/^_expo\/static\/(js|css)\//.test(relativePath)) {
+          expoAssets.push(`/${relativePath}`);
+        }
+      }
+    }
+  };
+  collectFiles(expoStaticDir);
+  expoAssets.sort();
+
+  if (expoAssets.length === 0) {
+    throw new Error('Web export did not produce Expo JS or CSS assets to precache');
+  }
+
+  const manifest = JSON.stringify(expoAssets);
+  const buildId = crypto
+    .createHash('sha256')
+    .update(manifest)
+    .digest('hex')
+    .slice(0, 12);
+  const manifestMarker = '/* __EXPO_PRECACHE_URLS__ */ []';
+  const buildIdMarker = '__PWA_BUILD_ID__';
+  const worker = fs.readFileSync(serviceWorkerPath, 'utf-8');
+
+  if (!worker.includes(manifestMarker) || !worker.includes(buildIdMarker)) {
+    throw new Error('Service worker is missing PWA precache build markers');
+  }
+
+  fs.writeFileSync(
+    serviceWorkerPath,
+    worker
+      .replace(manifestMarker, manifest)
+      .replaceAll(buildIdMarker, buildId),
+  );
+  console.log(
+    `Injected ${expoAssets.length} Expo assets into service worker cache revision ${buildId}`,
+  );
+}
+
+/**
  * Run `expo export --platform web` and copy the output plus the public/
  * directory into static-build/web/ so serve.js can serve them.
  */
@@ -191,6 +257,7 @@ async function buildWebExport() {
     }
   }
 
+  injectExpoPrecacheManifest(webOutputDir);
   injectPwaHead(webOutputDir);
 
   // Verify expected PWA assets are present.

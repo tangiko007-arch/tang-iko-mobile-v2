@@ -6,7 +6,13 @@
  * straight to the network so stale personal data cannot leak across accounts.
  */
 
-const CACHE_NAME = 'tang-iko-shell-v2';
+// scripts/build.js replaces these markers in the production worker with the
+// current Expo asset manifest and a manifest-derived revision.
+const BUILD_ID = '__PWA_BUILD_ID__';
+const EXPO_PRECACHE_URLS = /* __EXPO_PRECACHE_URLS__ */ [];
+const CACHE_NAME = `tang-iko-shell-v4-${BUILD_ID}`;
+const RUNTIME_CACHE_NAME = `tang-iko-runtime-v4-${BUILD_ID}`;
+const ACTIVE_CACHE_NAMES = [CACHE_NAME, RUNTIME_CACHE_NAME];
 
 // Files pre-cached at install time (the bare minimum needed to show the UI).
 const PRECACHE_URLS = [
@@ -17,6 +23,7 @@ const PRECACHE_URLS = [
   '/icon-512-maskable.png',
   '/apple-touch-icon.png',
   '/manifest.webmanifest',
+  ...EXPO_PRECACHE_URLS,
 ];
 
 // ── Install ───────────────────────────────────────────────────────────────────
@@ -38,7 +45,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => !ACTIVE_CACHE_NAMES.includes(key))
             .map((key) => caches.delete(key)),
         ),
       )
@@ -58,9 +65,43 @@ self.addEventListener('fetch', (event) => {
   // API requests — always network-only; never cache authenticated responses.
   if (url.pathname.startsWith('/api/')) return;
 
-  // Expo JS/CSS bundles (hashed filenames) — cache-first after first load.
+  // Expo JS/CSS bundles (hashed filenames) — stale-while-revalidate after
+  // first load, so the installed PWA can start offline and still receives
+  // refreshed bundles when connectivity returns.
+  const isExpoBundle =
+    url.pathname.startsWith('/_expo/static/js/') ||
+    url.pathname.startsWith('/_expo/static/css/');
+
+  if (isExpoBundle) {
+    const cachedResponse = Promise.all([
+      caches.match(request, { cacheName: RUNTIME_CACHE_NAME }),
+      caches.match(request, { cacheName: CACHE_NAME }),
+    ]).then(([runtimeResponse, precachedResponse]) =>
+      runtimeResponse || precachedResponse,
+    );
+    const networkResponse = fetch(request).then((response) => {
+      if (!response.ok) return response;
+      return caches.open(RUNTIME_CACHE_NAME).then((cache) => {
+        return cache
+          .put(request, response.clone())
+          .catch(() => undefined)
+          .then(() => response);
+      });
+    });
+
+    // Keep the revalidation alive even when a cached response is returned
+    // immediately.
+    event.waitUntil(networkResponse.catch(() => undefined));
+    event.respondWith(
+      cachedResponse.then((cached) =>
+        cached || networkResponse.catch(() => Response.error()),
+      ),
+    );
+    return;
+  }
+
+  // Other static assets use cache-first after their first load.
   const isStaticAsset =
-    url.pathname.startsWith('/_expo/static/') ||
     url.pathname.startsWith('/assets/') ||
     /\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|ttf|otf|webmanifest)$/.test(
       url.pathname,
