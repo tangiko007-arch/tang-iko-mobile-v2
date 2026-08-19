@@ -11,7 +11,7 @@
  * Does NOT generate callId or LiveKit room names client-side.
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -29,6 +29,11 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { getImmediateInterpreters, ImmediateInterpreter } from '@/services/interpreterApi';
 import { createCall, cancelCall, CallActiveError, CallType } from '@/services/callApi';
+import {
+  claimPrewarmedCallMedia,
+  prepareCallMedia,
+  releasePrewarmedCallMedia,
+} from '@/services/prewarmedCallMedia';
 
 // ─── Avatar helper ────────────────────────────────────────────────────────────
 
@@ -190,6 +195,8 @@ export default function FindInterpreterScreen() {
   /** The interpreter currently being called (prevents double-tap). */
   const [callingId,   setCallingId]   = useState<string | null>(null);
   const [callingType, setCallingType] = useState<CallType | null>(null);
+  const callAttemptSequenceRef = useRef(0);
+  const activeCallAttemptRef = useRef<{ id: number; transferred: boolean } | null>(null);
 
   // ── Load interpreters on every focus (handles return from call) ────────────
   useFocusEffect(
@@ -217,23 +224,53 @@ export default function FindInterpreterScreen() {
     }, [])
   );
 
+  useFocusEffect(
+    useCallback(() => () => {
+      const attempt = activeCallAttemptRef.current;
+      activeCallAttemptRef.current = null;
+      if (attempt && !attempt.transferred) {
+        releasePrewarmedCallMedia();
+      }
+      setCallingId(null);
+      setCallingType(null);
+    }, []),
+  );
+
   // ── Start a call ────────────────────────────────────────────────────────────
   async function handleCall(interpreter: ImmediateInterpreter, type: CallType) {
     if (callingId !== null) return; // double-tap guard
 
+    const attempt = {
+      id: ++callAttemptSequenceRef.current,
+      transferred: false,
+    };
+    activeCallAttemptRef.current = attempt;
     setCallingId(interpreter.id);
     setCallingType(type);
+    void prepareCallMedia(type).catch((mediaError) => {
+      console.warn('[find-interpreter] media preparation failed:', mediaError);
+    });
 
     try {
       const call = await createCall(type, [interpreter.id]);
+      if (activeCallAttemptRef.current?.id !== attempt.id) {
+        await cancelCall(call.id).catch((cancelError) => {
+          console.warn('[find-interpreter] Could not cancel abandoned call:', cancelError);
+        });
+        return;
+      }
+      claimPrewarmedCallMedia(call.id);
+      attempt.transferred = true;
       // Navigate to the call room with the REAL callId from the backend.
       // Pass callType so the room screen can show "Starting audio/video call…"
       // immediately (Phase 9), before getCall() resolves from the server.
       router.push({
         pathname: '/call/room',
-        params:   { callId: call.id, callType: type },
+        params:   { callId: call.id, callType: call.callType ?? type },
       });
     } catch (err) {
+      if (activeCallAttemptRef.current?.id !== attempt.id) return;
+      releasePrewarmedCallMedia();
       if (err instanceof CallActiveError) {
         // Phase 6: structured 409 — offer to return to the blocking call or cancel it.
         const activeCallId = err.callId;
@@ -243,11 +280,15 @@ export default function FindInterpreterScreen() {
           [
             {
               text: 'Return to Call',
-              onPress: () =>
+              onPress: () => {
+                void prepareCallMedia(type, activeCallId).catch((mediaError) => {
+                  console.warn('[find-interpreter] active call media preparation failed:', mediaError);
+                });
                 router.push({
                   pathname: '/call/room',
                   params:   { callId: activeCallId, callType: type },
-                }),
+                });
+              },
             },
             {
               text: 'Cancel Previous Call',
@@ -274,8 +315,11 @@ export default function FindInterpreterScreen() {
         );
       }
     } finally {
-      setCallingId(null);
-      setCallingType(null);
+      if (activeCallAttemptRef.current?.id === attempt.id) {
+        activeCallAttemptRef.current = null;
+        setCallingId(null);
+        setCallingType(null);
+      }
     }
   }
 

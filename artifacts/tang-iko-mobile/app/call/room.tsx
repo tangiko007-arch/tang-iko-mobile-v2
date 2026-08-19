@@ -61,6 +61,12 @@ import {
   failCall   as apiFailCall,
 } from '@/services/callApi';
 import type { CallParticipant } from '@/services/callApi';
+import {
+  claimPrewarmedCallMedia,
+  prepareCallMedia,
+  releasePrewarmedCallMedia,
+  subscribeToPrewarmedCallMedia,
+} from '@/services/prewarmedCallMedia';
 import { saveTranscript } from '@/services/transcriptApi';
 import type { TranscriptSegmentInput } from '@/services/transcriptApi';
 import { ParticipantListSheet } from '@/components/call/ParticipantListSheet';
@@ -499,6 +505,7 @@ function CallRoomScreen() {
   // Replaces transient Alerts so a crash during the init sequence always leaves
   // the screen in a renderable state with "Try Again" / "Go Back" options.
   const [initError, setInitError] = useState<{ phase: string; message: string } | null>(null);
+  const [connectAttempt, setConnectAttempt] = useState(0);
 
   // ── FIX-014 refs ──────────────────────────────────────────────────────────
   /** Prevents duplicate room.connect() if effect fires while connecting. */
@@ -513,6 +520,30 @@ function CallRoomScreen() {
    *  Used by the Disconnected handler to decide: failCall (never connected)
    *  vs leaveCall (was connected then lost). */
   const everConnectedRef         = useRef(false);
+  /** Tracks a visible pre-connect failure so leaving (not retrying) can fail the DB call. */
+  const initFailedRef            = useRef(false);
+
+  // Bind any media prepared by the originating screen to this call and expose
+  // its camera track immediately. The PiP can therefore render while token
+  // retrieval and the LiveKit WebSocket connection are still in progress.
+  useEffect(() => {
+    if (!callId) return;
+
+    claimPrewarmedCallMedia(callId);
+    const unsubscribe = subscribeToPrewarmedCallMedia((media) => {
+      if (media.callId !== callId) return;
+      setLocalVideoTrack(media.videoTrack);
+      if (media.status === 'ready') {
+        setMuted(!media.audioTrack);
+        setVideoOff(callTypeParam === 'audio' || !media.videoTrack);
+      }
+    });
+    void prepareCallMedia(callTypeParam, callId).catch((error) => {
+      console.warn('[CALLROOM] Initial media preparation failed:', error);
+    });
+
+    return unsubscribe;
+  }, [callId, callTypeParam]);
 
   // Duration timer — starts when first connected; survives reconnect without reset
   useEffect(() => {
@@ -538,12 +569,16 @@ function CallRoomScreen() {
         ]);
         if (!active) return;
         if (results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] !== PermissionsAndroid.RESULTS.GRANTED) {
+          initFailedRef.current = true;
           setPermissionStatus('denied');
         } else {
           setPermissionStatus('granted');
         }
       } catch {
-        if (active) setPermissionStatus('denied');
+        if (active) {
+          initFailedRef.current = true;
+          setPermissionStatus('denied');
+        }
       }
     })();
     return () => { active = false; };
@@ -700,6 +735,7 @@ function CallRoomScreen() {
     isConnectingRef.current = true;
 
     let cancelled = false;
+    let attemptRoom: Room | null = null;
 
     (async () => {
       try {
@@ -737,15 +773,32 @@ function CallRoomScreen() {
           const permResult = await requestCallPermissions(resolvedCallType);
           audioOnly = permResult.audioOnly;
         } catch {
-          if (!cancelled) {
-            setInitError({ phase: 'permissions', message: 'Microphone access is required for calls. Please enable it in Settings and try again.' });
-          }
-          return;
+          throw new Error(
+            'Microphone access is required for calls. Please enable it in Settings and try again.',
+          );
         }
         if (cancelled) return;
         console.log('[CALLROOM] PERMISSIONS_OK audioOnly=' + audioOnly);
 
-        // 3. Fetch LiveKit token (authenticated, participant-verified)
+        // 3. Finish preparing local tracks before fetching credentials or
+        // opening the LiveKit WebSocket. Entry screens start this work earlier,
+        // so this normally resolves immediately.
+        console.log('[CALLROOM] MEDIA_PREPARE_START');
+        const preparedMedia = await prepareCallMedia(resolvedCallType, callId);
+        if (cancelled) return;
+        audioOnly = preparedMedia.audioOnly;
+        if (!preparedMedia.audioTrack) {
+          throw new Error('Microphone track could not be prepared.');
+        }
+        setLocalVideoTrack(preparedMedia.videoTrack);
+        setMuted(false);
+        setVideoOff(resolvedCallType === 'audio' || !preparedMedia.videoTrack);
+        console.log(
+          '[CALLROOM] MEDIA_PREPARE_OK video=' + Boolean(preparedMedia.videoTrack) +
+          ' audio=' + Boolean(preparedMedia.audioTrack)
+        );
+
+        // 4. Fetch LiveKit token (authenticated, participant-verified)
         console.log('[CALLROOM] TOKEN_START');
         const { token, wsUrl } = await fetchCallToken(callId);
         if (cancelled) return;
@@ -761,7 +814,7 @@ function CallRoomScreen() {
           '| token length:', token.length
         );
 
-        // 4. Create and configure the LiveKit room
+        // 5. Create and configure the LiveKit room
         const room = new Room({
           adaptiveStream: true,
           dynacast:       true,
@@ -774,10 +827,11 @@ function CallRoomScreen() {
             },
           },
         });
+        attemptRoom = room;
         roomRef.current = room;
         console.log('[CALLROOM] ROOM_CREATED');
 
-        // 5. Attach room event listeners
+        // 6. Attach room event listeners
         room
           .on(RoomEvent.ParticipantConnected,    syncRemoteParticipants)
           .on(RoomEvent.ParticipantDisconnected, syncRemoteParticipants)
@@ -843,7 +897,7 @@ function CallRoomScreen() {
             setTimeout(() => { if (!cancelled) router.back(); }, 1800);
           });
 
-        // 6. Configure audio session with call-type-aware defaults (FIX-014)
+        // 7. Configure audio session with call-type-aware defaults (FIX-014)
         //    Android: earpiece-first for audio calls; speaker-first for video
         //    iOS: respected via defaultOutput field
         console.log('[CALLROOM] AUDIO_SESSION_START');
@@ -866,7 +920,7 @@ function CallRoomScreen() {
         await AudioSession.startAudioSession();
         console.log('[CALLROOM] AUDIO_SESSION_OK');
 
-        // 7. Connect to LiveKit — 10 s hard timeout
+        // 8. Connect to LiveKit — 10 s hard timeout
         // room.connect() can hang indefinitely if the LiveKit server is
         // unreachable, the WebSocket handshake stalls, or the token is
         // rejected silently. Racing against a 10 s timer surfaces the
@@ -885,30 +939,26 @@ function CallRoomScreen() {
         if (cancelled) { room.disconnect(); return; }
         console.log('[CALLROOM] CONNECT_OK');
 
-        // 8. Publish local media tracks
-        if (resolvedCallType === 'video' && !audioOnly) {
-          await room.localParticipant.enableCameraAndMicrophone();
-          // Sync local camera track into React state. Belt-and-suspenders over
-          // the LocalTrackPublished event which may fire mid-batch before
-          // setLocalParticipant is called, leaving PipSelfView without a track.
-          if (!cancelled) syncLocalVideoTrack();
+        // 9. Publish each prepared track exactly once after connection.
+        await room.localParticipant.publishTrack(preparedMedia.audioTrack);
+        console.log('[CALLROOM] MIC_OK');
+        if (resolvedCallType === 'video' && !audioOnly && preparedMedia.videoTrack) {
+          await room.localParticipant.publishTrack(preparedMedia.videoTrack);
           console.log('[CALLROOM] CAMERA_OK');
-        } else {
-          await room.localParticipant.setMicrophoneEnabled(true);
-          console.log('[CALLROOM] MIC_OK');
         }
         if (cancelled) { room.disconnect(); return; }
 
-        // 9. Update state — mark connected
+        // 10. Update state — mark connected
         setConnectionState('connected');
         setLocalParticipant(room.localParticipant);
         setLkRoom(room);   // expose room instance to LiveCaptionsOverlay
         setConnected(true);
         everConnectedRef.current = true; // FIX-015: we reached LiveKit connected
+        initFailedRef.current = false;
         syncRemoteParticipants();
         console.log('[CALLROOM] CONNECTED');
 
-        // 10. Fetch available audio outputs and apply call-type default (FIX-014)
+        // 11. Fetch available audio outputs and apply call-type default (FIX-014)
         try {
           const outputs = await AudioSession.getAudioOutputs();
           if (!cancelled && outputs.length > 0) {
@@ -930,14 +980,15 @@ function CallRoomScreen() {
           // Phase 8: INIT_FAILED checkpoint — exact message visible in Metro / logcat
           console.error('[CALLROOM] INIT_FAILED phase=connect —', errMsg);
           setConnectionState('failed');
-
-          // Mark the call as failed on the server so it doesn't stay stuck
-          // in 'calling' — only when we haven't yet established a live session.
-          if (callId && !everConnectedRef.current) {
-            apiFailCall(callId).catch((e) =>
-              console.warn('[room] Fail API on connect error (non-fatal):', e)
-            );
+          initFailedRef.current = !everConnectedRef.current;
+          if (attemptRoom) {
+            attemptRoom.removeAllListeners();
+            attemptRoom.disconnect();
+            if (roomRef.current === attemptRoom) roomRef.current = null;
+            attemptRoom = null;
           }
+          AudioSession.stopAudioSession().catch(() => {});
+          releasePrewarmedCallMedia(callId);
 
           // Phase 10: persistent error screen for pre-connect failures.
           // If we were already in an active call, fall back to Alert (less disruptive).
@@ -968,11 +1019,27 @@ function CallRoomScreen() {
         room.disconnect();
         roomRef.current = null;
       }
+      releasePrewarmedCallMedia(callId);
       setLkRoom(null);   // clear so LiveCaptionsOverlay removes its listener
       AudioSession.stopAudioSession().catch(() => {});
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [callId, permissionStatus]);
+  }, [callId, permissionStatus, connectAttempt]);
+
+  // If the connection effect never starts, still release prepared tracks.
+  // A visible initialization failure remains retryable; only mark the DB call
+  // failed when the user actually leaves that error screen.
+  useEffect(
+    () => () => {
+      releasePrewarmedCallMedia(callId);
+      if (callId && initFailedRef.current && !everConnectedRef.current) {
+        apiFailCall(callId).catch((error) => {
+          console.warn('[room] Fail API when abandoning init error:', error);
+        });
+      }
+    },
+    [callId],
+  );
 
   // ── FIX-014 Part 17: App background / foreground ──────────────────────────
   // When the app backgrounds on Android, LiveKit's audio session continues
@@ -1208,7 +1275,10 @@ function CallRoomScreen() {
             Please allow access and try again.
           </Text>
           <Pressable
-            onPress={() => setPermissionStatus('checking')}
+            onPress={() => {
+              initFailedRef.current = false;
+              setPermissionStatus('checking');
+            }}
             style={styles.permBtn}
             accessibilityRole="button"
             accessibilityLabel="Grant permissions"
@@ -1275,8 +1345,9 @@ function CallRoomScreen() {
             // Reset init state so the connect effect can re-run
             setInitError(null);
             setConnectionState('connecting');
+            initFailedRef.current = false;
             isConnectingRef.current = false;
-            roomRef.current = null;
+            setConnectAttempt((attempt) => attempt + 1);
           }}
           style={{ marginTop: 24, backgroundColor: '#008A44', borderRadius: 12, paddingHorizontal: 28, paddingVertical: 13, flexDirection: 'row', alignItems: 'center', gap: 8 }}
           accessibilityRole="button"
@@ -1757,7 +1828,7 @@ const styles = StyleSheet.create({
   },
 
   // PiP
-  pip:           { position: 'absolute', width: 90, zIndex: 30, gap: 4 },
+  pip:           { position: 'absolute', width: 90, zIndex: 250, gap: 4 },
   pipAvatar:     { width: 90, height: 120, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#008A44', overflow: 'hidden' },
   pipAvatarText: { color: '#FFFFFF', fontSize: 28, fontWeight: '800' },
   pipLabel:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3, backgroundColor: 'rgba(15,23,42,0.75)', borderRadius: 6, paddingVertical: 3 },

@@ -33,9 +33,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
-import { getCall, markRinging, acceptCall, declineCall } from '@/services/callApi';
+import { getCall, markRinging, acceptCall, declineCall, leaveCall } from '@/services/callApi';
 import type { CallRecord } from '@/services/callApi';
 import { dismissCallNotification } from '@/services/notificationService';
+import {
+  claimPrewarmedCallMedia,
+  prepareCallMedia,
+  releasePrewarmedCallMedia,
+} from '@/services/prewarmedCallMedia';
 import { useRingtone } from '@/hooks/useRingtone';
 
 // ─── Stale-status guard ───────────────────────────────────────────────────────
@@ -62,6 +67,8 @@ export default function IncomingCallScreen() {
   // Track current callId to ignore stale notifications
   const callIdRef    = useRef(callId);
   const pollRef      = useRef<ReturnType<typeof setInterval> | null>(null);
+  const screenActiveRef = useRef(true);
+  const mediaTransferredRef = useRef(false);
 
   // ── In-app ringtone (plays while screen is visible) ───────────────────────
   const { play: playRingtone, stop: stopRingtone } = useRingtone();
@@ -79,6 +86,17 @@ export default function IncomingCallScreen() {
     loop.start();
     return () => loop.stop();
   }, [pulseAnim]);
+
+  useEffect(() => {
+    screenActiveRef.current = true;
+    mediaTransferredRef.current = false;
+    return () => {
+      screenActiveRef.current = false;
+      if (!mediaTransferredRef.current) {
+        releasePrewarmedCallMedia(callId);
+      }
+    };
+  }, [callId]);
 
   // ── Dismiss helper ────────────────────────────────────────────────────────
   // FIX-015: also dismiss any system notification for this callId so stale
@@ -167,14 +185,28 @@ export default function IncomingCallScreen() {
     Vibration.cancel();
     void stopRingtone();
     if (pollRef.current) clearInterval(pollRef.current);
+    const requestedType = call?.callType ?? 'audio';
+    void prepareCallMedia(requestedType, callId).catch((mediaError) => {
+      console.warn('[IncomingCall] media preparation failed:', mediaError);
+    });
 
     try {
-      await acceptCall(callId);
+      const acceptedCall = await acceptCall(callId);
+      if (!screenActiveRef.current) {
+        await leaveCall(acceptedCall.id).catch((leaveError) => {
+          console.warn('[IncomingCall] Could not leave abandoned accepted call:', leaveError);
+        });
+        return;
+      }
+      claimPrewarmedCallMedia(acceptedCall.id);
+      mediaTransferredRef.current = true;
       router.replace({
         pathname: '/call/room',
-        params: { callId, callType: call?.callType ?? 'audio' },
+        params: { callId: acceptedCall.id, callType: acceptedCall.callType },
       });
     } catch (err: unknown) {
+      if (!screenActiveRef.current) return;
+      releasePrewarmedCallMedia(callId);
       // FIX-015 (Part 10): /accept returns 409 when the call is already in a
       // terminal state (cancelled, declined, completed, failed).  In that case
       // we show "Call no longer available" and silently dismiss — do NOT
@@ -196,7 +228,7 @@ export default function IncomingCallScreen() {
       setActioning(false);
       Alert.alert('Could not accept', msg || 'Failed to accept call. Please try again.');
     }
-  }, [callId, dismiss, router]);
+  }, [callId, call?.callType, dismiss, router]);
 
   // ── Decline ───────────────────────────────────────────────────────────────
   const handleDecline = useCallback(async () => {
@@ -212,6 +244,7 @@ export default function IncomingCallScreen() {
     } catch {
       // Non-fatal — still dismiss
     } finally {
+      releasePrewarmedCallMedia(callId);
       dismiss();
     }
   }, [callId, dismiss]);

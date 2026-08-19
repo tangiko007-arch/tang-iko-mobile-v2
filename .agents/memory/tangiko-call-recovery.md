@@ -51,11 +51,18 @@ When `connectionState === 'connecting'`:
 `initError` state `{ phase: string; message: string }` renders a full dark screen:
 - "Unable to start call" heading
 - Error message from the caught exception
-- **Try Again** button: resets `initError`, `connectionState`, `isConnectingRef`, `roomRef` so the connect effect re-runs
+- **Try Again** keeps the server call active, resets the local initialization state, and starts a fresh connection attempt.
 - **Go Back** button: `router.back()`
 
 `initError` is set instead of `Alert.alert` for pre-connect failures (`!everConnectedRef.current`).
 Post-connect failures (e.g. mid-call network drop) still use Alert (less disruptive to an already-active session).
+
+## Pre-warmed local media lifecycle
+Capture audio/video before waiting for call creation, acceptance, a token, or the LiveKit WebSocket. Bind the prepared tracks to the real call once its ID is known, show the local video preview while connecting, and publish each retained track exactly once after `Room.connect()` resolves.
+
+**Why:** Creating tracks only after connection makes the caller's local video appear late and can leave capture active if the user abandons an initiation or a connection attempt times out.
+
+**How to apply:** Entry flows must transfer media ownership only after a successful route handoff, clean up abandoned async results, and the room must disconnect a failed attempt before retrying. Keep initialization failures retryable until the user exits the error screen; then finalize the unfinished backend call.
 
 ## Phase 13 — Native API verification
 All `AudioSession` methods used in room.tsx confirmed present in `@livekit/react-native@2.12.0`:

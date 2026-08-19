@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as ExpoContacts from 'expo-contacts';
@@ -22,7 +22,18 @@ import { useAuth } from '@/context/AuthContext';
 // ─── API ──────────────────────────────────────────────────────────────────────
 
 import { authedFetch, BASE_URL } from '@/services/apiClient';
-import { createCall } from '@/services/callApi';
+import {
+  CallActiveError,
+  cancelCall,
+  createCall,
+  getCall,
+  type CallType,
+} from '@/services/callApi';
+import {
+  claimPrewarmedCallMedia,
+  prepareCallMedia,
+  releasePrewarmedCallMedia,
+} from '@/services/prewarmedCallMedia';
 
 export interface Contact {
   id:        string;
@@ -313,6 +324,8 @@ export default function ContactsScreen() {
   const [addVisible, setAddVisible] = useState(false);
   // Per-contact call loading: key = `${contactId}-audio` or `${contactId}-video`
   const [callingKey, setCallingKey] = useState<string | null>(null);
+  const callAttemptSequenceRef = useRef(0);
+  const activeCallAttemptRef = useRef<{ id: number; transferred: boolean } | null>(null);
 
   // ── Phone contact auto-sync ──────────────────────────────────────────────
   const [phoneMatches,     setPhoneMatches]     = useState<PhoneMatch[]>([]);
@@ -371,6 +384,19 @@ export default function ContactsScreen() {
   // Run once on mount — alongside the manual contacts fetch
   useEffect(() => { void syncPhoneContacts(); }, [syncPhoneContacts]);
 
+  // Abandon any in-flight call initiation when this tab loses focus. A late
+  // createCall response is ignored and cancelled by the handler that started it.
+  useFocusEffect(
+    useCallback(() => () => {
+      const attempt = activeCallAttemptRef.current;
+      activeCallAttemptRef.current = null;
+      if (attempt && !attempt.transferred) {
+        releasePrewarmedCallMedia();
+      }
+      setCallingKey(null);
+    }, []),
+  );
+
   // ── Add contact ────────────────────────────────────────────────────────────
   const handleAdd = useCallback(async (phone: string) => {
     const token  = session?.accessToken ?? '';
@@ -411,9 +437,53 @@ export default function ContactsScreen() {
 
   // ── Call handlers ──────────────────────────────────────────────────────────
 
+  const showCallError = useCallback(
+    (error: unknown, attemptedType: CallType) => {
+      releasePrewarmedCallMedia();
+
+      if (error instanceof CallActiveError) {
+        const activeCallId = error.callId;
+        Alert.alert(
+          'Call already in progress',
+          'You already have an active call. Rejoin it or end it before starting another.',
+          [
+            { text: 'Not now', style: 'cancel' },
+            {
+              text: 'Rejoin call',
+              onPress: async () => {
+                let activeType = attemptedType;
+                try {
+                  const activeCall = await getCall(activeCallId);
+                  activeType = activeCall.callType;
+                } catch (fetchError) {
+                  console.warn('[contacts] Could not refresh active call:', fetchError);
+                }
+                void prepareCallMedia(activeType, activeCallId).catch((mediaError) => {
+                  console.warn('[contacts] active call media preparation failed:', mediaError);
+                });
+                router.push({
+                  pathname: '/call/room',
+                  params: { callId: activeCallId, callType: activeType },
+                });
+              },
+            },
+          ],
+        );
+        return;
+      }
+
+      Alert.alert(
+        'Call failed',
+        'Could not start the call. Please check your connection and try again.',
+      );
+      console.warn('[contacts] createCall error:', error);
+    },
+    [router],
+  );
+
   /** Shared initiator — creates the DB call then navigates with real callId. */
   const initiateCall = useCallback(
-    async (contact: Contact, callType: 'audio' | 'video') => {
+    async (contact: Contact, callType: CallType) => {
       const key = `${contact.id}-${callType}`;
 
       // Prevent double-tap
@@ -434,25 +504,41 @@ export default function ContactsScreen() {
         return;
       }
 
+      const attempt = {
+        id: ++callAttemptSequenceRef.current,
+        transferred: false,
+      };
+      activeCallAttemptRef.current = attempt;
       setCallingKey(key);
+      void prepareCallMedia(callType).catch((mediaError) => {
+        console.warn('[contacts] media preparation failed:', mediaError);
+      });
       try {
         const call = await createCall(callType, [contact.userId]);
+        if (activeCallAttemptRef.current?.id !== attempt.id) {
+          await cancelCall(call.id).catch((cancelError) => {
+            console.warn('[contacts] Could not cancel abandoned call:', cancelError);
+          });
+          return;
+        }
+        claimPrewarmedCallMedia(call.id);
+        attempt.transferred = true;
         // Navigate with the real DB call ID
         router.push({
           pathname: '/call/room',
-          params: { callId: call.id },
+          params: { callId: call.id, callType: call.callType ?? callType },
         });
       } catch (err: unknown) {
-        Alert.alert(
-          'Call failed',
-          'Could not start the call. Please check your connection and try again.'
-        );
-        console.warn('[contacts] createCall error:', err);
+        if (activeCallAttemptRef.current?.id !== attempt.id) return;
+        showCallError(err, callType);
       } finally {
-        setCallingKey(null);
+        if (activeCallAttemptRef.current?.id === attempt.id) {
+          activeCallAttemptRef.current = null;
+          setCallingKey(null);
+        }
       }
     },
-    [callingKey, session?.user.id, router]
+    [callingKey, session?.user.id, router, showCallError]
   );
 
   const handleAudioCall = useCallback(
@@ -467,27 +553,47 @@ export default function ContactsScreen() {
 
   // ── Call a phone-matched user (not yet saved as a contact) ────────────────
   const initiatePhoneMatch = useCallback(
-    async (match: PhoneMatch, callType: 'audio' | 'video') => {
+    async (match: PhoneMatch, callType: CallType) => {
       const key = `${match.userId}-${callType}`;
       if (callingKey !== null) return;
       if (match.userId === session?.user.id) {
         Alert.alert('Cannot call', 'You cannot call yourself.');
         return;
       }
+      const attempt = {
+        id: ++callAttemptSequenceRef.current,
+        transferred: false,
+      };
+      activeCallAttemptRef.current = attempt;
       setCallingKey(key);
+      void prepareCallMedia(callType).catch((mediaError) => {
+        console.warn('[contacts] media preparation failed:', mediaError);
+      });
       try {
         const call = await createCall(callType, [match.userId]);
+        if (activeCallAttemptRef.current?.id !== attempt.id) {
+          await cancelCall(call.id).catch((cancelError) => {
+            console.warn('[contacts] Could not cancel abandoned call:', cancelError);
+          });
+          return;
+        }
+        claimPrewarmedCallMedia(call.id);
+        attempt.transferred = true;
         router.push({
           pathname: '/call/room',
-          params:   { callId: call.id, callType },
+          params:   { callId: call.id, callType: call.callType ?? callType },
         });
-      } catch {
-        Alert.alert('Call failed', 'Could not start the call. Check your connection.');
+      } catch (error: unknown) {
+        if (activeCallAttemptRef.current?.id !== attempt.id) return;
+        showCallError(error, callType);
       } finally {
-        setCallingKey(null);
+        if (activeCallAttemptRef.current?.id === attempt.id) {
+          activeCallAttemptRef.current = null;
+          setCallingKey(null);
+        }
       }
     },
-    [callingKey, session?.user.id, router]
+    [callingKey, session?.user.id, router, showCallError]
   );
 
   // ── Filter by search ───────────────────────────────────────────────────────
