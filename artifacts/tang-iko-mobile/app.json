@@ -49,8 +49,16 @@
         "android.permission.WRITE_CONTACTS"
       ]
     },
+    "platforms": ["ios", "android", "web"],
     "web": {
-      "favicon": "./assets/icon.png"
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "display": "standalone",
+      "themeColor": "#000000",
+      "name": "Tang Ikô",
+      "shortName": "TangIkô",
+      "description": "Instant interpretation, anywhere.",
+      "backgroundColor": "#0F172A"
     },
     "plugins": [
       [

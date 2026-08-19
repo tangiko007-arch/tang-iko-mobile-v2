@@ -6,9 +6,22 @@
 import { initializeLiveKitGlobals } from '@/services/liveKitGlobals';
 initializeLiveKitGlobals();
 
+// ─── PWA bootstrap (web only) ─────────────────────────────────────────────────
+// Register the service worker so Chrome can prompt "Add to Home Screen".
+// Runs only in browser environments; the condition is tree-shaken on native.
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((err) => {
+      console.warn('[PWA] Service worker registration failed:', err);
+    });
+  });
+}
+
 import React, { Component, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -19,6 +32,7 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { router, Stack, useRouter, useSegments } from 'expo-router';
+import Head from 'expo-router/head';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
@@ -35,7 +49,7 @@ import {
   initializeDiagnostics,
   recordDiagnosticCheckpoint,
 } from '@/services/diagnosticLogger';
-import { AppState, type AppStateStatus } from 'react-native';
+import type { AppStateStatus } from 'react-native';
 
 // ─── Splash screen: guard at module level ─────────────────────────────────────
 // Called before any React renders, so no error boundary can catch a throw here.
@@ -433,6 +447,17 @@ const innerStyles = StyleSheet.create({
 export default function RootLayout() {
   return (
     <RootErrorBoundary>
+      {/* PWA manifest link — injected into <head> on web, no-op on native */}
+      {Platform.OS === 'web' && (
+        <Head>
+          <link rel="manifest" href="/manifest.webmanifest" />
+          <meta name="mobile-web-app-capable" content="yes" />
+          <meta name="apple-mobile-web-app-capable" content="yes" />
+          <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+          <meta name="apple-mobile-web-app-title" content="TangIkô" />
+          <link rel="apple-touch-icon" href="/assets/icon.png" />
+        </Head>
+      )}
       <RootLayoutInner />
     </RootErrorBoundary>
   );
