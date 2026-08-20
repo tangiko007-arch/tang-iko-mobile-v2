@@ -3,10 +3,13 @@
  *
  * Routing rules:
  *  - GET / or /manifest with expo-platform header → native platform manifest JSON
- *  - GET  (any path, no expo-platform) and static-build/web/ exists
+ *  - Browser HTML navigations without expo-platform
  *      → serve from the Expo Web PWA export (SPA fallback to index.html)
- *  - GET  (any path, no expo-platform) and static-build/web/ is absent
- *      → landing page HTML (legacy fallback for builds without the web export)
+ *  - Other browser requests without expo-platform
+ *      → serve static PWA assets, or return an explicit 503 if no export exists
+ *
+ * The Expo Go QR landing page is intentionally not served here. Browser
+ * visitors must never be sent to a native-client landing page.
  *
  * Zero external dependencies — uses only Node.js built-ins (http, fs, path).
  */
@@ -16,8 +19,10 @@ const fs = require('fs');
 const path = require('path');
 
 const STATIC_ROOT = path.resolve(__dirname, '..', 'static-build');
-const WEB_ROOT = path.join(STATIC_ROOT, 'web');
-const TEMPLATE_PATH = path.resolve(__dirname, 'templates', 'landing-page.html');
+const WEB_ROOT_CANDIDATES = [
+  path.join(STATIC_ROOT, 'web'),
+  path.resolve(__dirname, '..', 'dist'),
+];
 const basePath = (process.env.BASE_PATH || '/').replace(/\/+$/, '');
 
 const MIME_TYPES = {
@@ -41,40 +46,17 @@ const MIME_TYPES = {
   '.map': 'application/json',
 };
 
-// True when the web export has been built and is ready to serve.
-const webExportReady = fs.existsSync(path.join(WEB_ROOT, 'index.html'));
-if (webExportReady) {
-  console.log('Web PWA export detected — browser visitors will receive the web app.');
+function getWebRoot() {
+  return WEB_ROOT_CANDIDATES.find((candidate) =>
+    fs.existsSync(path.join(candidate, 'index.html')),
+  );
+}
+
+const initialWebRoot = getWebRoot();
+if (initialWebRoot) {
+  console.log(`Web PWA export detected at ${initialWebRoot}.`);
 } else {
-  console.log('No web export found — browser visitors will see the landing page.');
-}
-
-function getAppName() {
-  try {
-    const appJsonPath = path.resolve(__dirname, '..', 'app.json');
-    const appJson = JSON.parse(fs.readFileSync(appJsonPath, 'utf-8'));
-    return typeof appJson.expo?.name === 'string'
-      ? appJson.expo.name
-      : 'App Landing Page';
-  } catch {
-    return 'App Landing Page';
-  }
-}
-
-function escapeHtml(value) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function toScriptString(value) {
-  return JSON.stringify(value)
-    .replaceAll('<', '\\u003c')
-    .replaceAll('>', '\\u003e')
-    .replaceAll('&', '\\u0026');
+  console.log('No web PWA export found. Browser navigations will return 503.');
 }
 
 function serveNativeManifest(platform, res) {
@@ -97,32 +79,15 @@ function serveNativeManifest(platform, res) {
   res.end(manifest);
 }
 
-function serveLandingPage(req, res, landingPageTemplate, appName) {
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  const protocol = forwardedProto || 'https';
-  const host = req.headers['x-forwarded-host'] || req.headers['host'];
-  const baseUrl = `${protocol}://${host}`;
-  const expsUrl = `exps://${host}${basePath}`;
-
-  const html = landingPageTemplate
-    .replace(/BASE_URL_PLACEHOLDER/g, baseUrl)
-    .replace(/EXPS_URL_ATTRIBUTE_PLACEHOLDER/g, escapeHtml(expsUrl))
-    .replace(/EXPS_URL_JSON_PLACEHOLDER/g, toScriptString(expsUrl))
-    .replace(/APP_NAME_PLACEHOLDER/g, escapeHtml(appName));
-
-  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-  res.end(html);
-}
-
 /**
  * Serve a file from the web export directory.
  * Falls back to index.html for HTML navigation requests (SPA routing).
  */
-function serveWebFile(urlPath, req, res) {
+function serveWebFile(webRoot, urlPath, req, res) {
   const safePath = path.normalize(urlPath).replace(/^(\.\.(\/|\\|$))+/, '');
-  let filePath = path.join(WEB_ROOT, safePath);
+  let filePath = path.join(webRoot, safePath);
 
-  if (!filePath.startsWith(WEB_ROOT)) {
+  if (!filePath.startsWith(webRoot)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -136,7 +101,7 @@ function serveWebFile(urlPath, req, res) {
   // File not found → SPA fallback: return root index.html so client-side
   // routing handles the path.
   if (!fs.existsSync(filePath)) {
-    filePath = path.join(WEB_ROOT, 'index.html');
+    filePath = path.join(webRoot, 'index.html');
   }
 
   const ext = path.extname(filePath).toLowerCase();
@@ -177,9 +142,6 @@ function serveStaticFile(urlPath, res) {
   res.end(content);
 }
 
-const landingPageTemplate = fs.readFileSync(TEMPLATE_PATH, 'utf-8');
-const appName = getAppName();
-
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host}`);
   let pathname = url.pathname;
@@ -199,21 +161,34 @@ const server = http.createServer((req, res) => {
     return serveStaticFile(pathname, res);
   }
 
-  // Browser visitors — serve the web PWA when the export exists.
-  if (webExportReady) {
-    return serveWebFile(pathname, req, res);
+  const webRoot = getWebRoot();
+  const acceptsHtml = String(req.headers.accept || '')
+    .toLowerCase()
+    .includes('text/html');
+
+  // Browser navigations must receive the PWA shell, including `/` and deep
+  // links. This check is intentionally explicit so the Expo Go landing page
+  // can never be returned to an ordinary browser.
+  if (acceptsHtml) {
+    if (!webRoot) {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end('Web PWA export is not available.');
+    }
+    return serveWebFile(webRoot, pathname, req, res);
   }
 
-  // Legacy fallback when there is no web export yet.
-  if (pathname === '/') {
-    return serveLandingPage(req, res, landingPageTemplate, appName);
+  // Non-navigation browser requests are static PWA assets. Do not fall back
+  // to the Expo Go QR page when an asset or export is unavailable.
+  if (webRoot) {
+    return serveWebFile(webRoot, pathname, req, res);
   }
 
-  serveStaticFile(pathname, res);
+  res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('Web PWA export is not available.');
 });
 
 const port = parseInt(process.env.PORT || '3000', 10);
 server.listen(port, '0.0.0.0', () => {
   console.log(`Serving static Expo build on port ${port}`);
-  console.log(`Web PWA: ${webExportReady ? 'ready' : 'not built yet'}`);
+  console.log(`Web PWA: ${getWebRoot() ? 'ready' : 'not built yet'}`);
 });
