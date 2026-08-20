@@ -25,13 +25,6 @@ const COUNTRY_CODES = [
   { flag: '🇬🇧', code: '+44',  name: 'United Kingdom' },
 ];
 
-/**
- * True when running inside the Metro bundler or Expo Go (DEV build) or
- * inside the Expo web simulator. In these modes we bypass the SMS flow
- * entirely — 123456 is accepted server-side without a prior send-otp call.
- */
-const IS_DEV_OR_SIM = __DEV__ || Platform.OS === 'web';
-
 /** Convert local number + country code to E.164 */
 function toE164(countryCode: string, local: string): string {
   const digits   = local.replace(/\D/g, '');
@@ -58,20 +51,8 @@ export default function PhoneLoginScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const e164 = toE164(selectedCode.code, phone);
 
-    if (IS_DEV_OR_SIM) {
-      // ── Dev / Simulator mode ──────────────────────────────────────────────
-      // Skip the send-otp API call entirely — the server accepts "123456"
-      // universally, so no SMS or OTP generation is needed.
-      // Navigate instantly with devMode flag so verify-otp skips the timer.
-      router.push(
-        `/auth/verify-otp?phone=${encodeURIComponent(e164)}&devMode=1`
-      );
-      return;
-    }
-
-    // ── Real device (production) ──────────────────────────────────────────
-    // Call the API: OTP is generated, logged to the Replit Console, stored
-    // in the DB, and an SMS is attempted via Twilio.
+    // Always use the live OTP flow, including Expo Web. The backend generates
+    // the code and sends it through the configured Twilio service.
     setLoading(true);
     try {
       await sendOtp(e164);
@@ -178,25 +159,16 @@ export default function PhoneLoginScreen() {
           </View>
         )}
 
-        {IS_DEV_OR_SIM ? (
-          <View style={[styles.devBanner, { backgroundColor: colors.accent + '18', borderColor: colors.accent + '44' }]}>
-            <Text style={[styles.devBannerText, { color: colors.accent }]}>
-              🛠 Dev / Simulator — tap Send Code to skip straight to OTP entry.{'\n'}
-              Use code <Text style={{ fontWeight: '800' }}>123456</Text> to verify any number.
-            </Text>
-          </View>
-        ) : (
-          <Text style={[styles.hint, { color: colors.textMuted }]}>
-            {`We'll send a one-time code to ${selectedCode.code} ${phone || '…'}`}
-          </Text>
-        )}
+        <Text style={[styles.hint, { color: colors.textMuted }]}>
+          {`We'll send a one-time code to ${selectedCode.code} ${phone || '…'}`}
+        </Text>
 
         {/* Send Code button */}
         <Pressable
           onPress={handleSend}
           disabled={!canSend || loading}
           accessibilityRole="button"
-          accessibilityLabel={loading ? 'Sending code' : IS_DEV_OR_SIM ? 'Continue in developer mode' : 'Send verification code'}
+          accessibilityLabel={loading ? 'Sending code' : 'Send verification code'}
           accessibilityState={{ disabled: !canSend || loading }}
           style={({ pressed }) => [
             styles.sendBtn,
@@ -216,7 +188,7 @@ export default function PhoneLoginScreen() {
                 { color: canSend ? '#FFFFFF' : colors.textMuted },
               ]}
             >
-              {IS_DEV_OR_SIM ? 'Continue (Dev)' : 'Send Code'}
+              Send Code
             </Text>
           )}
         </Pressable>
@@ -270,10 +242,6 @@ const styles = StyleSheet.create({
   pickerName:    { flex: 1, fontSize: 14, fontWeight: '500' },
   pickerCode:    { fontSize: 13, fontWeight: '600' },
   hint:          { fontSize: 12, marginTop: 10, lineHeight: 18 },
-  devBanner: {
-    marginTop: 12, padding: 10, borderRadius: 10, borderWidth: 1,
-  },
-  devBannerText: { fontSize: 12, lineHeight: 18 },
   sendBtn: {
     borderRadius: 14, paddingVertical: 16,
     alignItems: 'center', justifyContent: 'center', marginTop: 24,

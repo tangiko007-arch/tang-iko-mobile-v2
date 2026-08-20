@@ -23,6 +23,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -167,6 +168,11 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const { session, isLoading } = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  const hasUsableSession = Boolean(
+    session?.accessToken &&
+    session.refreshToken &&
+    session.user.id,
+  );
 
   useEffect(() => {
     if (isLoading) return;
@@ -181,7 +187,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const inFindInterpreter = segments[0] === 'find-interpreter';
     const inCallDiagnostics = segments[0] === 'call-diagnostics';
 
-    if (!session) {
+    if (!session || !hasUsableSession) {
       if (!inAuth) router.replace('/auth/phone-login');
     } else if (
       session.user.role === 'interpreter' &&
@@ -195,7 +201,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
         router.replace('/(tabs)');
       }
     }
-  }, [session, isLoading, segments]);
+  }, [hasUsableSession, session, isLoading, segments]);
 
   return <>{children}</>;
 }
@@ -368,6 +374,25 @@ function DiagnosticsGate() {
   return null;
 }
 
+// ─── Web mobile shell ──────────────────────────────────────────────────────────
+// Keep the web experience faithful to the phone-first native product. On
+// desktop, the app sits in a centered handset-width frame; on small screens
+// and native platforms it remains full-bleed.
+function WebMobileShell({ children }: { children: React.ReactNode }) {
+  const { width } = useWindowDimensions();
+  const isWideWeb = Platform.OS === 'web' && width > 500;
+
+  if (Platform.OS !== 'web') return <>{children}</>;
+
+  return (
+    <View style={shellStyles.stage}>
+      <View style={[shellStyles.frame, isWideWeb && shellStyles.desktopFrame]}>
+        {children}
+      </View>
+    </View>
+  );
+}
+
 // ─── RootLayoutInner ──────────────────────────────────────────────────────────
 // Hermes safeguard: on Android release builds Hermes must see a committed,
 // non-null View tree on FRAME 1 before any async work runs. If the root
@@ -397,33 +422,35 @@ function RootLayoutInner() {
     // SafeAreaProvider always renders on frame 1 with the brand background.
     // This guarantees a valid, committed View exists before any async work.
     <SafeAreaProvider style={innerStyles.root}>
-      {!frameReady ? (
-        // Frame 1 placeholder — pure RN primitives, zero native-module deps.
-        <View style={innerStyles.loading}>
-          <ActivityIndicator size="large" color="#008A44" />
-        </View>
-      ) : (
-        // Frame 2+ — full provider tree.
-        <ErrorBoundary>
-          <QueryClientProvider client={queryClient}>
-            <ThemeProvider>
-              <AuthProvider>
-                <SplashGate>
-                  <AppGestureRoot style={innerStyles.flex}>
-                    <AppKeyboardProvider>
-                      {/* DiagnosticsGate initializes persistent diagnostics — renders null */}
-                      <DiagnosticsGate />
-                      {/* NotificationGate sets up FCM listeners — renders null */}
-                      <NotificationGate />
-                      <RootLayoutNav />
-                    </AppKeyboardProvider>
-                  </AppGestureRoot>
-                </SplashGate>
-              </AuthProvider>
-            </ThemeProvider>
-          </QueryClientProvider>
-        </ErrorBoundary>
-      )}
+      <WebMobileShell>
+        {!frameReady ? (
+          // Frame 1 placeholder — pure RN primitives, zero native-module deps.
+          <View style={innerStyles.loading}>
+            <ActivityIndicator size="large" color="#008A44" />
+          </View>
+        ) : (
+          // Frame 2+ — full provider tree.
+          <ErrorBoundary>
+            <QueryClientProvider client={queryClient}>
+              <ThemeProvider>
+                <AuthProvider>
+                  <SplashGate>
+                    <AppGestureRoot style={innerStyles.flex}>
+                      <AppKeyboardProvider>
+                        {/* DiagnosticsGate initializes persistent diagnostics — renders null */}
+                        <DiagnosticsGate />
+                        {/* NotificationGate sets up FCM listeners — renders null */}
+                        <NotificationGate />
+                        <RootLayoutNav />
+                      </AppKeyboardProvider>
+                    </AppGestureRoot>
+                  </SplashGate>
+                </AuthProvider>
+              </ThemeProvider>
+            </QueryClientProvider>
+          </ErrorBoundary>
+        )}
+      </WebMobileShell>
       <PwaInstallPrompt />
     </SafeAreaProvider>
   );
@@ -441,6 +468,30 @@ const innerStyles = StyleSheet.create({
     justifyContent: 'center',
   },
   flex: { flex: 1 },
+});
+
+const shellStyles = StyleSheet.create({
+  stage: {
+    flex: 1,
+    width: '100%',
+    alignItems: 'center',
+    backgroundColor: '#E2E8F0',
+  },
+  frame: {
+    flex: 1,
+    width: '100%',
+    backgroundColor: '#0F172A',
+  },
+  desktopFrame: {
+    maxWidth: 430,
+    minHeight: 844,
+    height: '100%',
+    borderRadius: 24,
+    overflow: 'hidden',
+    // boxShadow is supported by React Native Web and intentionally kept in a
+    // web-only style object so native renderers never receive CSS values.
+    boxShadow: '0 20px 40px rgba(0,0,0,0.15)',
+  } as any,
 });
 
 // ─── Default export ───────────────────────────────────────────────────────────

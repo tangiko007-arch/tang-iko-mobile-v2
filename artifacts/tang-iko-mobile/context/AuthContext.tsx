@@ -23,6 +23,14 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function isUsableStoredSession(session: AuthSession | null): session is AuthSession {
+  return Boolean(
+    session?.accessToken.trim() &&
+    session.refreshToken.trim() &&
+    session.user.id,
+  );
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -35,7 +43,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        const s = await getAuthSession();
+        const storedSession = await getAuthSession();
+        const s = isUsableStoredSession(storedSession) ? storedSession : null;
+
+        // Do not let a partial/corrupted value in persistent web storage route
+        // around the real OTP flow on a future launch.
+        if (storedSession && !s) {
+          await clearAuthSession();
+        }
+
         sessionRef.current = s;
         setSession(s);
       } catch (err) {

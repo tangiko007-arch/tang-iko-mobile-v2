@@ -19,39 +19,25 @@ import { sendOtp, verifyOtp } from '@/services/authApi';
 const OTP_LENGTH     = 6;
 const RESEND_SECONDS = 120;
 
-/**
- * True when running inside Metro/Expo Go (dev build) or the Expo web simulator.
- * Also true when the phone-login screen passed ?devMode=1 in the URL, which it
- * does whenever IS_DEV_OR_SIM was true there (belt-and-suspenders check).
- */
-const IS_DEV_RUNTIME = __DEV__ || Platform.OS === 'web';
-
 export default function VerifyOtpScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { saveSession } = useAuth();
-  const { phone, devMode } = useLocalSearchParams<{ phone: string; devMode?: string }>();
-
-  // devMode=1 is passed by phone-login when it skipped the send-otp call.
-  // Combine with the runtime flag so a real-device debug build also skips the timer.
-  const isDevMode = IS_DEV_RUNTIME || devMode === '1';
+  const { phone } = useLocalSearchParams<{ phone: string }>();
 
   const [digits,      setDigits]      = useState<string[]>(Array(OTP_LENGTH).fill(''));
   const [loading,     setLoading]     = useState(false);
   const [resending,   setResending]   = useState(false);
 
-  // ── Timer — disabled in dev/sim mode ──────────────────────────────────────
-  // Start at 0 in dev mode so the countdown never renders and "Resend code"
-  // is available immediately. On real devices start at RESEND_SECONDS.
-  const [resendTimer, setResendTimer] = useState(isDevMode ? 0 : RESEND_SECONDS);
+  const [resendTimer, setResendTimer] = useState(RESEND_SECONDS);
 
   const inputRefs = useRef<(TextInput | null)[]>(Array(OTP_LENGTH).fill(null));
 
   const topPad    = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
-  // Countdown — only ticks when timer > 0 (i.e. never in dev mode)
+  // Countdown until another real SMS can be requested.
   useEffect(() => {
     if (resendTimer <= 0) return;
     const id = setInterval(() => setResendTimer((t) => t - 1), 1000);
@@ -152,8 +138,7 @@ export default function VerifyOtpScreen() {
     setResending(true);
     try {
       await sendOtp(phone ?? '');
-      // In dev mode keep timer at 0 so countdown never starts again
-      setResendTimer(isDevMode ? 0 : RESEND_SECONDS);
+      setResendTimer(RESEND_SECONDS);
       setDigits(Array(OTP_LENGTH).fill(''));
       inputRefs.current[0]?.focus();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -189,27 +174,12 @@ export default function VerifyOtpScreen() {
           Verify your number
         </Text>
 
-        {isDevMode ? (
-          // ── Dev / Simulator subtitle ────────────────────────────────────
-          <View style={[styles.devBanner, { backgroundColor: colors.accent + '18', borderColor: colors.accent + '44' }]}>
-            <Text style={[styles.devBannerTitle, { color: colors.accent }]}>
-              🛠 Dev / Simulator Mode
-            </Text>
-            <Text style={[styles.devBannerBody, { color: colors.accent }]}>
-              Type <Text style={{ fontWeight: '800' }}>123456</Text> to verify{' '}
-              <Text style={{ fontWeight: '700' }}>{phone}</Text>
-              {'\n'}No SMS sent. Timer disabled.
-            </Text>
-          </View>
-        ) : (
-          // ── Real device subtitle ────────────────────────────────────────
-          <Text style={[styles.subtitle, { color: colors.textMuted }]}>
-            We sent a 6-digit code to{'\n'}
-            <Text style={{ color: colors.primary, fontWeight: '700' }}>
-              {phone}
-            </Text>
+        <Text style={[styles.subtitle, { color: colors.textMuted }]}>
+          We sent a 6-digit code to{'\n'}
+          <Text style={{ color: colors.primary, fontWeight: '700' }}>
+            {phone}
           </Text>
-        )}
+        </Text>
 
         {/* OTP boxes */}
         <View style={styles.otpRow}>
@@ -276,7 +246,7 @@ export default function VerifyOtpScreen() {
           </Pressable>
         )}
 
-        {/* Resend row — timer shown on real devices; link shown immediately in dev mode */}
+        {/* Resend row */}
         <View style={styles.resendRow}>
           {resendTimer > 0 ? (
             <Text style={[styles.resendTimer, { color: colors.textMuted }]}>
@@ -322,13 +292,6 @@ const styles = StyleSheet.create({
   subtitle: {
     fontSize: 15, textAlign: 'center', lineHeight: 23, marginBottom: 36,
   },
-  // Dev banner
-  devBanner: {
-    width: '100%', borderRadius: 12, borderWidth: 1,
-    padding: 14, marginBottom: 28, gap: 4,
-  },
-  devBannerTitle: { fontSize: 13, fontWeight: '800' },
-  devBannerBody:  { fontSize: 12, lineHeight: 19 },
   // OTP
   otpRow:  { flexDirection: 'row', gap: 10, marginBottom: 32 },
   otpBox: {
