@@ -1,0 +1,1 @@
+export { AppGestureRoot } from './AppGestureRoot.native';

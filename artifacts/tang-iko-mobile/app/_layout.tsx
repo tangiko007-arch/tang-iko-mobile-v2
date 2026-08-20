@@ -25,9 +25,9 @@ import {
   View,
 } from 'react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AppGestureRoot } from '@/components/AppGestureRoot';
+import { AppKeyboardProvider } from '@/components/AppKeyboardProvider';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { PwaInstallPrompt } from '@/components/PwaInstallPrompt';
 import { router, Stack, useRouter, useSegments } from 'expo-router';
@@ -409,15 +409,15 @@ function RootLayoutInner() {
             <ThemeProvider>
               <AuthProvider>
                 <SplashGate>
-                  <GestureHandlerRootView style={innerStyles.flex}>
-                    <KeyboardProvider>
+                  <AppGestureRoot style={innerStyles.flex}>
+                    <AppKeyboardProvider>
                       {/* DiagnosticsGate initializes persistent diagnostics — renders null */}
                       <DiagnosticsGate />
                       {/* NotificationGate sets up FCM listeners — renders null */}
                       <NotificationGate />
                       <RootLayoutNav />
-                    </KeyboardProvider>
-                  </GestureHandlerRootView>
+                    </AppKeyboardProvider>
+                  </AppGestureRoot>
                 </SplashGate>
               </AuthProvider>
             </ThemeProvider>

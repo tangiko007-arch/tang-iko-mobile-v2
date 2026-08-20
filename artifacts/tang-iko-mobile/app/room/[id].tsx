@@ -20,7 +20,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Feather } from '@expo/vector-icons';
+import Feather from '@expo/vector-icons/Feather';
 import { useColors } from '@/hooks/useColors';
 import { LiveBadge } from '@/components/LiveBadge';
 import { ChatMessage, Room } from '@/types';

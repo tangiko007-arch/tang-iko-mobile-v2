@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { CALL_CATEGORIES, CallCategory, PreCallContext } from '@/types/callTypes';

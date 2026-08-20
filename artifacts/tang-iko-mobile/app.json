@@ -53,6 +53,7 @@
     "web": {
       "favicon": "./assets/favicon.png",
       "bundler": "metro",
+      "output": "static",
       "display": "standalone",
       "themeColor": "#0F172A",
       "name": "Tang Ikô",
@@ -140,6 +141,11 @@
       "url": "https://u.expo.dev/9f62d0bf-16d3-4e49-b8c0-6d546d7f1c18"
     },
     "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
       "buildProfile": "preview",
       "diagnosticBuild": "TANG-DIAG-005",
       "androidVersionCode": 32,
